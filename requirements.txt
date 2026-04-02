@@ -1,0 +1,21 @@
+# ─── Core ─────────────────────────────────────────────────────────────────────
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+httpx>=0.24.0
+pydantic>=2.0.0
+
+# ─── Mémoire sémantique (Phase 2) ─────────────────────────────────────────────
+# pip install chromadb sentence-transformers
+chromadb>=0.4.0
+sentence-transformers>=2.2.0
+
+# ─── Desktop automation (optionnel) ───────────────────────────────────────────
+# pip install pyautogui mss pyperclip
+pyautogui
+mss
+pyperclip
+
+# ─── Tests ─────────────────────────────────────────────────────────────────────
+pytest>=7.0.0
+pytest-asyncio>=0.21.0
+httpx  # déjà ci-dessus, requis par TestClient

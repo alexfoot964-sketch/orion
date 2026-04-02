@@ -1,0 +1,98 @@
+{
+  "version": "3.0",
+  "models": {
+    "fast":          { "name": "llama3.2:3b",       "timeout": 30,  "description": "Rapide, questions simples" },
+    "general":       { "name": "llama3:latest",      "timeout": 60,  "description": "Usage général, fort" },
+    "reasoning":     { "name": "mistral:latest",     "timeout": 90,  "description": "Analyse, raisonnement" },
+    "creative":      { "name": "gemma:7b",           "timeout": 90,  "description": "Créativité, nuance" },
+    "code":          { "name": "codellama:latest",   "timeout": 120, "description": "Code, débogage" },
+    "conversational":{ "name": "neural-chat:latest", "timeout": 60,  "description": "Conversation naturelle" },
+    "lightweight":   { "name": "gemma:2b",           "timeout": 30,  "description": "Ultra-rapide" },
+    "vision":        { "name": "llava:latest",        "timeout": 120, "description": "Analyse d'images" }
+  },
+  "default_model": "general",
+  "routing": {
+    "code": {
+      "priority": 10,
+      "model": "code",
+      "keywords": [
+        "code", "python", "javascript", "js", "typescript", "ts",
+        "fonction", "function", "bug", "erreur", "error", "script",
+        "programme", "programmer", "debug", "debugger", "class", "classe",
+        "import", "def ", "bash", "shell", "sql", "html", "css",
+        "api", "json", "git", "docker", "linux", "terminal", "commande",
+        "syntaxe", "algorithm", "algorithme", "boucle", "loop", "array",
+        "variable", "string", "integer", "boolean", "module", "library",
+        "pip", "npm", "yarn", "conda", "venv", "framework", "async",
+        "await", "callback", "exception", "stack trace", "traceback",
+        "compiler", "runtime", "syntax", "regex", "expression régulière"
+      ]
+    },
+    "reasoning": {
+      "priority": 8,
+      "model": "reasoning",
+      "keywords": [
+        "analyse", "analyser", "compare", "comparer", "explique", "expliquer",
+        "pourquoi", "comment fonctionne", "différence entre", "difference entre",
+        "avantage", "inconvénient", "stratégie", "plan", "architecture", "conception",
+        "design", "évalue", "évaluer", "risque", "pros", "cons",
+        "décision", "choisir", "recommande", "recommander", "impact",
+        "conséquence", "implication", "raisonnement", "logique", "argument",
+        "démontrer", "prouver", "réfuter", "hypothèse", "conclusion",
+        "synthèse", "critique", "jugement", "évaluation",
+        "en quoi", "quel interet", "quelle difference", "comment choisir",
+        "lequel", "laquelle", "vaut mieux", "meilleur entre", "comparer",
+        "c est quoi la difference", "kesako", "keski", "c est quoi",
+        "comment ca marche", "a quoi ca sert", "pk", "pkoi"
+      ]
+    },
+    "creative": {
+      "priority": 7,
+      "model": "creative",
+      "keywords": [
+        "écris", "rédige", "histoire", "poème", "poésie", "créatif",
+        "créative", "imagine", "invente", "roman", "conte", "métaphore",
+        "style", "ton", "narratif", "fiction", "personnage", "scénario",
+        "description", "récit", "dialogue", "slogan", "accroche",
+        "brainstorm", "idée", "concept", "inspiration", "créer",
+        "inventer", "composer", "improviser", "fantasme", "rêve"
+      ]
+    },
+    "conversational": {
+      "priority": 5,
+      "model": "conversational",
+      "keywords": [
+        "comment ça va", "quoi de neuf", "raconte", "discute",
+        "parle-moi", "opinion", "avis", "penses-tu", "crois-tu",
+        "ressens", "feeling", "sentiment", "émotion", "humeur",
+        "t'as pas l'air", "tu penses quoi", "c'est quoi ton avis",
+        "ecoute", "ecoute moi", "aide moi", "j ai besoin", "tu peux m aider",
+        "je veux", "je voudrais", "j aimerais", "dis moi", "explique moi",
+        "raconte moi", "parle moi", "je suis perdu", "je comprends pas",
+        "t es la", "t es capable", "tu sais"
+      ]
+    },
+    "fast": {
+      "priority": 3,
+      "model": "fast",
+      "keywords": [
+        "traduis", "traduit", "résume", "résumé", "liste",
+        "c'est quoi", "qu'est-ce que", "c'est qui", "qu'est-ce",
+        "définition", "rappelle-moi", "rappel",
+        "convertis", "calcule", "combien",
+        "quoi", "koi", "c est qui", "c est quoi", "qu est ce",
+        "quelle est", "quelles sont", "quels sont", "quel est",
+        "tu es quoi", "t es quoi", "tu es qui", "t es qui",
+        "t es capable de", "tes capacites", "tu peux faire",
+        "donne moi", "dis moi", "montre moi"
+      ]
+    }
+  },
+  "profile_extraction": {
+    "triggers": [
+      "je suis", "je travaille", "mon projet", "j'utilise", "j'apprends",
+      "je préfère", "appelle-moi", "mon nom", "je développe", "ma stack",
+      "je code", "je m'appelle", "je vis", "j'habite"
+    ]
+  }
+}

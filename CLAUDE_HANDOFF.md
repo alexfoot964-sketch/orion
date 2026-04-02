@@ -1,0 +1,77 @@
+# Orion Handoff (Codex -> Claude)
+
+## Runtime status (2026-04-02)
+
+- Service: `orion.service` (user systemd), mode `production`.
+- Security posture:
+  - `ORION_KEY` enabled.
+  - `ORION_SUPERVISOR_KEY` enabled (dedicated approval key).
+  - `ORION_REQUIRE_APPROVAL=true` for sensitive actions.
+  - Sensitive action budget enabled (`ORION_SENSITIVE_ACTIONS_PER_HOUR`).
+- Timers enabled:
+  - `orion-healthcheck.timer`
+  - `orion-smoke.timer`
+  - `orion-key-rotate.timer`
+  - `orion-backup.timer`
+
+## What is implemented
+
+1. Supervision policy and approval gate
+- `/supervision/policy`
+- `/supervision/approvals`
+- `/supervision/approvals/request`
+- `/supervision/approvals/{id}/approve`
+- `/supervision/approvals/{id}/deny`
+- Sensitive endpoints require `X-Orion-Approval` when policy is enabled.
+
+2. Observability
+- JSON metrics: `/ops/metrics`
+- Prometheus format: `/ops/metrics/prometheus`
+- Alerts log endpoint: `/ops/alerts` (key-protected)
+
+3. Alerting and ops automation
+- Watchdog task in app scheduler (`supervision_watchdog`).
+- Shell ops notifier: `scripts/ops_notify.sh`.
+- Health/smoke/key-rotate scripts emit alerts on failures.
+
+4. Backup/restore
+- Manual backup: `scripts/backup_state.sh`
+- Manual restore: `scripts/restore_state.sh <archive>`
+- Automated backup: `orion-backup.timer` + `scripts/ops_backup.sh`
+
+5. Agent recovery policy
+- Boot recovery hook for agent tasks.
+- Controlled by `ORION_AGENT_RESUME_ON_BOOT` (default `false`).
+
+## Sensitive actions guarded by approval
+
+- `run_shell` (`/run`)
+- `file_write` (`/files/write`)
+- `desktop_click` (`/desktop/click`)
+- `desktop_type` (`/desktop/type`)
+- `scheduler_run` (`/scheduler/run/{task}`)
+- `agent_run` (`/agent/run`)
+- `agent_stop` (`/agent/{task_id}` delete)
+
+## Quick verification commands
+
+```bash
+./scripts/status.sh
+./scripts/smoke_test.sh
+./venv/bin/pytest -q
+./venv/bin/pyright
+```
+
+## Important files
+
+- Main app: `orion.py`
+- Ops docs: `OPERATIONS.md`
+- Environment: `.env`, `.env.example`
+- Systemd installer: `install_service.sh`
+- Tests: `tests/test_runtime_security.py`
+
+## Known follow-up opportunities
+
+- Alert payload normalization in legacy alert rows (`data/ops/alerts.jsonl`) can be cleaned.
+- Consider adding explicit supervisor role separation at endpoint-level (beyond key split).
+- Consider long-term persistence migration from JSONL to SQLite/Postgres for audit queries.

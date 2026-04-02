@@ -1,0 +1,9 @@
+[Unit]
+Description=Orion smoke test (API + auth + metrics)
+After=orion.service
+Wants=orion.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/alex/Orion
+ExecStart=/home/alex/Orion/scripts/ops_smoke.sh

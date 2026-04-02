@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Orion smoke test daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10m
+Persistent=true
+Unit=orion-smoke.service
+
+[Install]
+WantedBy=timers.target

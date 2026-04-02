@@ -1,0 +1,8 @@
+[Unit]
+Description=Orion state backup
+After=orion.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/alex/Orion
+ExecStart=/home/alex/Orion/scripts/ops_backup.sh

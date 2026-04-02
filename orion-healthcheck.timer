@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Orion healthcheck every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+RandomizedDelaySec=30s
+Persistent=true
+Unit=orion-healthcheck.service
+
+[Install]
+WantedBy=timers.target

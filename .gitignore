@@ -1,0 +1,28 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+
+# Runtime artifacts
+.orion.pid
+orion.log
+logs/
+data/
+
+# Local backups / temp
+*.bak
+*.tmp
+*.swp
+.codex
+
+# OS / editor
+.DS_Store
+.vscode/

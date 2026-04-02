@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Orion key rotation weekly (when enabled in .env)
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00
+RandomizedDelaySec=15m
+Persistent=true
+Unit=orion-key-rotate.service
+
+[Install]
+WantedBy=timers.target

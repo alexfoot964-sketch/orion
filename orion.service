@@ -1,0 +1,42 @@
+[Unit]
+Description=Orion — Orchestrateur IA local (FastAPI + Ollama)
+Documentation=https://github.com/alexorion/orion
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/alex/Orion
+
+ExecStartPre=/usr/bin/test -f /home/alex/Orion/orion.py
+ExecStartPre=/usr/bin/test -f /home/alex/Orion/orion_config.json
+ExecStart=/home/alex/Orion/venv/bin/python /home/alex/Orion/orion.py
+
+# Redémarrage automatique
+Restart=always
+RestartSec=2
+
+# Logs systemd journal
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=orion
+
+# Variables d'environnement
+EnvironmentFile=-/home/alex/Orion/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=ORION_HOST=127.0.0.1
+Environment=ORION_PORT=8000
+Environment=HF_HUB_DISABLE_TELEMETRY=1
+Environment=TOKENIZERS_PARALLELISM=false
+Environment=TRANSFORMERS_VERBOSITY=error
+# Décommente en production:
+# Environment=ORION_MODE=production
+# Environment=ORION_KEY=ton_secret_ici
+
+# Sécurité (profil compatible user-session)
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Orion backup daily
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=90
+Unit=orion-backup.service
+
+[Install]
+WantedBy=timers.target

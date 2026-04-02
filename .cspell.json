@@ -1,0 +1,11 @@
+{
+  "version": "0.2",
+  "language": "en,fr",
+  "ignorePaths": ["venv/**", ".venv/**", "data/**", "logs/**", "_graveyard/**", "**/*.bak*"],
+  "words": [
+    "Orion", "Oracle", "Ollama", "orion", "ollama",
+    "uvicorn", "fastapi", "httpx", "pydantic",
+    "jsonl", "llama", "mistral", "gemma", "codellama",
+    "REPONSE", "instancié", "joignable"
+  ]
+}

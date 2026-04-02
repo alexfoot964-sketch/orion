@@ -1,0 +1,249 @@
+"""
+Tests complémentaires des blocs Orion v3.
+"""
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import orion as orion_mod
+
+
+def test_vision_llava_absent_returns_503(monkeypatch):
+    async def _models():
+        return ["llama3:latest"]
+
+    monkeypatch.setattr(orion_mod.client, "list_models", _models)
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+    r = client.post(
+        "/vision",
+        json={"session_id": "s1", "prompt": "test", "image_base64": "aGVsbG8="},
+    )
+    assert r.status_code == 503
+    assert "absent" in r.text.lower() or "llava" in r.text.lower()
+
+
+def test_vision_image_trop_grande_returns_413(monkeypatch):
+    monkeypatch.setattr(orion_mod, "_VISION_MAX_B64", 10)
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+    r = client.post(
+        "/vision",
+        json={"session_id": "s1", "prompt": "test", "image_base64": "x" * 11},
+    )
+    assert r.status_code == 413
+
+
+def test_desktop_coords_hors_ecran_422(monkeypatch):
+    class _PyAuto:
+        @staticmethod
+        def moveTo(*_args, **_kwargs):
+            return None
+
+    monkeypatch.setattr(orion_mod, "DESKTOP_AVAILABLE", True)
+    monkeypatch.setattr(orion_mod, "pyautogui", _PyAuto())
+    monkeypatch.setattr(orion_mod, "_desktop_screen_size", lambda: (100, 100))
+    monkeypatch.setattr(orion_mod, "ORION_API_KEY", "secret")
+    monkeypatch.setattr(orion_mod, "ORION_REQUIRE_APPROVAL", False)
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+    r = client.post(
+        "/desktop/move",
+        headers={"X-Orion-Key": "secret"},
+        json={"x": 120, "y": 10, "duration": 0.1},
+    )
+    assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_agent_step_timeout(monkeypatch, tmp_path):
+    from agent.loop import AgentLoop
+    from agent.task import AgentTask, TaskStore
+
+    async def _gen(_model, _prompt, timeout=0):
+        return "OUI"
+
+    store = TaskStore(tmp_path / "tasks")
+    loop = AgentLoop(
+        store=store,
+        generate_fn=_gen,
+        planner_model="planner",
+        executor_model="executor",
+        reviewer_model="reviewer",
+        workdir=Path("/tmp"),
+    )
+
+    async def _slow_step(_step: str) -> str:
+        await asyncio.sleep(1.2)
+        return "slow"
+
+    monkeypatch.setattr("agent.loop.ORION_AGENT_STEP_TIMEOUT", 1)
+    monkeypatch.setattr(loop, "_execute_step", _slow_step)
+    task = AgentTask(goal="timeout", steps=["CHAT: hello"], max_retries=1)
+    store.save(task)
+    await loop.start(task)
+
+    for _ in range(40):
+        if not loop.is_running(task.id):
+            break
+        await asyncio.sleep(0.1)
+
+    saved = store.load(task.id)
+    assert saved is not None
+    assert saved.status == "done"
+    assert any("TIMEOUT (1s)" in r for r in saved.results)
+
+
+def test_agent_sse_stream():
+    from agent.loop import get_progress_queue
+
+    task_id = "sse_test_task"
+    q = get_progress_queue(task_id)
+    q.put_nowait({"type": "done", "task_id": task_id})
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+    with client.stream("GET", f"/agent/{task_id}/stream") as r:
+        assert r.status_code == 200
+        body = ""
+        for chunk in r.iter_text():
+            body += chunk
+            if '"type": "done"' in body or '"type":"done"' in body:
+                break
+    assert "done" in body
+
+
+def test_conv_store_add_and_search(tmp_path):
+    from memory.store import ConversationStore
+
+    store = ConversationStore(tmp_path / "conv.db")
+    assert store.available
+    assert store.add_exchange("sess1", "user", "bonjour monde", "llama3", 2)
+    assert store.add_exchange("sess1", "assistant", "salut", "llama3", 1)
+    hist = store.get_history("sess1", limit=10)
+    assert len(hist) == 2
+    results = store.search_fulltext("bonjour", limit=5)
+    assert results
+    stats = store.stats()
+    assert stats.get("available") is True
+    assert stats.get("exchanges", 0) >= 2
+
+
+def test_nlp_parser_periodic():
+    parser = orion_mod.NLPScheduleParser()
+    p = parser.parse("chaque 2 heures")
+    assert p["type"] == "periodic"
+    assert p["interval_sec"] == 7200
+
+
+def test_nlp_parser_daily():
+    parser = orion_mod.NLPScheduleParser()
+    p = parser.parse("tous les jours à 9:30")
+    assert p["type"] == "daily"
+    assert p["run_at"] == "09:30"
+
+
+def test_feedback_endpoint(monkeypatch, tmp_path):
+    log = tmp_path / "feedback.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.touch()
+    monkeypatch.setattr(orion_mod, "FEEDBACK_LOG", log)
+    monkeypatch.setattr(orion_mod, "routing_scoreboard", orion_mod.RoutingScoreBoard())
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+    r = client.post(
+        "/feedback",
+        json={
+            "session_id": "s1",
+            "exchange_id": "x1",
+            "score": 1,
+            "route_key": "code",
+            "model_used": "codellama",
+            "comment": "ok",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "recorded"
+    assert "score_avg" in body
+    lines = log.read_text(encoding="utf-8").strip().splitlines()
+    assert lines and json.loads(lines[-1])["route_key"] == "code"
+
+
+def test_goals_crud(monkeypatch, tmp_path):
+    from agent.goals import GoalStore
+
+    monkeypatch.setattr(orion_mod, "goal_store", GoalStore(tmp_path / "goals.json"))
+    monkeypatch.setattr(orion_mod, "ORION_API_KEY", "secret")
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+
+    c = client.post("/goals", json={"title": "G1", "description": "desc"})
+    assert c.status_code == 200
+    gid = c.json()["id"]
+
+    u = client.patch(f"/goals/{gid}", json={"progress_pct": 42, "status": "paused"})
+    assert u.status_code == 200
+    assert u.json()["progress_pct"] == 42
+
+    n = client.post(f"/goals/{gid}/notes", json={"note": "note1"})
+    assert n.status_code == 200
+    t = client.post(f"/goals/{gid}/tasks", json={"task_id": "task_1"})
+    assert t.status_code == 200
+
+    g = client.get(f"/goals/{gid}")
+    assert g.status_code == 200
+    data = g.json()
+    assert data["notes"]
+    assert "task_1" in data["linked_tasks"]
+
+    d = client.delete(f"/goals/{gid}", headers={"X-Orion-Key": "secret"})
+    assert d.status_code == 200
+    assert d.json()["deleted"] is True
+
+
+@pytest.mark.asyncio
+async def test_self_doctor_check_ollama(monkeypatch):
+    class _FailClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, _url):
+            raise RuntimeError("down")
+
+    monkeypatch.setattr(orion_mod.httpx, "AsyncClient", lambda timeout=5: _FailClient())
+    res = await orion_mod.self_doctor.check_ollama()
+    assert res["ok"] is False
+    assert res["severity"] == "critical"
+
+
+@pytest.mark.asyncio
+async def test_cache_hit_evite_appel_ollama(monkeypatch):
+    class _Resp:
+        def __init__(self, txt: str):
+            self._txt = txt
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"response": self._txt}
+
+    class _Http:
+        def __init__(self):
+            self.calls = 0
+
+        async def post(self, _path, timeout=0, json=None):
+            self.calls += 1
+            return _Resp("ok-cache")
+
+    oc = orion_mod.OrionResponseCache(max_entries=50, ttl_sec=3600)
+    monkeypatch.setattr(orion_mod, "response_cache", oc)
+    c = orion_mod.OllamaClient()
+    h = _Http()
+    monkeypatch.setattr(c, "_http_client", lambda: h)
+    a = await c.generate("m1", "prompt stable", timeout=5)
+    b = await c.generate("m1", "prompt stable", timeout=5)
+    assert a == "ok-cache"
+    assert b == "ok-cache"
+    assert h.calls == 1
+

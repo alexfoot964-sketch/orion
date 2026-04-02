@@ -1,0 +1,1368 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orion</title>
+<style>
+:root{
+  --bg0:#080b08;--bg1:#0d120d;--bg2:#111811;--bg3:#162016;
+  --border:#1e2e1e;--border2:#2a3e2a;
+  --fg:#c8e6c8;--fg2:#8aab8a;--fg3:#506850;
+  --green:#00e676;--green2:#00c853;--green3:#69f0ae;
+  --yellow:#ffd740;--red:#ff5252;--blue:#40c4ff;--purple:#ea80fc;
+  --font:ui-monospace,'Cascadia Code','JetBrains Mono','Fira Code',monospace;
+  --r:6px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{font-family:var(--font);background:var(--bg0);color:var(--fg);font-size:13px;display:flex;flex-direction:column}
+
+/* ── Scrollbar ── */
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:var(--bg1)}
+::-webkit-scrollbar-thumb{background:var(--border2);border-radius:3px}
+
+/* ── Header ── */
+#hdr{display:flex;align-items:center;gap:12px;padding:0 16px;height:40px;border-bottom:1px solid var(--border);background:var(--bg1);flex-shrink:0}
+#hdr-logo{color:var(--green);font-size:15px;font-weight:700;letter-spacing:3px}
+#hdr-sep{flex:1}
+#hdr-status{font-size:11px;color:var(--fg3);display:flex;gap:16px;align-items:center}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:4px}
+.dot-ok{background:var(--green)}
+.dot-warn{background:var(--yellow)}
+.dot-err{background:var(--red)}
+#hdr-session{font-size:11px;color:var(--fg3);cursor:pointer;padding:3px 8px;border:1px solid var(--border2);border-radius:var(--r)}
+#hdr-session:hover{border-color:var(--green);color:var(--green)}
+
+/* ── Layout ── */
+#layout{display:flex;flex:1;overflow:hidden}
+
+/* ── Sidebar ── */
+#nav{width:130px;border-right:1px solid var(--border);background:var(--bg1);display:flex;flex-direction:column;padding:8px 0;gap:2px;flex-shrink:0}
+.nb{display:flex;align-items:center;gap:8px;padding:9px 14px;cursor:pointer;color:var(--fg3);border-left:2px solid transparent;transition:.1s;font-size:12px;background:none;border-top:none;border-right:none;border-bottom:none;width:100%;text-align:left}
+.nb:hover{color:var(--fg);background:var(--bg2)}
+.nb.on{color:var(--green);border-left-color:var(--green);background:var(--bg2)}
+.nb-icon{font-size:14px;width:18px;text-align:center}
+#nav-footer{margin-top:auto;padding:8px}
+.kill-btn{width:100%;padding:7px;background:none;border:1px solid #2a1818;color:#7a3a3a;border-radius:var(--r);cursor:pointer;font-family:var(--font);font-size:11px;transition:.1s}
+.kill-btn:hover{border-color:var(--red);color:var(--red)}
+.kill-btn.active{border-color:var(--red);color:var(--red);background:#1a0808}
+
+/* ── Panels ── */
+#content{flex:1;overflow:hidden;display:flex;flex-direction:column}
+.panel{display:none;flex:1;overflow:hidden;flex-direction:column}
+.panel.on{display:flex}
+
+/* ── Panel header ── */
+.ph{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--bg1);flex-shrink:0}
+.ph-title{color:var(--green);font-size:12px;letter-spacing:1px;flex:1}
+.ph-actions{display:flex;gap:8px}
+
+/* ── Buttons ── */
+.btn{padding:5px 12px;background:var(--bg2);color:var(--fg);border:1px solid var(--border2);border-radius:var(--r);cursor:pointer;font-family:var(--font);font-size:12px;transition:.1s}
+.btn:hover{border-color:var(--green);color:var(--green)}
+.btn.primary{background:#0a2a0a;border-color:#1a4a1a;color:var(--green)}
+.btn.primary:hover{background:#0f3a0f;border-color:var(--green)}
+.btn.danger{border-color:#2a1a1a;color:#aa4444}
+.btn.danger:hover{border-color:var(--red);color:var(--red)}
+.btn.small{padding:3px 8px;font-size:11px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+
+/* ── Inputs ── */
+input,textarea,select{background:var(--bg2);color:var(--fg);border:1px solid var(--border2);border-radius:var(--r);font-family:var(--font);font-size:12px;padding:6px 10px;outline:none;transition:.1s}
+input:focus,textarea:focus,select:focus{border-color:var(--green)}
+textarea{resize:vertical;min-height:60px}
+
+/* ── Badge ── */
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:10px;font-size:10px;font-weight:600}
+.badge-ok{background:#0a2a0a;color:var(--green);border:1px solid #1a4a1a}
+.badge-warn{background:#2a1e00;color:var(--yellow);border:1px solid #3a2e00}
+.badge-err{background:#2a0a0a;color:var(--red);border:1px solid #4a1a1a}
+.badge-info{background:#0a1a2a;color:var(--blue);border:1px solid #1a2a3a}
+.badge-purple{background:#1a0a2a;color:var(--purple);border:1px solid #2a1a3a}
+
+/* ── Scrollable body ── */
+.scroll{overflow-y:auto;flex:1}
+
+/* ════════════════ CHAT ════════════════ */
+#panel-chat{display:none}
+#panel-chat.on{display:flex}
+#chat-msgs{flex:1;overflow-y:auto;padding:12px 16px;display:flex;flex-direction:column;gap:10px}
+.msg{display:flex;flex-direction:column;gap:3px;max-width:88%}
+.msg-oracle{align-self:flex-end}
+.msg-orion{align-self:flex-start}
+.msg-bubble{padding:9px 13px;border-radius:var(--r);line-height:1.55;white-space:pre-wrap;word-break:break-word}
+.msg-oracle .msg-bubble{background:#0d1e2a;border:1px solid #1a3a4a;color:#a0d4f0}
+.msg-orion .msg-bubble{background:var(--bg2);border:1px solid var(--border2)}
+.msg-meta{font-size:10px;color:var(--fg3);padding:0 4px}
+.msg-route{font-size:10px;color:var(--fg3);font-style:italic;align-self:flex-start;padding:0 4px}
+.msg-feedback{display:flex;gap:6px;padding:2px 4px 0}
+.fb-btn{padding:2px 7px;font-size:11px;background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);cursor:pointer;color:var(--fg3)}
+.fb-btn:hover{border-color:var(--green);color:var(--green)}
+.fb-btn.on{border-color:var(--green);color:var(--green)}
+.cursor{display:inline-block;width:7px;height:13px;background:var(--green);animation:blink .7s step-end infinite;vertical-align:text-bottom;margin-left:1px}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+#chat-bottom{border-top:1px solid var(--border);padding:10px 16px;display:flex;flex-direction:column;gap:8px;flex-shrink:0;background:var(--bg1)}
+#chat-input-row{display:flex;gap:8px}
+#chat-input{flex:1;min-height:40px;max-height:120px}
+#chat-opts{display:flex;gap:12px;align-items:center;font-size:11px;color:var(--fg3)}
+.toggle{display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
+.toggle input{width:14px;height:14px;accent-color:var(--green)}
+#chat-model-badge{margin-left:auto;font-size:11px}
+
+/* ════════════════ AGENT ════════════════ */
+#agent-split{display:flex;flex:1;overflow:hidden;gap:0}
+#agent-list-pane{width:320px;border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
+#agent-detail-pane{flex:1;display:flex;flex-direction:column;overflow:hidden}
+#agent-tasks{flex:1;overflow-y:auto}
+.task-item{padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:.1s}
+.task-item:hover{background:var(--bg2)}
+.task-item.on{background:var(--bg2);border-left:2px solid var(--green)}
+.task-goal{color:var(--fg);font-size:12px;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.task-footer{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--fg3)}
+#agent-new{padding:12px;border-top:1px solid var(--border);background:var(--bg1)}
+#agent-new textarea{width:100%;margin-bottom:8px}
+#agent-new-row{display:flex;gap:8px}
+#agent-detail{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.task-section{display:flex;flex-direction:column;gap:6px}
+.task-section-title{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase}
+.step-item{padding:8px 12px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:11px;line-height:1.5}
+.step-ok{border-left:3px solid var(--green)}
+.step-err{border-left:3px solid var(--red)}
+.step-run{border-left:3px solid var(--yellow)}
+.result-item{padding:8px 12px;background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);font-size:11px;white-space:pre-wrap;color:var(--fg2);max-height:120px;overflow-y:auto}
+#agent-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--fg3);font-size:12px}
+
+/* ════════════════ GOALS ════════════════ */
+.goal-item{padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:.1s}
+.goal-item:hover{background:var(--bg2)}
+.goal-item.on{background:var(--bg2);border-left:2px solid var(--green)}
+.goal-title{font-size:12px;color:var(--fg);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.goal-pbar{height:6px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:6px 0}
+.goal-pfill{height:100%;background:linear-gradient(90deg,var(--green2),var(--green));}
+.goal-note{padding:6px 8px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:11px;color:var(--fg2);margin-bottom:6px}
+
+/* ════════════════ MÉMOIRE ════════════════ */
+#mem-split{display:flex;flex:1;overflow:hidden}
+#mem-left{width:340px;border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
+#mem-right{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:16px}
+#mem-search-bar{padding:12px;border-bottom:1px solid var(--border)}
+#mem-search-bar input{width:100%;margin-bottom:8px}
+#mem-results{flex:1;overflow-y:auto}
+.mem-result{padding:10px 14px;border-bottom:1px solid var(--border)}
+.mem-q{font-size:12px;color:var(--fg2);margin-bottom:4px}
+.mem-a{font-size:11px;color:var(--fg3);line-height:1.5}
+.mem-score{font-size:10px;color:var(--green)}
+.profile-fact{display:flex;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12px}
+.fact-key{color:var(--fg3);width:110px;flex-shrink:0}
+.fact-val{color:var(--fg)}
+.pref-item{padding:6px 10px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:11px;margin-bottom:4px}
+.section-head{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;margin-bottom:8px}
+.sessions-list{display:flex;flex-direction:column;gap:4px}
+.session-item{display:flex;justify-content:space-between;padding:5px 8px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:11px}
+
+/* ════════════════ MODÈLES ════════════════ */
+#models-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;padding:16px}
+.model-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:12px}
+.model-card.ok{border-left:3px solid var(--green)}
+.model-card.miss{border-left:3px solid var(--red)}
+.mc-name{font-size:13px;color:var(--fg);margin-bottom:4px}
+.mc-key{font-size:10px;color:var(--fg3);margin-bottom:8px}
+.mc-desc{font-size:11px;color:var(--fg2);line-height:1.5}
+#routing-table{width:100%;border-collapse:collapse;font-size:11px}
+#routing-table th{padding:6px 12px;text-align:left;color:var(--fg3);border-bottom:1px solid var(--border);font-weight:normal;letter-spacing:1px;font-size:10px;text-transform:uppercase}
+#routing-table td{padding:7px 12px;border-bottom:1px solid var(--border);color:var(--fg2)}
+#routing-table tr:hover td{background:var(--bg2)}
+#models-scroll{display:flex;flex-direction:column;flex:1;overflow-y:auto}
+
+/* ════════════════ OUTILS ════════════════ */
+#tools-cols{display:flex;flex:1;overflow:hidden;gap:0}
+.tool-pane{flex:1;border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
+.tool-pane:last-child{border-right:none}
+.tp-head{padding:10px 14px;border-bottom:1px solid var(--border);font-size:11px;color:var(--green);letter-spacing:1px;flex-shrink:0}
+.tp-body{flex:1;overflow-y:auto;padding:12px}
+.tp-footer{padding:10px 12px;border-top:1px solid var(--border);background:var(--bg1);flex-shrink:0}
+#shell-output{font-size:11px;white-space:pre-wrap;color:var(--fg2);line-height:1.5;min-height:120px}
+#shell-rc-ok{color:var(--green)}#shell-rc-err{color:var(--red)}
+.file-row{display:flex;gap:6px;margin-bottom:6px}
+.file-row input{flex:1}
+#file-content{font-size:11px;color:var(--fg2);white-space:pre-wrap;line-height:1.5}
+#sched-table{width:100%;border-collapse:collapse;font-size:11px}
+#sched-table th{padding:5px 10px;text-align:left;color:var(--fg3);font-weight:normal;letter-spacing:1px;font-size:10px;text-transform:uppercase;border-bottom:1px solid var(--border)}
+#sched-table td{padding:7px 10px;border-bottom:1px solid var(--border);color:var(--fg2)}
+
+/* ════════════════ SANTÉ ════════════════ */
+#health-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;padding:16px;flex-shrink:0}
+.hcard{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:12px}
+.hcard-label{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;margin-bottom:6px}
+.hcard-val{font-size:20px;color:var(--fg);font-weight:600}
+.hcard-sub{font-size:10px;color:var(--fg3);margin-top:3px}
+#health-models{padding:0 16px 16px}
+#health-errors{flex:1;overflow-y:auto;padding:0 16px 16px}
+.err-item{padding:8px 12px;border-bottom:1px solid var(--border);font-size:11px}
+.err-kind{color:var(--red);margin-right:8px}
+.err-detail{color:var(--fg2)}
+.err-ts{font-size:10px;color:var(--fg3)}
+#diag-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;padding:0 16px 16px}
+.diag-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:10px}
+.diag-name{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;margin-bottom:4px}
+.diag-msg{font-size:11px;color:var(--fg2);line-height:1.4}
+#ops-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;padding:0 16px 16px}
+.ops-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:10px}
+.ops-title{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;margin-bottom:8px}
+.ops-line{display:flex;justify-content:space-between;font-size:11px;color:var(--fg2);padding:2px 0}
+#metrics-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;padding:0 16px 16px;flex-shrink:0}
+.mcard{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:10px}
+.mcard-label{font-size:10px;color:var(--fg3);margin-bottom:4px}
+.mcard-val{font-size:18px;color:var(--green)}
+
+/* ── Empty state ── */
+.empty{padding:32px;text-align:center;color:var(--fg3);font-size:12px}
+
+/* ── Spinner ── */
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--border2);border-top-color:var(--green);border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+
+<!-- ── Header ── -->
+<div id="hdr">
+  <div id="hdr-logo">◈ ORION</div>
+  <div id="hdr-sep"></div>
+  <div id="hdr-status">
+    <span id="st-ollama"><span class="dot dot-warn"></span>ollama</span>
+    <span id="st-mode">dev</span>
+    <span id="st-mem">—</span>
+    <span id="st-sem">—</span>
+  </div>
+  <div id="hdr-session" onclick="newSession()" title="Nouvelle session">
+    ⟳ <span id="hdr-sid">—</span>
+  </div>
+</div>
+
+<!-- ── Layout ── -->
+<div id="layout">
+
+  <!-- Sidebar -->
+  <nav id="nav">
+    <button class="nb on" data-panel="chat"    onclick="show('chat')"   ><span class="nb-icon">💬</span>Chat</button>
+    <button class="nb"    data-panel="agent"   onclick="show('agent')"  ><span class="nb-icon">🤖</span>Agent</button>
+    <button class="nb"    data-panel="goals"   onclick="show('goals')"  ><span class="nb-icon">🎯</span>Objectifs</button>
+    <button class="nb"    data-panel="memoire" onclick="show('memoire')"><span class="nb-icon">🧠</span>Mémoire</button>
+    <button class="nb"    data-panel="modeles" onclick="show('modeles')"><span class="nb-icon">⚡</span>Modèles</button>
+    <button class="nb"    data-panel="outils"  onclick="show('outils')" ><span class="nb-icon">🔧</span>Outils</button>
+    <button class="nb"    data-panel="sante"   onclick="show('sante')"  ><span class="nb-icon">📊</span>Santé <span id="nav-alert-badge" class="badge badge-err" style="display:none;margin-left:auto">!</span></button>
+    <div id="nav-footer">
+      <button class="kill-btn" id="kill-btn" onclick="toggleKill()">⏹ kill switch</button>
+    </div>
+  </nav>
+
+  <div id="content">
+
+  <!-- ════ CHAT ════ -->
+  <div class="panel on" id="panel-chat">
+    <div class="ph">
+      <span class="ph-title">CHAT</span>
+      <div class="ph-actions">
+        <span id="chat-model-badge" class="badge badge-info">—</span>
+        <button class="btn small" onclick="newSession()">+ session</button>
+      </div>
+    </div>
+    <div id="chat-msgs"></div>
+    <div id="chat-bottom">
+      <div id="chat-input-row">
+        <textarea id="chat-input" placeholder="Message à Orion…" rows="2"></textarea>
+        <button class="btn primary" onclick="chatSend()" id="chat-send-btn">Envoyer</button>
+      </div>
+      <div id="chat-opts">
+        <label class="toggle"><input type="checkbox" id="chat-stream" checked> streaming</label>
+        <label class="toggle"><input type="checkbox" id="chat-sem"> mémoire sém.</label>
+        <span id="chat-route-info" style="color:var(--fg3);font-size:11px"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════ AGENT ════ -->
+  <div class="panel" id="panel-agent">
+    <div class="ph"><span class="ph-title">AGENT</span>
+      <div class="ph-actions">
+        <button class="btn small" onclick="loadAgentList()">↺ refresh</button>
+      </div>
+    </div>
+    <div id="agent-split">
+      <div id="agent-list-pane">
+        <div id="agent-tasks"></div>
+        <div id="agent-new">
+          <textarea id="agent-goal" placeholder="Objectif de la tâche…" rows="3"></textarea>
+          <div id="agent-new-row">
+            <input type="number" id="agent-retries" value="3" min="1" max="10" style="width:60px" title="max retries">
+            <button class="btn primary" style="flex:1" onclick="agentRun()">▶ Lancer</button>
+          </div>
+        </div>
+      </div>
+      <div id="agent-detail-pane">
+        <div id="agent-empty" class="empty">Sélectionner une tâche</div>
+        <div id="agent-detail" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════ OBJECTIFS ════ -->
+  <div class="panel" id="panel-goals">
+    <div class="ph"><span class="ph-title">OBJECTIFS LONG-TERME</span>
+      <div class="ph-actions">
+        <button class="btn small" onclick="loadGoals()">↺ refresh</button>
+      </div>
+    </div>
+    <div id="agent-split">
+      <div id="agent-list-pane">
+        <div id="goals-list" class="scroll"></div>
+        <div id="agent-new">
+          <input id="goal-title" placeholder="Titre objectif" style="width:100%;margin-bottom:8px">
+          <textarea id="goal-desc" placeholder="Description…" rows="3"></textarea>
+          <div id="agent-new-row">
+            <button class="btn primary" style="flex:1" onclick="goalCreate()">+ Créer</button>
+          </div>
+        </div>
+      </div>
+      <div id="agent-detail-pane">
+        <div id="goals-empty" class="empty">Sélectionner un objectif</div>
+        <div id="goals-detail" style="display:none" class="scroll"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════ MÉMOIRE ════ -->
+  <div class="panel" id="panel-memoire">
+    <div class="ph"><span class="ph-title">MÉMOIRE</span></div>
+    <div id="mem-split">
+      <div id="mem-left">
+        <div id="mem-search-bar">
+          <input id="mem-query" placeholder="Recherche sémantique…" style="width:100%;margin-bottom:8px">
+          <div style="display:flex;gap:6px">
+            <button class="btn small primary" style="flex:1" onclick="memSearch()">🔍 Chercher</button>
+            <select id="mem-n" style="width:60px"><option>3</option><option selected>5</option><option>10</option></select>
+          </div>
+        </div>
+        <div id="mem-results" class="scroll">
+          <div class="empty">Tapez une requête</div>
+        </div>
+      </div>
+      <div id="mem-right">
+        <div>
+          <div class="section-head">Profil utilisateur</div>
+          <div id="mem-profile"><div class="empty" style="padding:8px 0">Aucun fait enregistré</div></div>
+        </div>
+        <div>
+          <div class="section-head">Préférences actives</div>
+          <div id="mem-prefs"><div class="empty" style="padding:8px 0">—</div></div>
+        </div>
+        <div>
+          <div class="section-head">Sessions récentes</div>
+          <div id="mem-sessions"><div class="empty" style="padding:8px 0">—</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════ MODÈLES ════ -->
+  <div class="panel" id="panel-modeles">
+    <div class="ph"><span class="ph-title">MODÈLES & ROUTING</span>
+      <div class="ph-actions">
+        <button class="btn small" onclick="loadModeles()">↺ refresh</button>
+      </div>
+    </div>
+    <div id="models-scroll" class="scroll">
+      <div id="models-grid"></div>
+      <div style="padding:0 16px 8px">
+        <div class="section-head" style="margin-bottom:12px">Règles de routing</div>
+        <table id="routing-table">
+          <thead><tr><th>Route</th><th>Modèle</th><th>Priorité</th><th>Poids</th><th>Keywords</th></tr></thead>
+          <tbody id="routing-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════ OUTILS ════ -->
+  <div class="panel" id="panel-outils">
+    <div class="ph"><span class="ph-title">OUTILS</span></div>
+    <div id="tools-cols">
+
+      <!-- Shell -->
+      <div class="tool-pane">
+        <div class="tp-head">⬛ SHELL</div>
+        <div class="tp-body scroll">
+          <pre id="shell-output" class="empty">En attente…</pre>
+        </div>
+        <div class="tp-footer" style="display:flex;flex-direction:column;gap:6px">
+          <input id="shell-cmd" placeholder="Commande (whitelist)" style="width:100%">
+          <div style="display:flex;gap:6px">
+            <input type="number" id="shell-timeout" value="30" min="1" max="60" style="width:60px" title="timeout s">
+            <button class="btn primary" style="flex:1" onclick="shellRun()">▶ Exécuter</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fichiers -->
+      <div class="tool-pane">
+        <div class="tp-head">📁 FICHIERS</div>
+        <div class="tp-body scroll">
+          <div id="file-ls" style="margin-bottom:10px"></div>
+          <pre id="file-content" class="empty">—</pre>
+        </div>
+        <div class="tp-footer" style="display:flex;flex-direction:column;gap:6px">
+          <input id="file-path" placeholder="~/Orion/…" style="width:100%">
+          <div style="display:flex;gap:6px">
+            <button class="btn small" onclick="fileLs()">ls</button>
+            <button class="btn small" onclick="fileRead()">lire</button>
+            <button class="btn small primary" onclick="fileWritePrompt()">écrire</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scheduler -->
+      <div class="tool-pane">
+        <div class="tp-head">⏱ SCHEDULER</div>
+        <div class="tp-body scroll">
+          <table id="sched-table">
+            <thead><tr><th>Tâche</th><th>Intervalle</th><th>Prochain</th><th></th></tr></thead>
+            <tbody id="sched-body"></tbody>
+          </table>
+        </div>
+        <div class="tp-footer">
+          <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px">
+            <button class="btn small" onclick="loadSched()">↺ refresh</button>
+          </div>
+          <input id="nlp-schedule-text" placeholder='Ex: "chaque 2 heures, lancer backup"' style="width:100%;margin-bottom:6px">
+          <input id="nlp-schedule-action" placeholder="Action (optionnel)" style="width:100%;margin-bottom:6px">
+          <button class="btn small primary" style="width:100%" onclick="scheduleNlp()">+ Planifier (NLP)</button>
+          <div id="nlp-schedule-out" style="margin-top:6px;font-size:11px;color:var(--fg3)"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ════ SANTÉ ════ -->
+  <div class="panel" id="panel-sante">
+    <div class="ph"><span class="ph-title">SANTÉ DU SYSTÈME</span>
+      <div class="ph-actions">
+        <button class="btn small" onclick="loadSante()">↺ refresh</button>
+      </div>
+    </div>
+    <div class="scroll">
+      <div id="health-grid"></div>
+      <div id="metrics-grid"></div>
+      <div style="padding:0 16px 8px">
+        <div class="section-head" style="margin-bottom:10px">Diagnostic rapide</div>
+      </div>
+      <div id="diag-grid"></div>
+      <div style="padding:0 16px 8px">
+        <div class="section-head" style="margin-bottom:10px">Observabilité (cache / routing)</div>
+      </div>
+      <div id="ops-grid"></div>
+      <div style="padding:0 16px 8px">
+        <div class="section-head" style="margin-bottom:10px">Modèles Ollama</div>
+        <div id="health-models"></div>
+      </div>
+      <div style="padding:0 16px 8px">
+        <div class="section-head" style="margin-bottom:10px">Dernières erreurs</div>
+        <div id="health-errors"></div>
+      </div>
+    </div>
+  </div>
+
+  </div><!-- /content -->
+</div><!-- /layout -->
+
+<script>
+"use strict";
+const API = '';
+let SID = localStorage.getItem('orion_sid') || 'session_' + Date.now();
+localStorage.setItem('orion_sid', SID);
+let _currentTask = null;
+let _agentPoll = null;
+let _agentStream = null;
+let _goalCurrent = null;
+
+// ── Utils ──────────────────────────────────────────────────────────────────
+
+function $(id){ return document.getElementById(id) }
+function el(tag, cls, html){ const e=document.createElement(tag); if(cls) e.className=cls; if(html!==undefined) e.innerHTML=html; return e }
+function badge(text, type='info'){ return `<span class="badge badge-${type}">${text}</span>` }
+function fmt_sec(s){ if(!s||s<0) return '0s'; if(s<60) return s+'s'; if(s<3600) return Math.floor(s/60)+'m'; return Math.floor(s/3600)+'h' }
+function fmt_ts(ts){ if(!ts) return '—'; const d=new Date(ts); return d.toLocaleString('fr-FR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) }
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
+
+function getOrionKey(){ return localStorage.getItem('orion_key') || ''; }
+function getSupervisorKey(){ return localStorage.getItem('orion_supervisor_key') || ''; }
+function askOrionKey(){
+  const current = getOrionKey();
+  const k = prompt('ORION_KEY requise (laisser vide pour annuler):', current || '');
+  if(k===null) return '';
+  localStorage.setItem('orion_key', k.trim());
+  return k.trim();
+}
+function askSupervisorKey(){
+  const current = getSupervisorKey();
+  const k = prompt('ORION_SUPERVISOR_KEY requise pour approbation:', current || '');
+  if(k===null) return '';
+  localStorage.setItem('orion_supervisor_key', k.trim());
+  return k.trim();
+}
+
+async function apiRaw(method, path, body, extraHeaders = {}, approvalId = ''){
+  const headers = {'Content-Type':'application/json', ...extraHeaders};
+  const k = getOrionKey();
+  if(k) headers['X-Orion-Key'] = k;
+  if(approvalId) headers['X-Orion-Approval'] = approvalId;
+  const opts = {method, headers};
+  if(body !== undefined && body !== null) opts.body = JSON.stringify(body);
+  return fetch(API + path, opts);
+}
+
+async function api(method, path, body, opts = {}){
+  const sensitive = !!opts.sensitive;
+  let r = await apiRaw(method, path, body, opts.headers || {}, opts.approvalId || '');
+
+  // Demande clé Orion si endpoint sensible refuse
+  if(r.status===401 && sensitive && !getOrionKey()){
+    const k = askOrionKey();
+    if(k) r = await apiRaw(method, path, body, opts.headers || {}, opts.approvalId || '');
+  }
+
+  // Auto-approval si endpoint renvoie 428 + approval_id
+  if(r.status===428 && sensitive){
+    let payload = {};
+    try { payload = await r.json(); } catch(_){}
+    const aid = payload?.detail?.approval_id;
+    if(aid){
+      let sup = getSupervisorKey();
+      if(!sup) sup = askSupervisorKey();
+      if(!sup) throw new Error(`428: approval ${aid} requis (clé superviseur manquante)`);
+
+      const ar = await fetch(API + `/supervision/approvals/${aid}/approve`, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json', 'X-Supervisor-Key': sup},
+        body: JSON.stringify({note: 'ui auto-approve'}),
+      });
+      if(!ar.ok){
+        const t = await ar.text();
+        throw new Error(`${ar.status}: ${t}`);
+      }
+      r = await apiRaw(method, path, body, opts.headers || {}, aid);
+    }
+  }
+
+  if(!r.ok){
+    const t = await r.text();
+    throw new Error(`${r.status}: ${t}`);
+  }
+  const ct = r.headers.get('content-type') || '';
+  if(ct.includes('application/json')) return r.json();
+  return {};
+}
+
+// ── Panel switching ────────────────────────────────────────────────────────
+
+function show(name){
+  if(name !== 'agent'){
+    clearInterval(_agentPoll);
+    if(_agentStream){ _agentStream.close(); _agentStream = null; }
+  }
+  document.querySelectorAll('.panel').forEach(p => p.classList.remove('on'));
+  document.querySelectorAll('.nb').forEach(b => b.classList.remove('on'));
+  $('panel-'+name).classList.add('on');
+  document.querySelector(`[data-panel="${name}"]`).classList.add('on');
+  ({ chat: ()=>{}, agent: loadAgentList, goals: loadGoals, memoire: loadMemoire,
+     modeles: loadModeles, outils: loadSched, sante: loadSante }[name] || (()=>{}))();
+}
+
+// ── Session ────────────────────────────────────────────────────────────────
+
+function newSession(){
+  SID = 'session_'+Date.now();
+  localStorage.setItem('orion_sid', SID);
+  $('chat-msgs').innerHTML = '';
+  $('hdr-sid').textContent = SID.slice(-8);
+  $('chat-route-info').textContent = '';
+  $('chat-model-badge').textContent = '—';
+  $('chat-model-badge').className = 'badge badge-info';
+}
+
+// ── Header status ──────────────────────────────────────────────────────────
+
+async function updateHeader(){
+  try {
+    const [h, dq] = await Promise.all([
+      api('GET', '/health'),
+      api('GET', '/ops/diagnose/quick').catch(()=>({issues:[]}))
+    ]);
+    const dot = h.ollama ? 'ok' : 'err';
+    $('st-ollama').innerHTML = `<span class="dot dot-${dot}"></span>${h.ollama?'ollama ok':'ollama ko'}`;
+    $('st-mode').textContent = h.mode || 'dev';
+    $('st-mem').textContent = `${h.memory?.sessions_in_ram??0} sess`;
+    $('st-sem').textContent = h.semantic?.available ? `sem:${h.semantic.documents}` : 'sem:—';
+    $('hdr-sid').textContent = SID.slice(-8);
+    const ks = h.kill_switch;
+    $('kill-btn').textContent = ks ? '▶ reprendre' : '⏹ kill switch';
+    $('kill-btn').classList.toggle('active', ks);
+    const hasCritical = (dq.issues||[]).some(i=>i.severity==='critical');
+    $('nav-alert-badge').style.display = hasCritical ? 'inline-flex' : 'none';
+  } catch(e){
+    $('st-ollama').innerHTML = `<span class="dot dot-err"></span>hors ligne`;
+  }
+}
+
+// ── Kill switch ────────────────────────────────────────────────────────────
+
+async function toggleKill(){
+  try {
+    const h = await api('GET', '/health');
+    if(h.kill_switch){
+      await api('DELETE', '/kill', null, {sensitive:true});
+    } else {
+      await api('POST', '/kill', null, {sensitive:true});
+    }
+    await updateHeader();
+  } catch(e){ alert('Kill switch: '+e.message) }
+}
+
+// ════════════════════════════════ CHAT ════════════════════════════════
+
+function addMsg(role, text, meta=''){
+  const wrap = el('div','msg msg-'+role);
+  const bub  = el('div','msg-bubble'); bub.textContent = text;
+  wrap.appendChild(bub);
+  if(meta){ const m=el('div','msg-meta'); m.textContent=meta; wrap.appendChild(m); }
+  $('chat-msgs').appendChild(wrap);
+  $('chat-msgs').scrollTop = 1e9;
+  return bub;
+}
+
+function addFeedbackControls(container, meta){
+  if(!container || !meta || !meta.model_key) return;
+  const row = el('div', 'msg-feedback');
+  const up = el('button', 'fb-btn', '👍');
+  const down = el('button', 'fb-btn', '👎');
+  const send = async (score, btn) => {
+    try {
+      await api('POST', '/feedback', {
+        session_id: SID,
+        exchange_id: String(Date.now()),
+        score,
+        route_key: meta.model_key || '',
+        model_used: meta.model_used || '',
+        comment: '',
+      });
+      up.classList.remove('on');
+      down.classList.remove('on');
+      btn.classList.add('on');
+    } catch(e){
+      alert('Feedback: ' + e.message);
+    }
+  };
+  up.onclick = ()=>send(1, up);
+  down.onclick = ()=>send(-1, down);
+  row.appendChild(up);
+  row.appendChild(down);
+  container.appendChild(row);
+}
+
+function addRoute(model, reason, conf){
+  const d = el('div','msg-route');
+  d.textContent = `→ ${model} [${conf}] — ${reason}`;
+  $('chat-msgs').appendChild(d);
+  $('chat-msgs').scrollTop = 1e9;
+}
+
+async function chatSend(){
+  const inp = $('chat-input');
+  const txt = inp.value.trim();
+  if(!txt) return;
+  inp.value = '';
+  inp.style.height = '';
+  addMsg('oracle', txt);
+  $('chat-send-btn').disabled = true;
+
+  if($('chat-stream').checked){
+    await chatStream(txt);
+  } else {
+    await chatBlock(txt);
+  }
+  $('chat-send-btn').disabled = false;
+  updateHeader();
+}
+
+async function chatBlock(prompt){
+  try {
+    const r = await api('POST', '/chat', {session_id:SID, prompt});
+    addRoute(r.model_used, r.route_reason, r.confidence);
+    const b = addMsg('orion', r.reply, `${r.model_used} · ${r.duration_ms}ms`);
+    addFeedbackControls(b.parentElement, {model_key:r.model_key, model_used:r.model_used});
+    $('chat-model-badge').textContent = r.model_used;
+    $('chat-route-info').textContent = `${r.route_reason} [${r.confidence}]`;
+  } catch(e){ addMsg('orion','[Erreur] '+e.message) }
+}
+
+async function chatStream(prompt){
+  const routeDiv = el('div','msg-route'); routeDiv.textContent='Routage…';
+  $('chat-msgs').appendChild(routeDiv);
+  const bub = addMsg('orion','');
+  const cur = el('span','cursor'); bub.appendChild(cur);
+  let full = '';
+  let routeMeta = null;
+  let terminalEvent = false;
+
+  try {
+    const buildHeaders = () => {
+      const h = {'Content-Type':'application/json'};
+      const k = getOrionKey();
+      if(k) h['X-Orion-Key'] = k;
+      return h;
+    };
+    let resp = await fetch(API+'/chat/stream',{
+      method:'POST',
+      headers: buildHeaders(),
+      body: JSON.stringify({session_id:SID, prompt})
+    });
+    if(resp.status===401 && !getOrionKey()){
+      const k = askOrionKey();
+      if(k){
+        resp = await fetch(API+'/chat/stream',{
+          method:'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({session_id:SID, prompt})
+        });
+      }
+    }
+    if(!resp.ok){
+      throw new Error(`${resp.status}: ${await resp.text()}`);
+    }
+    if(!resp.body){
+      throw new Error('Flux indisponible');
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+
+    while(true){
+      const {done,value} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value,{stream:true});
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for(const line of lines){
+        if(!line.startsWith('data: ')) continue;
+        try {
+          const ev = JSON.parse(line.slice(6));
+          if(ev.type==='route'){
+            routeDiv.textContent = `→ ${ev.model} [${ev.confidence}] — ${ev.reason}`;
+            $('chat-model-badge').textContent = ev.model;
+            $('chat-route-info').textContent = `${ev.reason} [${ev.confidence}]`;
+            routeMeta = {model_key: ev.model_key || '', model_used: ev.model || ''};
+          } else if(ev.type==='token'){
+            full += ev.content;
+            bub.textContent = full;
+            bub.appendChild(cur);
+            $('chat-msgs').scrollTop = 1e9;
+          } else if(ev.type==='done'){
+            terminalEvent = true;
+            cur.remove();
+            const m=el('div','msg-meta'); m.textContent=`${ev.model_used} · ${ev.duration_ms}ms`;
+            bub.parentElement.appendChild(m);
+            addFeedbackControls(
+              bub.parentElement,
+              {
+                model_key: ev.model_key || routeMeta?.model_key || '',
+                model_used: ev.model_used || routeMeta?.model_used || '',
+              }
+            );
+          } else if(ev.type==='error'){
+            terminalEvent = true;
+            cur.remove(); bub.textContent='[Erreur] '+ev.message;
+          }
+        } catch(_){}
+      }
+    }
+    if(!terminalEvent){
+      cur.remove();
+      if(!full.trim()){
+        bub.textContent='[Erreur] Flux interrompu sans réponse.';
+      }
+    }
+  } catch(e){ cur.remove(); bub.textContent='[Erreur réseau] '+e.message; }
+}
+
+$('chat-input').addEventListener('keydown', e=>{
+  if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); chatSend(); }
+});
+$('chat-input').addEventListener('input', function(){
+  this.style.height='auto'; this.style.height=Math.min(this.scrollHeight,120)+'px';
+});
+
+// ════════════════════════════════ AGENT ════════════════════════════════
+
+async function loadAgentList(){
+  try {
+    const r = await api('GET', '/agent/list/all');
+    const tasks = r.tasks || [];
+    const el_ = $('agent-tasks');
+    if(!tasks.length){ el_.innerHTML='<div class="empty">Aucune tâche</div>'; return; }
+    el_.innerHTML = '';
+    tasks.forEach(t => {
+      const d = el('div','task-item'+(t.id===_currentTask?.id?' on':''));
+      d.innerHTML = `
+        <div class="task-goal">${esc(t.goal)}</div>
+        <div class="task-footer">
+          ${badge(t.status, t.status==='done'?'ok':t.status==='failed'?'err':t.status==='running'?'warn':'info')}
+          <span>${t.progress||''}</span>
+          <span style="margin-left:auto">${fmt_ts(t.updated_at)}</span>
+        </div>`;
+      d.onclick = () => loadAgentDetail(t.id);
+      el_.appendChild(d);
+    });
+  } catch(e){ $('agent-tasks').innerHTML=`<div class="empty">${e.message}</div>`; }
+}
+
+async function loadAgentDetail(id){
+  clearInterval(_agentPoll);
+  if(_agentStream){ _agentStream.close(); _agentStream = null; }
+  try {
+    const t = await api('GET', `/agent/${id}`);
+    _currentTask = t;
+    $('agent-empty').style.display = 'none';
+    const d = $('agent-detail');
+    d.style.display = 'flex';
+
+    const status_b = badge(t.status, t.status==='done'?'ok':t.status==='failed'?'err':t.status==='running'?'warn':'info');
+    let html = `
+      <div class="task-section">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${status_b}
+          <span style="font-size:11px;color:var(--fg3)">${t.progress} · ${fmt_ts(t.created_at)}</span>
+          ${t.status==='running'?`<button class="btn small danger" onclick="agentStop('${t.id}')">⏹ stop</button>`:''}
+        </div>
+        <div style="font-size:13px;color:var(--fg);margin-top:6px">${esc(t.goal)}</div>
+      </div>`;
+
+    if(t.steps?.length){
+      html += `<div class="task-section"><div class="task-section-title">Étapes</div>`;
+      t.steps.forEach((s,i)=>{
+        const done = i < t.current_step;
+        const cur  = i === t.current_step && t.status==='running';
+        html += `<div class="step-item ${done?'step-ok':cur?'step-run':''}">${done?'✓ ':cur?'▶ ':'○ '} ${esc(s)}</div>`;
+      });
+      html += `</div>`;
+    }
+
+    if(t.results?.length){
+      html += `<div class="task-section"><div class="task-section-title">Résultats</div>`;
+      t.results.forEach(r => { html += `<div class="result-item">${esc(r)}</div>`; });
+      html += `</div>`;
+    }
+
+    if(t.error){ html += `<div class="badge badge-err" style="margin-top:4px">${esc(t.error)}</div>`; }
+
+    d.innerHTML = html;
+
+    if(t.status==='running') connectAgentStream(id);
+    loadAgentList();
+  } catch(e){ $('agent-detail').innerHTML=`<div class="empty">${e.message}</div>`; }
+}
+
+function connectAgentStream(taskId){
+  if(_agentStream){ _agentStream.close(); _agentStream = null; }
+  _agentStream = new EventSource(API + `/agent/${taskId}/stream`);
+  _agentStream.onmessage = (evt) => {
+    try{
+      const ev = JSON.parse(evt.data || '{}');
+      if(ev.type === 'ping') return;
+      if(['step','step_ok','step_retry','timeout','replanned','done','error','stopped','end'].includes(ev.type)){
+        loadAgentDetail(taskId);
+      }
+      if(['done','error','stopped','end'].includes(ev.type) && _agentStream){
+        _agentStream.close();
+        _agentStream = null;
+      }
+    } catch(_){}
+  };
+  _agentStream.onerror = () => {
+    if(_agentStream){ _agentStream.close(); _agentStream = null; }
+    _agentPoll = setInterval(()=>loadAgentDetail(taskId), 3000);
+  };
+}
+
+async function agentRun(){
+  const goal = $('agent-goal').value.trim();
+  if(!goal) return;
+  const retries = parseInt($('agent-retries').value)||3;
+  try {
+    const t = await api('POST', '/agent/run', {goal, max_retries:retries}, {sensitive:true});
+    $('agent-goal').value = '';
+    await loadAgentList();
+    await loadAgentDetail(t.id);
+  } catch(e){ alert('Agent: '+e.message) }
+}
+
+async function agentStop(id){
+  try {
+    await api('DELETE', `/agent/${id}`, null, {sensitive:true});
+    clearInterval(_agentPoll);
+    if(_agentStream){ _agentStream.close(); _agentStream = null; }
+    loadAgentList();
+  }
+  catch(e){ alert('Stop: '+e.message) }
+}
+
+// ════════════════════════════════ GOALS ════════════════════════════════
+
+async function loadGoals(){
+  try{
+    const r = await api('GET', '/goals');
+    const goals = r.goals || [];
+    const box = $('goals-list');
+    if(!goals.length){
+      box.innerHTML = '<div class="empty">Aucun objectif</div>';
+      $('goals-empty').style.display = 'flex';
+      $('goals-detail').style.display = 'none';
+      return;
+    }
+    box.innerHTML = '';
+    goals.forEach(g=>{
+      const it = el('div', 'goal-item'+(_goalCurrent?.id===g.id?' on':''));
+      it.innerHTML = `
+        <div class="goal-title">${esc(g.title)}</div>
+        <div style="font-size:10px;color:var(--fg3)">${badge(g.status, g.status==='done'?'ok':g.status==='paused'?'warn':'info')}</div>
+        <div class="goal-pbar"><div class="goal-pfill" style="width:${Math.max(0,Math.min(100,g.progress_pct||0))}%"></div></div>
+        <div style="font-size:10px;color:var(--fg3)">${g.progress_pct||0}% · ${((g.linked_tasks||[]).length)} task(s)</div>
+      `;
+      it.onclick = ()=>loadGoalDetail(g.id);
+      box.appendChild(it);
+    });
+  } catch(e){
+    $('goals-list').innerHTML = `<div class="empty">${e.message}</div>`;
+  }
+}
+
+async function loadGoalDetail(goalId){
+  try{
+    const g = await api('GET', `/goals/${goalId}`);
+    _goalCurrent = g;
+    $('goals-empty').style.display = 'none';
+    const d = $('goals-detail');
+    d.style.display = 'flex';
+    const notes = g.notes || [];
+    const linked = g.linked_tasks || [];
+    d.innerHTML = `
+      <div class="task-section">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${badge(g.status, g.status==='done'?'ok':g.status==='paused'?'warn':'info')}
+          <span style="font-size:11px;color:var(--fg3)">MAJ ${fmt_ts(g.updated_at)}</span>
+          <button class="btn small danger" onclick="goalDelete('${g.id}')">Supprimer</button>
+        </div>
+        <input id="goal-edit-title" value="${esc(g.title)}" style="margin-top:8px;width:100%">
+        <textarea id="goal-edit-desc" rows="3" style="width:100%;margin-top:6px">${esc(g.description||'')}</textarea>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+          <select id="goal-edit-status">
+            ${['active','paused','done'].map(s=>`<option ${g.status===s?'selected':''}>${s}</option>`).join('')}
+          </select>
+          <input id="goal-edit-progress" type="number" min="0" max="100" value="${g.progress_pct||0}" style="width:80px">
+          <button class="btn small primary" onclick="goalSave('${g.id}')">Enregistrer</button>
+        </div>
+      </div>
+      <div class="task-section">
+        <div class="task-section-title">Lier une tâche agent</div>
+        <div style="display:flex;gap:8px">
+          <input id="goal-link-task" placeholder="task_id" style="flex:1">
+          <button class="btn small" onclick="goalLinkTask('${g.id}')">Lier</button>
+        </div>
+        <div style="margin-top:6px;font-size:11px;color:var(--fg2)">${linked.length?linked.map(esc).join('<br>'):'Aucune task liée'}</div>
+      </div>
+      <div class="task-section">
+        <div class="task-section-title">Notes</div>
+        <div style="display:flex;gap:8px;margin-bottom:6px">
+          <input id="goal-add-note" placeholder="Ajouter une note…" style="flex:1">
+          <button class="btn small" onclick="goalAddNote('${g.id}')">Ajouter</button>
+        </div>
+        <div>${notes.length?notes.slice().reverse().map(n=>`<div class="goal-note">${esc(n)}</div>`).join(''):'<div class="empty" style="padding:8px 0">Aucune note</div>'}</div>
+      </div>
+    `;
+    loadGoals();
+  } catch(e){
+    $('goals-detail').style.display = 'flex';
+    $('goals-detail').innerHTML = `<div class="empty">${e.message}</div>`;
+  }
+}
+
+async function goalCreate(){
+  const title = $('goal-title').value.trim();
+  const description = $('goal-desc').value.trim();
+  if(!title) return;
+  try{
+    const g = await api('POST', '/goals', {title, description});
+    $('goal-title').value = '';
+    $('goal-desc').value = '';
+    await loadGoals();
+    await loadGoalDetail(g.id);
+  } catch(e){ alert('Goals: '+e.message); }
+}
+
+async function goalSave(goalId){
+  try{
+    await api('PATCH', `/goals/${goalId}`, {
+      title: $('goal-edit-title').value.trim(),
+      description: $('goal-edit-desc').value.trim(),
+      status: $('goal-edit-status').value,
+      progress_pct: parseInt($('goal-edit-progress').value || '0', 10),
+    });
+    await loadGoalDetail(goalId);
+  } catch(e){ alert('Goal save: '+e.message); }
+}
+
+async function goalDelete(goalId){
+  if(!confirm('Supprimer cet objectif ?')) return;
+  try{
+    await api('DELETE', `/goals/${goalId}`, null, {sensitive:true});
+    _goalCurrent = null;
+    await loadGoals();
+  } catch(e){ alert('Goal delete: '+e.message); }
+}
+
+async function goalLinkTask(goalId){
+  const taskId = $('goal-link-task').value.trim();
+  if(!taskId) return;
+  try{
+    await api('POST', `/goals/${goalId}/tasks`, {task_id: taskId});
+    $('goal-link-task').value = '';
+    await loadGoalDetail(goalId);
+  } catch(e){ alert('Goal link: '+e.message); }
+}
+
+async function goalAddNote(goalId){
+  const note = $('goal-add-note').value.trim();
+  if(!note) return;
+  try{
+    await api('POST', `/goals/${goalId}/notes`, {note});
+    $('goal-add-note').value = '';
+    await loadGoalDetail(goalId);
+  } catch(e){ alert('Goal note: '+e.message); }
+}
+
+// ════════════════════════════════ MÉMOIRE ════════════════════════════════
+
+async function loadMemoire(){
+  try {
+    const h = await api('GET', '/health');
+    // Profil
+    const facts = h.memory?.profile_facts;
+    if(facts > 0){
+      try {
+        // On lit le profil via /files/read si disponible
+        const fp = await api('POST', '/files/read', {path: String(h.profile_path||'~/Orion/data/memory/user_profile.json'), max_bytes:10000}, {sensitive:true});
+        const data = JSON.parse(fp.content);
+        renderProfile(data.facts||{});
+      } catch(_){ $('mem-profile').innerHTML='<div class="empty" style="padding:8px 0">'+facts+' faits (lecture directe impossible)</div>'; }
+    }
+    // Prefs
+    try {
+      const pr = await api('GET', `/prefs/${SID}`);
+      const prefs = pr.prefs||{};
+      const keys = Object.keys(prefs);
+      if(keys.length){
+        $('mem-prefs').innerHTML = keys.map(k=>`<div class="pref-item"><b>${esc(k)}</b>: ${esc(prefs[k])}</div>`).join('');
+      } else {
+        $('mem-prefs').innerHTML = '<div class="empty" style="padding:8px 0">Aucune préférence active</div>';
+      }
+    } catch(_){}
+    // Sessions
+    try {
+      const sr = await api('GET', '/memory/sessions/jsonl');
+      const detail = sr.detail||{};
+      const items = Object.entries(detail).slice(0,10);
+      if(items.length){
+        $('mem-sessions').innerHTML = items.map(([id,v])=>
+          `<div class="session-item"><span style="color:var(--fg2)">${esc(id.slice(-12))}</span><span>${v.disk} msgs</span></div>`
+        ).join('');
+      }
+    } catch(_){}
+  } catch(e){}
+}
+
+function renderProfile(facts){
+  if(!Object.keys(facts).length){ $('mem-profile').innerHTML='<div class="empty" style="padding:8px 0">Aucun fait</div>'; return; }
+  $('mem-profile').innerHTML = Object.entries(facts).map(([k,v])=>
+    `<div class="profile-fact"><span class="fact-key">${esc(k)}</span><span class="fact-val">${esc(typeof v==='object'?v.value||JSON.stringify(v):v)}</span></div>`
+  ).join('');
+}
+
+async function memSearch(){
+  const q = $('mem-query').value.trim();
+  if(!q) return;
+  const n = parseInt($('mem-n').value)||5;
+  $('mem-results').innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  try {
+    const r = await api('POST', '/memory/search', {query:q, n_results:n, session_id:$('chat-sem').checked?SID:null});
+    if(!r.results?.length){ $('mem-results').innerHTML='<div class="empty">Aucun résultat</div>'; return; }
+    $('mem-results').innerHTML = r.results.map(res=>`
+      <div class="mem-result">
+        <div class="mem-score">${res.score} · ${fmt_ts(res.timestamp)}</div>
+        <div class="mem-q">${esc(res.user.slice(0,120))}</div>
+        <div class="mem-a">${esc(res.assistant.slice(0,200))}</div>
+      </div>`).join('');
+  } catch(e){ $('mem-results').innerHTML=`<div class="empty">${e.message}</div>`; }
+}
+
+$('mem-query').addEventListener('keydown', e=>{ if(e.key==='Enter') memSearch(); });
+
+// ════════════════════════════════ MODÈLES ════════════════════════════════
+
+async function loadModeles(){
+  try {
+    const h = await api('GET', '/health');
+    const models = h.models||{};
+    const g = $('models-grid');
+    g.innerHTML = Object.entries(models).map(([name, ok])=>`
+      <div class="model-card ${ok?'ok':'miss'}">
+        <div class="mc-name">${esc(name)}</div>
+        <div style="margin-bottom:6px">${badge(ok?'disponible':'absent', ok?'ok':'err')}</div>
+      </div>`).join('') || '<div class="empty">Aucun modèle configuré</div>';
+
+    // Routing rules via health
+    const cfg = h.config||{};
+    const rules = cfg.rules||[];
+    if(rules.length){
+      $('routing-body').innerHTML = rules.map(r=>`
+        <tr>
+          <td>${esc(r.key||'')}</td>
+          <td>${badge(r.model||'', 'info')}</td>
+          <td>${r.priority||''}</td>
+          <td>${r.dynamic_weight ?? 1.0}</td>
+          <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((r.keywords||[]).slice(0,6).join(', '))}</td>
+        </tr>`).join('');
+    } else {
+      // fallback : on essaie /health extended
+      $('routing-body').innerHTML = '<tr><td colspan="5" style="color:var(--fg3);text-align:center">Non disponible</td></tr>';
+    }
+  } catch(e){ $('models-grid').innerHTML=`<div class="empty">${e.message}</div>`; }
+}
+
+// ════════════════════════════════ OUTILS ════════════════════════════════
+
+async function shellRun(){
+  const cmd = $('shell-cmd').value.trim();
+  if(!cmd) return;
+  const timeout = parseInt($('shell-timeout').value)||30;
+  $('shell-output').textContent = '…';
+  $('shell-output').className = '';
+  try {
+    const r = await api('POST', '/run', {cmd, timeout}, {sensitive:true});
+    const rc = r.returncode??'?';
+    const col = r.ok ? 'shell-rc-ok' : 'shell-rc-err';
+    $('shell-output').innerHTML = `<span id="${col}">[rc=${rc}]</span> ${esc(cmd)}\n${esc(r.stdout)}${r.stderr?'\n[stderr] '+esc(r.stderr):''}`;
+  } catch(e){ $('shell-output').textContent = e.message; $('shell-output').style.color='var(--red)'; }
+}
+$('shell-cmd').addEventListener('keydown', e=>{ if(e.key==='Enter') shellRun(); });
+
+async function fileLs(){
+  const path = $('file-path').value.trim() || String(window.location.origin).replace(/:\d+/,'');
+  try {
+    const r = await api('GET', `/files/ls?path=${encodeURIComponent(path)}`, null, {sensitive:true});
+    $('file-ls').innerHTML = (r.entries||[]).map(e=>
+      `<span style="cursor:pointer;color:${e.is_dir?'var(--blue)':'var(--fg2)'};margin-right:12px;font-size:11px"
+       onclick="document.getElementById('file-path').value='${esc(r.path+'/'+e.name)}'"
+       >${e.is_dir?'📁 ':'📄 '}${esc(e.name)}</span>`
+    ).join('');
+  } catch(e){ $('file-ls').textContent = e.message; }
+}
+
+async function fileRead(){
+  const path = $('file-path').value.trim();
+  if(!path) return;
+  try {
+    const r = await api('POST', '/files/read', {path, max_bytes:50000}, {sensitive:true});
+    $('file-content').textContent = r.content + (r.truncated?'\n[… tronqué]':'');
+  } catch(e){ $('file-content').textContent = e.message; }
+}
+
+async function fileWritePrompt(){
+  const path = $('file-path').value.trim();
+  if(!path){ alert('Spécifier un chemin'); return; }
+  const content = prompt(`Contenu pour ${path} :`);
+  if(content===null) return;
+  try {
+    const r = await api('POST', '/files/write', {path, content, backup:true}, {sensitive:true});
+    alert(`Écrit : ${r.bytes} octets${r.backup?' (backup: '+r.backup+')':''}`);
+  } catch(e){ alert('Erreur: '+e.message); }
+}
+
+async function loadSched(){
+  try {
+    const r = await api('GET', '/scheduler/tasks');
+    $('sched-body').innerHTML = (r.tasks||[]).map(t=>`
+      <tr>
+        <td>${esc(t.name)}</td>
+        <td>${fmt_sec(t.interval_sec)}</td>
+        <td>${fmt_sec(t.next_in_sec)}</td>
+        <td><button class="btn small" onclick="schedRun('${esc(t.name)}')">▶</button></td>
+      </tr>`).join('') || '<tr><td colspan="4" style="color:var(--fg3)">Aucune tâche</td></tr>';
+  } catch(e){ $('sched-body').innerHTML=`<tr><td colspan="4">${e.message}</td></tr>`; }
+}
+
+async function schedRun(name){
+  try { await api('POST', `/scheduler/run/${name}`, null, {sensitive:true}); loadSched(); }
+  catch(e){ alert('Scheduler: '+e.message); }
+}
+
+async function scheduleNlp(){
+  const text = $('nlp-schedule-text').value.trim();
+  const action = $('nlp-schedule-action').value.trim();
+  if(!text) return;
+  $('nlp-schedule-out').textContent = '…';
+  try{
+    const r = await api('POST', '/schedule/nlp', {text, session_id: SID, action}, {sensitive:true});
+    $('nlp-schedule-out').textContent = `${r.type} · ${r.schedule_desc} · ${r.next_run}`;
+    loadSched();
+  } catch(e){
+    $('nlp-schedule-out').textContent = e.message;
+  }
+}
+
+// ════════════════════════════════ SANTÉ ════════════════════════════════
+
+async function loadSante(){
+  try {
+    const [h, m, dq, cacheStats, routing] = await Promise.all([
+      api('GET', '/health'),
+      api('GET', '/ops/metrics').catch(()=>null),
+      api('GET', '/ops/diagnose/quick').catch(()=>({issues:[]})),
+      api('GET', '/ops/cache_stats').catch(()=>null),
+      api('GET', '/ops/routing_scores').catch(()=>null),
+    ]);
+
+    // Cards
+    const mem = h.memory||{};
+    const sem = h.semantic||{};
+    $('health-grid').innerHTML = `
+      <div class="hcard">
+        <div class="hcard-label">Ollama</div>
+        <div class="hcard-val" style="color:${h.ollama?'var(--green)':'var(--red)'}">${h.ollama?'OK':'KO'}</div>
+        <div class="hcard-sub">${h.active_model||'—'}</div>
+      </div>
+      <div class="hcard">
+        <div class="hcard-label">Mode</div>
+        <div class="hcard-val" style="font-size:16px">${h.mode||'dev'}</div>
+        <div class="hcard-sub">${h.strict_prod?'strict':'permissif'}</div>
+      </div>
+      <div class="hcard">
+        <div class="hcard-label">Sessions RAM</div>
+        <div class="hcard-val">${mem.sessions_in_ram??'—'}</div>
+        <div class="hcard-sub">${mem.total_exchanges_global_ram??0} échanges</div>
+      </div>
+      <div class="hcard">
+        <div class="hcard-label">Profil</div>
+        <div class="hcard-val">${mem.profile_facts??0}</div>
+        <div class="hcard-sub">faits mémorisés</div>
+      </div>
+      <div class="hcard">
+        <div class="hcard-label">Mémoire sém.</div>
+        <div class="hcard-val" style="color:${sem.available?'var(--green)':'var(--fg3)'}">${sem.available?sem.documents:'—'}</div>
+        <div class="hcard-sub">${sem.available?'documents indexés':'non disponible'}</div>
+      </div>
+      <div class="hcard">
+        <div class="hcard-label">Kill switch</div>
+        <div class="hcard-val" style="color:${h.kill_switch?'var(--red)':'var(--green)'}">${h.kill_switch?'ACTIF':'OFF'}</div>
+        <div class="hcard-sub">v${h.version||'?'}</div>
+      </div>`;
+
+    // Metrics
+    if(m){
+      $('metrics-grid').innerHTML = `
+        <div class="mcard"><div class="mcard-label">Requêtes totales</div><div class="mcard-val">${m.requests_total??0}</div></div>
+        <div class="mcard"><div class="mcard-label">En vol</div><div class="mcard-val">${m.requests_in_flight??0}</div></div>
+        <div class="mcard"><div class="mcard-label">Erreurs</div><div class="mcard-val" style="color:${(m.errors_total??0)>0?'var(--red)':'var(--green)'}">${m.errors_total??0}</div></div>
+        <div class="mcard"><div class="mcard-label">Dernière erreur</div><div class="mcard-val" style="font-size:11px;color:var(--fg2)">${m.last_error?esc(m.last_error.slice(0,30)):'—'}</div></div>`;
+    } else {
+      $('metrics-grid').innerHTML = '<div style="padding:0 16px 8px;color:var(--fg3);font-size:11px">/ops/metrics non disponible</div>';
+    }
+
+    // Models availability
+    const models = h.models||{};
+    $('health-models').innerHTML = Object.entries(models).map(([name,ok])=>
+      `<span class="badge ${ok?'badge-ok':'badge-err'}" style="margin:3px">${esc(name)}</span>`
+    ).join('') || '<span style="color:var(--fg3)">—</span>';
+
+    // Diagnostic rapide
+    const issues = dq.issues || [];
+    if(!issues.length){
+      $('diag-grid').innerHTML = '<div class="empty">Aucun warning/critical détecté</div>';
+    } else {
+      $('diag-grid').innerHTML = issues.map(i=>{
+        const b = i.severity==='critical' ? 'err' : (i.severity==='warning' ? 'warn' : 'info');
+        return `<div class="diag-card">
+          <div class="diag-name">${esc(i.name||'check')}</div>
+          <div style="margin-bottom:6px">${badge(i.severity||'info', b)}</div>
+          <div class="diag-msg">${esc(i.message||'')}</div>
+        </div>`;
+      }).join('');
+    }
+    $('nav-alert-badge').style.display = issues.some(i=>i.severity==='critical') ? 'inline-flex' : 'none';
+
+    // Ops cards cache + routing
+    const cacheLines = cacheStats ? `
+      <div class="ops-line"><span>entries</span><span>${cacheStats.entries ?? 0}</span></div>
+      <div class="ops-line"><span>hits</span><span>${cacheStats.hits ?? 0}</span></div>
+      <div class="ops-line"><span>misses</span><span>${cacheStats.misses ?? 0}</span></div>
+      <div class="ops-line"><span>hit rate</span><span>${cacheStats.hit_rate ?? 0}</span></div>
+    ` : '<div class="ops-line"><span>indisponible</span><span>—</span></div>';
+    const routingRows = routing?.scores
+      ? Object.entries(routing.scores).map(([k,v])=>`<div class="ops-line"><span>${esc(k)}</span><span>${v}</span></div>`).join('')
+      : '<div class="ops-line"><span>indisponible</span><span>—</span></div>';
+    const weightRows = routing?.dynamic_weights
+      ? Object.entries(routing.dynamic_weights).map(([k,v])=>`<div class="ops-line"><span>${esc(k)}</span><span>${v}</span></div>`).join('')
+      : '<div class="ops-line"><span>aucun</span><span>—</span></div>';
+    $('ops-grid').innerHTML = `
+      <div class="ops-card">
+        <div class="ops-title">Cache réponses</div>
+        ${cacheLines}
+      </div>
+      <div class="ops-card">
+        <div class="ops-title">Routing scores</div>
+        ${routingRows || '<div class="ops-line"><span>vide</span><span>—</span></div>'}
+      </div>
+      <div class="ops-card">
+        <div class="ops-title">Routing weights</div>
+        ${weightRows || '<div class="ops-line"><span>default</span><span>1.0</span></div>'}
+      </div>
+    `;
+
+  } catch(e){ $('health-grid').innerHTML=`<div class="empty">${e.message}</div>`; }
+
+  // Errors log
+  try {
+    const r = await api('GET', '/ops/errors');
+    if(r.errors?.length){
+      $('health-errors').innerHTML = r.errors.slice(0,20).map(e=>
+        `<div class="err-item">
+          <span class="err-kind">${esc(e.kind||'')}</span>
+          <span class="err-detail">${esc((e.detail||'').slice(0,120))}</span>
+          <div class="err-ts">${fmt_ts(e.timestamp)} ${e.model?'· '+esc(e.model):''}</div>
+        </div>`).join('');
+    } else {
+      $('health-errors').innerHTML = '<div class="empty">Aucune erreur récente</div>';
+    }
+  } catch(_){
+    $('health-errors').innerHTML = '<div class="empty">Journal d\'erreurs non disponible</div>';
+  }
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────
+
+updateHeader();
+setInterval(updateHeader, 6000);
+</script>
+</body>
+</html>
