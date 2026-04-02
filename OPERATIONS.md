@@ -112,6 +112,11 @@ Manual backup:
 ./scripts/backup_state.sh
 ```
 
+Backup retention:
+
+- `ORION_BACKUP_KEEP_COUNT` (default `30`) controls how many `orion_state_*.tar.gz`
+  archives are kept in `data/backups/`.
+
 Manual restore:
 
 ```bash
