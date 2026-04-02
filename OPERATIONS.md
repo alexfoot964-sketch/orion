@@ -57,7 +57,7 @@ Install/update units and timers:
 Check timers:
 
 ```bash
-systemctl --user list-timers --all | rg "orion-(healthcheck|smoke|key-rotate|backup)"
+systemctl --user list-timers --all | rg "orion-(healthcheck|smoke|key-rotate|backup|backup-verify)"
 ```
 
 Generated logs:
@@ -66,6 +66,7 @@ Generated logs:
 - `data/ops/smoke.log`
 - `data/ops/key_rotation.log`
 - `data/ops/backup.log`
+- `data/ops/backup_verify.log`
 - `data/ops/alerts.jsonl`
 
 Auto key rotation is disabled by default.
@@ -110,6 +111,12 @@ Manual backup:
 
 ```bash
 ./scripts/backup_state.sh
+```
+
+Manual backup verification (restore drill):
+
+```bash
+./scripts/ops_backup_verify.sh
 ```
 
 Backup retention:

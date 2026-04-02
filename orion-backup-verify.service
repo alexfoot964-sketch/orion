@@ -1,0 +1,9 @@
+[Unit]
+Description=Orion backup verification (restore drill)
+After=orion-backup.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/alex/Orion
+ExecStart=/home/alex/Orion/scripts/ops_backup_verify.sh
+

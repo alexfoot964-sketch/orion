@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Orion backup verification daily
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+Persistent=true
+RandomizedDelaySec=90
+Unit=orion-backup-verify.service
+
+[Install]
+WantedBy=timers.target
+

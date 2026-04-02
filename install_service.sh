@@ -15,6 +15,8 @@ UNITS=(
   "orion-key-rotate.timer"
   "orion-backup.service"
   "orion-backup.timer"
+  "orion-backup-verify.service"
+  "orion-backup-verify.timer"
 )
 
 echo "==> Installation du service Orion"
@@ -37,7 +39,7 @@ fi
 
 # Active + démarre
 systemctl --user enable --now "$UNIT"
-systemctl --user enable --now orion-healthcheck.timer orion-smoke.timer orion-key-rotate.timer orion-backup.timer
+systemctl --user enable --now orion-healthcheck.timer orion-smoke.timer orion-key-rotate.timer orion-backup.timer orion-backup-verify.timer
 
 # Garde le service user actif hors session graphique (best-effort)
 loginctl enable-linger "$USER" >/dev/null 2>&1 || true
@@ -50,7 +52,7 @@ echo "    systemctl --user status  orion"
 echo "    systemctl --user restart orion"
 echo "    systemctl --user stop    orion"
 echo "    journalctl --user -u orion -f"
-echo "    systemctl --user list-timers --all | rg 'orion-(healthcheck|smoke|key-rotate|backup)'"
+echo "    systemctl --user list-timers --all | rg 'orion-(healthcheck|smoke|key-rotate|backup|backup-verify)'"
 echo ""
 echo "  Vérification API :"
 echo "    curl -sS http://127.0.0.1:8000/live"
