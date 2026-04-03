@@ -18,6 +18,20 @@ See also:
 ./scripts/smoke_test.sh
 ```
 
+## Release gate
+
+Use this to verify local quality + ops readiness in one command:
+
+```bash
+./scripts/release_gate.sh
+```
+
+Optional non-blocking mode:
+
+```bash
+./scripts/release_gate.sh --non-strict
+```
+
 ## Rotate ORION_KEY
 
 ```bash

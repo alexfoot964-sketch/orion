@@ -59,3 +59,7 @@ This matrix tracks feature completion across backend, UI, ops, and tests.
 2. Backup + restore drill green for at least 7 consecutive days.
 3. All “Partial” rows above moved to “Integrated” or intentionally de-scoped.
 4. CI running on remote Git provider for every push/PR.
+
+Operational gate command:
+
+- `./scripts/release_gate.sh`

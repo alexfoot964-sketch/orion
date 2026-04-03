@@ -71,6 +71,7 @@
 ```bash
 ./scripts/status.sh
 ./scripts/smoke_test.sh
+./scripts/release_gate.sh
 ./venv/bin/pytest -q
 ./venv/bin/pyright
 ```
