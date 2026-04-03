@@ -128,6 +128,7 @@ ORION_ALERT_COOLDOWN_SEC = _env_int("ORION_ALERT_COOLDOWN_SEC", 300, 10, 86_400)
 ORION_CHAT_SLO_MS = _env_int("ORION_CHAT_SLO_MS", 30_000, 1000, 600_000)
 ORION_AGENT_RESUME_ON_BOOT = _env_bool("ORION_AGENT_RESUME_ON_BOOT", False)
 ORION_SEMANTIC_SEARCH_TIMEOUT_MS = _env_int("ORION_SEMANTIC_SEARCH_TIMEOUT_MS", 1500, 200, 20_000)
+ORION_DIAGNOSE_CACHE_SEC = _env_int("ORION_DIAGNOSE_CACHE_SEC", 5, 0, 60)
 
 _DOTENV_CACHE_MTIME_NS = -1
 _DOTENV_CACHE_VALUES: Dict[str, str] = {}
@@ -1225,6 +1226,105 @@ def log_security(event: str, request: Request, detail: str = "", status: str = "
             }, ensure_ascii=False) + "\n")
     except Exception:
         pass
+
+_JSONL_SCAN_LOCK = asyncio.Lock()
+_JSONL_SCAN_CACHE: Dict[str, Dict[str, Any]] = {}
+_MEMORY_SESSIONS_LOCK = asyncio.Lock()
+_MEMORY_SESSIONS_CACHE: Dict[str, Any] = {
+    "sig": None,
+    "on_disk": {},
+    "top": [],
+}
+
+async def _jsonl_tail_cached(path: Path, limit: int, cap: int, include_total: bool = False) -> Dict[str, Any]:
+    """Lit une JSONL en O(n) seulement quand le fichier change, sinon retourne le cache."""
+    try:
+        st = path.stat()
+        sig = (int(st.st_mtime_ns), int(st.st_size))
+    except Exception:
+        sig = None
+    key = str(path)
+    async with _JSONL_SCAN_LOCK:
+        cached = _JSONL_SCAN_CACHE.get(key)
+        if sig is None:
+            _JSONL_SCAN_CACHE.pop(key, None)
+            return {"items": [], "total": 0}
+        if cached and cached.get("sig") == sig and int(cached.get("cap", 0)) >= limit:
+            items = list(cached.get("tail", []))[-limit:]
+            total = int(cached.get("total", 0))
+            return {"items": items, "total": total if include_total else len(items)}
+
+    cap = max(limit, cap)
+    tail: deque = deque(maxlen=cap)
+    total = 0
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                total += 1
+                tail.append(row)
+    except Exception:
+        return {"items": [], "total": 0}
+
+    payload = {
+        "sig": sig,
+        "cap": cap,
+        "tail": list(tail),
+        "total": total,
+    }
+    async with _JSONL_SCAN_LOCK:
+        _JSONL_SCAN_CACHE[key] = payload
+    items = payload["tail"][-limit:]
+    return {"items": items, "total": total if include_total else len(items)}
+
+async def _memory_sessions_disk_counts() -> Dict[str, Any]:
+    """Compte les sessions sur disque avec cache mtime/size pour éviter un rescannage à chaque refresh UI."""
+    try:
+        st = MEMORY_FILE.stat()
+        sig = (int(st.st_mtime_ns), int(st.st_size))
+    except Exception:
+        sig = None
+    async with _MEMORY_SESSIONS_LOCK:
+        if sig is None:
+            _MEMORY_SESSIONS_CACHE["sig"] = None
+            _MEMORY_SESSIONS_CACHE["on_disk"] = {}
+            _MEMORY_SESSIONS_CACHE["top"] = []
+            return {"on_disk": {}, "top": []}
+        if _MEMORY_SESSIONS_CACHE.get("sig") == sig:
+            return {
+                "on_disk": dict(_MEMORY_SESSIONS_CACHE.get("on_disk", {})),
+                "top": list(_MEMORY_SESSIONS_CACHE.get("top", [])),
+            }
+
+    on_disk: Dict[str, int] = {}
+    try:
+        with MEMORY_FILE.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                sid = r.get("session_id")
+                if sid:
+                    on_disk[sid] = on_disk.get(sid, 0) + 1
+    except Exception:
+        on_disk = {}
+    top = sorted(on_disk.items(), key=lambda x: -x[1])[:20]
+
+    async with _MEMORY_SESSIONS_LOCK:
+        _MEMORY_SESSIONS_CACHE["sig"] = sig
+        _MEMORY_SESSIONS_CACHE["on_disk"] = on_disk
+        _MEMORY_SESSIONS_CACHE["top"] = top
+    return {"on_disk": on_disk, "top": top}
 
 def load_rdo() -> dict:
     if not RDO_FILE.exists():
@@ -2416,18 +2516,8 @@ async def ops_metrics_prometheus():
 
 @app.get("/ops/errors")
 async def ops_errors(limit: int = Query(default=50, ge=1, le=200)):
-    errors: list = []
-    if ERROR_LOG.exists():
-        with ERROR_LOG.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    errors.append(json.loads(line))
-                except Exception:
-                    pass
-    return {"errors": errors[-limit:], "total": len(errors)}
+    data = await _jsonl_tail_cached(ERROR_LOG, limit=limit, cap=200, include_total=True)
+    return {"errors": data["items"], "total": data["total"]}
 
 @app.get("/ops/cache_stats")
 async def ops_cache_stats():
@@ -2443,6 +2533,12 @@ async def ops_cache_clear(_: None = Depends(require_sensitive_access)):
 
 class OrionSelfDoctor:
     """Diagnostics et auto-corrections d'Orion."""
+
+    def __init__(self):
+        self._cache_ttl_sec = ORION_DIAGNOSE_CACHE_SEC
+        self._cache_ts = 0.0
+        self._cache_checks: List[Dict[str, Any]] = []
+        self._lock = asyncio.Lock()
 
     async def check_ollama(self) -> Dict:
         try:
@@ -2535,18 +2631,37 @@ class OrionSelfDoctor:
         except Exception as e:
             return {"ok": False, "name": "models", "message": str(e), "severity": "warning"}
 
-    async def diagnose(self) -> List[Dict]:
-        checks = await asyncio.gather(
-            self.check_ollama(),
-            self.check_disk_space(),
-            self.check_memory_db(),
-            self.check_agent_stuck(),
-            self.check_error_rate(),
-            self.check_kill_switch(),
-            self.check_models(),
-            return_exceptions=False,
-        )
-        return list(checks)
+    async def diagnose(self, force: bool = False) -> List[Dict]:
+        now_t = time.monotonic()
+        if (
+            not force
+            and self._cache_ttl_sec > 0
+            and self._cache_checks
+            and (now_t - self._cache_ts) < self._cache_ttl_sec
+        ):
+            return [dict(c) for c in self._cache_checks]
+        async with self._lock:
+            now_t = time.monotonic()
+            if (
+                not force
+                and self._cache_ttl_sec > 0
+                and self._cache_checks
+                and (now_t - self._cache_ts) < self._cache_ttl_sec
+            ):
+                return [dict(c) for c in self._cache_checks]
+            checks = await asyncio.gather(
+                self.check_ollama(),
+                self.check_disk_space(),
+                self.check_memory_db(),
+                self.check_agent_stuck(),
+                self.check_error_rate(),
+                self.check_kill_switch(),
+                self.check_models(),
+                return_exceptions=False,
+            )
+            self._cache_checks = [dict(c) for c in checks]
+            self._cache_ts = now_t
+            return [dict(c) for c in self._cache_checks]
 
     async def heal(self, checks: List[Dict]):
         """Auto-corrections pour les problèmes détectables."""
@@ -2574,7 +2689,7 @@ self_doctor = OrionSelfDoctor()
 
 async def _task_self_doctor():
     """Diagnostic auto toutes les 10min."""
-    checks = await self_doctor.diagnose()
+    checks = await self_doctor.diagnose(force=True)
     await self_doctor.heal(checks)
     critical = [c for c in checks if not c.get("ok") and c.get("severity") == "critical"]
     warnings  = [c for c in checks if not c.get("ok") and c.get("severity") == "warning"]
@@ -2908,18 +3023,8 @@ async def supervision_deny(
 
 @app.get("/ops/alerts")
 async def ops_alerts(limit: int = Query(default=100, ge=1, le=500), _: None = Depends(require_sensitive_access)):
-    items: List[dict] = []
-    if ALERT_LOG.exists():
-        with ALERT_LOG.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    items.append(json.loads(line))
-                except Exception:
-                    continue
-    items = items[-limit:]
+    data = await _jsonl_tail_cached(ALERT_LOG, limit=limit, cap=500, include_total=False)
+    items = data["items"]
     return {"count": len(items), "items": items}
 
 @app.get("/prefs/{session_id}")
@@ -3561,9 +3666,10 @@ async def agent_stream(task_id: str):
     queue = get_progress_queue(task_id)
 
     async def event_generator():
-        last_heartbeat = asyncio.get_event_loop().time()
+        loop = asyncio.get_running_loop()
+        last_heartbeat = loop.time()
         while True:
-            now = asyncio.get_event_loop().time()
+            now = loop.time()
             # Heartbeat toutes les 15s
             if now - last_heartbeat >= 15:
                 yield f'data: {_json.dumps({"type": "ping"})}\n\n'
@@ -3590,21 +3696,9 @@ async def agent_stream(task_id: str):
 
 @app.get("/memory/sessions/jsonl")
 async def memory_sessions_jsonl():
-    on_disk: dict = {}
-    if MEMORY_FILE.exists():
-        with MEMORY_FILE.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    r = json.loads(line)
-                    sid = r.get("session_id")
-                    if sid:
-                        on_disk[sid] = on_disk.get(sid, 0) + 1
-                except Exception:
-                    continue
-    top = sorted(on_disk.items(), key=lambda x: -x[1])[:20]
+    cache = await _memory_sessions_disk_counts()
+    on_disk = cache["on_disk"]
+    top = cache["top"]
     return {
         "sessions_on_disk": len(on_disk),
         "sessions_in_ram": len(memory.sessions),

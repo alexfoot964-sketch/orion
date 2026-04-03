@@ -215,6 +215,30 @@ async def test_self_doctor_check_ollama(monkeypatch):
     assert res["ok"] is False
     assert res["severity"] == "critical"
 
+@pytest.mark.asyncio
+async def test_self_doctor_diagnose_cache(monkeypatch):
+    sd = orion_mod.OrionSelfDoctor()
+    sd._cache_ttl_sec = 30
+    calls = {"n": 0}
+
+    async def _ok():
+        calls["n"] += 1
+        return {"ok": True, "name": "x", "message": "ok", "severity": "info"}
+
+    monkeypatch.setattr(sd, "check_ollama", _ok)
+    monkeypatch.setattr(sd, "check_disk_space", _ok)
+    monkeypatch.setattr(sd, "check_memory_db", _ok)
+    monkeypatch.setattr(sd, "check_agent_stuck", _ok)
+    monkeypatch.setattr(sd, "check_error_rate", _ok)
+    monkeypatch.setattr(sd, "check_kill_switch", _ok)
+    monkeypatch.setattr(sd, "check_models", _ok)
+
+    a = await sd.diagnose()
+    b = await sd.diagnose()
+    assert len(a) == 7
+    assert len(b) == 7
+    assert calls["n"] == 7
+
 
 @pytest.mark.asyncio
 async def test_cache_hit_evite_appel_ollama(monkeypatch):
@@ -246,4 +270,3 @@ async def test_cache_hit_evite_appel_ollama(monkeypatch):
     assert a == "ok-cache"
     assert b == "ok-cache"
     assert h.calls == 1
-
