@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Orion Mobile</title>
+<meta name="theme-color" content="#00e676">
+<link rel="manifest" href="/manifest.webmanifest">
+<style>
+:root{
+  --bg:#0a0f0a;--card:#101810;--line:#1d2c1d;--txt:#d3edd3;--muted:#8aa68a;--ok:#00e676;--err:#ff5252;
+  --r:12px;--font:ui-monospace,"JetBrains Mono","Fira Code",monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font-family:var(--font)}
+body{display:flex;flex-direction:column}
+header{padding:12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
+header .dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+header .title{font-weight:700;letter-spacing:1px}
+header .sid{margin-left:auto;color:var(--muted);font-size:12px}
+#msgs{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:92%;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r);white-space:pre-wrap;line-height:1.45}
+.u{align-self:flex-end;background:#102219}
+.a{align-self:flex-start;background:var(--card)}
+.meta{font-size:11px;color:var(--muted);margin-top:4px}
+#bar{border-top:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:8px;background:#0d140d}
+#row{display:flex;gap:8px}
+textarea,input,button{font-family:var(--font)}
+textarea{flex:1;background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:44px;max-height:120px;resize:none}
+input{background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px}
+button{background:#0f2a14;color:var(--ok);border:1px solid #1f4a28;border-radius:10px;padding:10px 12px}
+button:active{transform:translateY(1px)}
+#actions{display:flex;gap:8px}
+#status{font-size:12px;color:var(--muted)}
+.err{color:var(--err)}
+</style>
+</head>
+<body>
+  <header>
+    <span class="dot"></span>
+    <span class="title">ORION MOBILE</span>
+    <span class="sid" id="sid"></span>
+  </header>
+
+  <main id="msgs"></main>
+
+  <section id="bar">
+    <input id="key" placeholder="ORION_KEY (si requis)">
+    <div id="row">
+      <textarea id="prompt" placeholder="Parle ou écris à Orion..."></textarea>
+      <button id="send">Envoyer</button>
+    </div>
+    <div id="actions">
+      <button id="mic">🎤 Dicter</button>
+      <button id="speak">🔊 Lire réponse</button>
+      <button id="new">Nouvelle session</button>
+    </div>
+    <div id="status">Prêt.</div>
+  </section>
+
+<script>
+"use strict";
+const API = "";
+let sid = localStorage.getItem("orion_mobile_sid") || ("m_" + Date.now());
+let lastReply = "";
+document.getElementById("sid").textContent = sid.slice(-8);
+document.getElementById("key").value = localStorage.getItem("orion_mobile_key") || "";
+
+function esc(s){return String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")}
+function setStatus(t, isErr=false){
+  const el = document.getElementById("status");
+  el.className = isErr ? "err" : "";
+  el.textContent = t;
+}
+function addMsg(role, text, meta=""){
+  const box = document.createElement("div");
+  box.className = "m " + (role === "user" ? "u" : "a");
+  box.innerHTML = esc(text);
+  if(meta){
+    const m = document.createElement("div");
+    m.className = "meta";
+    m.textContent = meta;
+    box.appendChild(m);
+  }
+  const msgs = document.getElementById("msgs");
+  msgs.appendChild(box);
+  msgs.scrollTop = 1e9;
+}
+async function callChat(prompt){
+  const key = document.getElementById("key").value.trim();
+  localStorage.setItem("orion_mobile_key", key);
+  const headers = {"Content-Type":"application/json"};
+  if(key) headers["X-Orion-Key"] = key;
+  const r = await fetch(API + "/chat", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({session_id:sid, prompt}),
+  });
+  if(!r.ok){
+    const t = await r.text();
+    throw new Error(`${r.status}: ${t}`);
+  }
+  return r.json();
+}
+
+document.getElementById("send").onclick = async () => {
+  const inp = document.getElementById("prompt");
+  const text = inp.value.trim();
+  if(!text) return;
+  inp.value = "";
+  addMsg("user", text);
+  setStatus("Envoi...");
+  try{
+    const r = await callChat(text);
+    lastReply = r.reply || "";
+    addMsg("assistant", lastReply, `${r.model_used || "model"} · ${r.duration_ms || 0}ms`);
+    setStatus("Réponse reçue.");
+  }catch(e){
+    addMsg("assistant", "[Erreur] " + e.message);
+    setStatus("Erreur réseau/API", true);
+  }
+};
+
+document.getElementById("new").onclick = () => {
+  sid = "m_" + Date.now();
+  localStorage.setItem("orion_mobile_sid", sid);
+  document.getElementById("sid").textContent = sid.slice(-8);
+  document.getElementById("msgs").innerHTML = "";
+  lastReply = "";
+  setStatus("Nouvelle session.");
+};
+
+document.getElementById("speak").onclick = () => {
+  if(!lastReply.trim()){ setStatus("Aucune réponse à lire.", true); return; }
+  try{
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(lastReply);
+    u.lang = "fr-CA";
+    speechSynthesis.speak(u);
+    setStatus("Lecture vocale...");
+  }catch(e){
+    setStatus("TTS indisponible.", true);
+  }
+};
+
+document.getElementById("mic").onclick = () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!SR){ setStatus("Reconnaissance vocale non supportée sur ce navigateur.", true); return; }
+  const rec = new SR();
+  rec.lang = "fr-CA";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  setStatus("Écoute micro...");
+  rec.onresult = (ev) => {
+    const t = ev.results?.[0]?.[0]?.transcript || "";
+    document.getElementById("prompt").value = t.trim();
+    setStatus("Dictée prête.");
+  };
+  rec.onerror = () => setStatus("Erreur micro/dictée.", true);
+  rec.onend = () => {};
+  rec.start();
+};
+
+document.getElementById("prompt").addEventListener("keydown", (e) => {
+  if(e.key === "Enter" && !e.shiftKey){
+    e.preventDefault();
+    document.getElementById("send").click();
+  }
+});
+
+if("serviceWorker" in navigator){
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+</script>
+</body>
+</html>

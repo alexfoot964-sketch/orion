@@ -26,7 +26,7 @@ except Exception:
 import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 # ─── Modules Orion ────────────────────────────────────────────────────────────
@@ -3762,6 +3762,40 @@ def ui():
     if ui_path.exists():
         return HTMLResponse(ui_path.read_text(encoding="utf-8"))
     return HTMLResponse(HTML_PAGE)
+
+@app.get("/mobile", response_class=HTMLResponse)
+def mobile_ui():
+    p = ROOT / "static" / "mobile.html"
+    if not p.exists():
+        raise HTTPException(404, "mobile.html manquant")
+    return HTMLResponse(p.read_text(encoding="utf-8"))
+
+@app.get("/manifest.webmanifest")
+def mobile_manifest():
+    manifest = {
+        "name": "Orion Mobile",
+        "short_name": "Orion",
+        "start_url": "/mobile",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#0a0f0a",
+        "theme_color": "#00e676",
+        "description": "Parler avec Orion depuis Android",
+        "icons": [],
+    }
+    return Response(
+        content=json.dumps(manifest, ensure_ascii=False),
+        media_type="application/manifest+json",
+    )
+
+@app.get("/sw.js")
+def mobile_sw():
+    js = (
+        "self.addEventListener('install', e => self.skipWaiting());\n"
+        "self.addEventListener('activate', e => self.clients.claim());\n"
+        "self.addEventListener('fetch', () => {});\n"
+    )
+    return Response(content=js, media_type="application/javascript")
 
 # ─── UI ───────────────────────────────────────────────────────────────────────
 
