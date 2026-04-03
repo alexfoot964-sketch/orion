@@ -511,6 +511,14 @@ let _currentTask = null;
 let _agentPoll = null;
 let _agentStream = null;
 let _goalCurrent = null;
+let _activePanel = 'chat';
+let _panelRefreshTimer = null;
+let _headerTimer = null;
+let _headerInFlight = false;
+let _santeInFlight = false;
+let _agentDetailInFlight = false;
+let _agentDetailPending = false;
+let _agentDetailLastTs = 0;
 
 // ── Utils ──────────────────────────────────────────────────────────────────
 
@@ -520,6 +528,51 @@ function badge(text, type='info'){ return `<span class="badge badge-${type}">${t
 function fmt_sec(s){ if(!s||s<0) return '0s'; if(s<60) return s+'s'; if(s<3600) return Math.floor(s/60)+'m'; return Math.floor(s/3600)+'h' }
 function fmt_ts(ts){ if(!ts) return '—'; const d=new Date(ts); return d.toLocaleString('fr-FR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) }
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
+
+function panelRefreshMs(name){
+  if(name === 'agent') return 10000;
+  if(name === 'sante') return 15000;
+  if(name === 'memoire') return 25000;
+  if(name === 'modeles') return 30000;
+  if(name === 'goals') return 20000;
+  if(name === 'outils') return 20000;
+  return 0;
+}
+
+async function refreshActivePanel(){
+  if(document.hidden) return;
+  if(_activePanel === 'agent'){
+    await loadAgentList();
+    if(_currentTask?.id && !_agentStream){
+      await loadAgentDetail(_currentTask.id);
+    }
+    return;
+  }
+  if(_activePanel === 'sante'){ await loadSante(); return; }
+  if(_activePanel === 'memoire'){ await loadMemoire(); return; }
+  if(_activePanel === 'modeles'){ await loadModeles(); return; }
+  if(_activePanel === 'goals'){ await loadGoals(); return; }
+  if(_activePanel === 'outils'){ await loadSched(); return; }
+}
+
+function resetPanelRefreshLoop(){
+  if(_panelRefreshTimer){
+    clearInterval(_panelRefreshTimer);
+    _panelRefreshTimer = null;
+  }
+  const ms = panelRefreshMs(_activePanel);
+  if(ms > 0){
+    _panelRefreshTimer = setInterval(refreshActivePanel, ms);
+  }
+}
+
+function resetHeaderLoop(){
+  if(_headerTimer){
+    clearInterval(_headerTimer);
+    _headerTimer = null;
+  }
+  _headerTimer = setInterval(updateHeader, 10000);
+}
 
 function getOrionKey(){ return localStorage.getItem('orion_key') || ''; }
 function getSupervisorKey(){ return localStorage.getItem('orion_supervisor_key') || ''; }
@@ -597,12 +650,14 @@ function show(name){
     clearInterval(_agentPoll);
     if(_agentStream){ _agentStream.close(); _agentStream = null; }
   }
+  _activePanel = name;
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('on'));
   document.querySelectorAll('.nb').forEach(b => b.classList.remove('on'));
   $('panel-'+name).classList.add('on');
   document.querySelector(`[data-panel="${name}"]`).classList.add('on');
   ({ chat: ()=>{}, agent: loadAgentList, goals: loadGoals, memoire: loadMemoire,
      modeles: loadModeles, outils: loadSched, sante: loadSante }[name] || (()=>{}))();
+  resetPanelRefreshLoop();
 }
 
 // ── Session ────────────────────────────────────────────────────────────────
@@ -620,6 +675,8 @@ function newSession(){
 // ── Header status ──────────────────────────────────────────────────────────
 
 async function updateHeader(){
+  if(_headerInFlight || document.hidden) return;
+  _headerInFlight = true;
   try {
     const [h, dq] = await Promise.all([
       api('GET', '/health'),
@@ -638,6 +695,8 @@ async function updateHeader(){
     $('nav-alert-badge').style.display = hasCritical ? 'inline-flex' : 'none';
   } catch(e){
     $('st-ollama').innerHTML = `<span class="dot dot-err"></span>hors ligne`;
+  } finally {
+    _headerInFlight = false;
   }
 }
 
@@ -853,6 +912,8 @@ async function loadAgentList(){
 }
 
 async function loadAgentDetail(id){
+  if(_agentDetailInFlight) return;
+  _agentDetailInFlight = true;
   clearInterval(_agentPoll);
   if(_agentStream){ _agentStream.close(); _agentStream = null; }
   try {
@@ -896,6 +957,23 @@ async function loadAgentDetail(id){
     if(t.status==='running') connectAgentStream(id);
     loadAgentList();
   } catch(e){ $('agent-detail').innerHTML=`<div class="empty">${e.message}</div>`; }
+  finally { _agentDetailInFlight = false; }
+}
+
+function scheduleAgentDetail(taskId, minMs = 350){
+  const now = Date.now();
+  if(!_agentDetailPending && (now - _agentDetailLastTs) >= minMs){
+    _agentDetailLastTs = now;
+    loadAgentDetail(taskId);
+    return;
+  }
+  if(_agentDetailPending) return;
+  _agentDetailPending = true;
+  setTimeout(() => {
+    _agentDetailPending = false;
+    _agentDetailLastTs = Date.now();
+    loadAgentDetail(taskId);
+  }, minMs);
 }
 
 function connectAgentStream(taskId){
@@ -906,7 +984,7 @@ function connectAgentStream(taskId){
       const ev = JSON.parse(evt.data || '{}');
       if(ev.type === 'ping') return;
       if(['step','step_ok','step_retry','timeout','replanned','done','error','stopped','end'].includes(ev.type)){
-        loadAgentDetail(taskId);
+        scheduleAgentDetail(taskId);
       }
       if(['done','error','stopped','end'].includes(ev.type) && _agentStream){
         _agentStream.close();
@@ -1258,6 +1336,8 @@ async function scheduleNlp(){
 // ════════════════════════════════ SANTÉ ════════════════════════════════
 
 async function loadSante(){
+  if(_santeInFlight) return;
+  _santeInFlight = true;
   try {
     const [h, m, dq, cacheStats, routing, policy, approvals, alerts] = await Promise.all([
       api('GET', '/health'),
@@ -1430,6 +1510,8 @@ async function loadSante(){
     }
   } catch(_){
     $('health-errors').innerHTML = '<div class="empty">Journal d\'erreurs non disponible</div>';
+  } finally {
+    _santeInFlight = false;
   }
 }
 
@@ -1463,7 +1545,19 @@ async function approvalDecision(approvalId, action){
 // ── Init ──────────────────────────────────────────────────────────────────
 
 updateHeader();
-setInterval(updateHeader, 6000);
+resetHeaderLoop();
+resetPanelRefreshLoop();
+document.addEventListener('visibilitychange', () => {
+  if(document.hidden){
+    if(_panelRefreshTimer){ clearInterval(_panelRefreshTimer); _panelRefreshTimer = null; }
+    if(_headerTimer){ clearInterval(_headerTimer); _headerTimer = null; }
+    return;
+  }
+  updateHeader();
+  refreshActivePanel();
+  resetHeaderLoop();
+  resetPanelRefreshLoop();
+});
 </script>
 </body>
 </html>
