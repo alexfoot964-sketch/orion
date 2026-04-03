@@ -204,6 +204,13 @@ textarea{resize:vertical;min-height:60px}
 .err-kind{color:var(--red);margin-right:8px}
 .err-detail{color:var(--fg2)}
 .err-ts{font-size:10px;color:var(--fg3)}
+#supervision-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 16px 16px}
+.sup-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:10px;min-height:140px}
+.sup-title{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;margin-bottom:8px}
+.sup-row{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border);font-size:11px;color:var(--fg2)}
+.sup-row:last-child{border-bottom:none}
+.sup-actions{display:flex;gap:6px}
+.sup-mini{font-size:10px;color:var(--fg3)}
 #diag-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;padding:0 16px 16px}
 .diag-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:10px}
 .diag-name{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;margin-bottom:4px}
@@ -471,6 +478,23 @@ textarea{resize:vertical;min-height:60px}
       <div style="padding:0 16px 8px">
         <div class="section-head" style="margin-bottom:10px">Dernières erreurs</div>
         <div id="health-errors"></div>
+      </div>
+      <div style="padding:0 16px 8px">
+        <div class="section-head" style="margin-bottom:10px">Supervision & Alertes</div>
+      </div>
+      <div id="supervision-grid">
+        <div class="sup-card">
+          <div class="sup-title">Politique supervision</div>
+          <div id="supervision-policy" class="sup-mini">—</div>
+        </div>
+        <div class="sup-card">
+          <div class="sup-title">Approvals en attente</div>
+          <div id="supervision-approvals"><div class="empty" style="padding:8px 0">—</div></div>
+        </div>
+        <div class="sup-card" style="grid-column:1/-1">
+          <div class="sup-title">Alertes ops récentes</div>
+          <div id="supervision-alerts"><div class="empty" style="padding:8px 0">—</div></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1235,12 +1259,15 @@ async function scheduleNlp(){
 
 async function loadSante(){
   try {
-    const [h, m, dq, cacheStats, routing] = await Promise.all([
+    const [h, m, dq, cacheStats, routing, policy, approvals, alerts] = await Promise.all([
       api('GET', '/health'),
       api('GET', '/ops/metrics').catch(()=>null),
       api('GET', '/ops/diagnose/quick').catch(()=>({issues:[]})),
       api('GET', '/ops/cache_stats').catch(()=>null),
       api('GET', '/ops/routing_scores').catch(()=>null),
+      api('GET', '/supervision/policy').catch(()=>null),
+      api('GET', '/supervision/approvals?status=pending&limit=20', null, {sensitive:true}).catch(()=>null),
+      api('GET', '/ops/alerts?limit=20', null, {sensitive:true}).catch(()=>null),
     ]);
 
     // Cards
@@ -1339,6 +1366,53 @@ async function loadSante(){
       </div>
     `;
 
+    // Supervision policy
+    if(policy){
+      $('supervision-policy').innerHTML = `
+        <div class="sup-row"><span>approval requis</span><span>${policy.require_approval ? 'yes' : 'no'}</span></div>
+        <div class="sup-row"><span>ttl</span><span>${policy.approval_ttl_sec || 0}s</span></div>
+        <div class="sup-row"><span>mode clé</span><span>${esc(policy.supervisor_key_mode || '—')}</span></div>
+        <div class="sup-row"><span>accept orion key</span><span>${policy.supervisor_accepts_orion_key ? 'yes' : 'no'}</span></div>
+      `;
+    } else {
+      $('supervision-policy').textContent = 'Indisponible';
+    }
+
+    // Pending approvals
+    const items = approvals?.items || [];
+    if(!items.length){
+      $('supervision-approvals').innerHTML = '<div class="empty" style="padding:8px 0">Aucune approval pending</div>';
+    } else {
+      $('supervision-approvals').innerHTML = items.map(a=>`
+        <div class="sup-row">
+          <span style="max-width:65%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+            ${esc(a.action || '?')} · ${esc((a.summary || '').slice(0,70))}
+            <div class="sup-mini">${esc(a.id || '')}</div>
+          </span>
+          <span class="sup-actions">
+            <button class="btn small" onclick="approvalDecision('${esc(a.id)}','approve')">✅</button>
+            <button class="btn small danger" onclick="approvalDecision('${esc(a.id)}','deny')">⛔</button>
+          </span>
+        </div>
+      `).join('');
+    }
+
+    // Alerts
+    const als = alerts?.items || [];
+    if(!als.length){
+      $('supervision-alerts').innerHTML = '<div class="empty" style="padding:8px 0">Aucune alerte</div>';
+    } else {
+      $('supervision-alerts').innerHTML = als.slice().reverse().map(a=>`
+        <div class="sup-row">
+          <span>
+            ${badge(a.severity || 'info', a.severity==='high'?'err':a.severity==='medium'?'warn':'info')}
+            ${esc(a.event || 'event')}
+            <div class="sup-mini">${fmt_ts(a.timestamp)} · ${esc((a.message || '').slice(0,90))}</div>
+          </span>
+        </div>
+      `).join('');
+    }
+
   } catch(e){ $('health-grid').innerHTML=`<div class="empty">${e.message}</div>`; }
 
   // Errors log
@@ -1356,6 +1430,33 @@ async function loadSante(){
     }
   } catch(_){
     $('health-errors').innerHTML = '<div class="empty">Journal d\'erreurs non disponible</div>';
+  }
+}
+
+async function approvalDecision(approvalId, action){
+  let sup = getSupervisorKey();
+  if(!sup) sup = askSupervisorKey();
+  if(!sup) return;
+  try{
+    await api('POST', `/supervision/approvals/${approvalId}/${action}`, {note:'ui decision'}, {
+      headers: {'X-Supervisor-Key': sup},
+    });
+    loadSante();
+  } catch(e){
+    if(String(e.message||'').startsWith('401')){
+      const retry = askSupervisorKey();
+      if(!retry) return;
+      try{
+        await api('POST', `/supervision/approvals/${approvalId}/${action}`, {note:'ui decision'}, {
+          headers: {'X-Supervisor-Key': retry},
+        });
+        loadSante();
+      } catch(e2){
+        alert('Approval: ' + e2.message);
+      }
+      return;
+    }
+    alert('Approval: ' + e.message);
   }
 }
 

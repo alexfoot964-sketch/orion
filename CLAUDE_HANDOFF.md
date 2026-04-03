@@ -13,6 +13,7 @@
   - `orion-smoke.timer`
   - `orion-key-rotate.timer`
   - `orion-backup.timer`
+  - `orion-backup-verify.timer`
 
 ## What is implemented
 
@@ -38,6 +39,7 @@
 - Manual backup: `scripts/backup_state.sh`
 - Manual restore: `scripts/restore_state.sh <archive>`
 - Automated backup: `orion-backup.timer` + `scripts/ops_backup.sh`
+- Automated restore drill: `orion-backup-verify.timer` + `scripts/ops_backup_verify.sh`
 
 5. Agent recovery policy
 - Boot recovery hook for agent tasks.

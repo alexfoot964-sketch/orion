@@ -1,5 +1,9 @@
 # Orion Operations
 
+See also:
+
+- `FEATURE_MATRIX.md` for feature-by-feature integration status.
+
 ## Service lifecycle
 
 ```bash
