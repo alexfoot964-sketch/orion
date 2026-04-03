@@ -12,8 +12,8 @@ This matrix tracks feature completion across backend, UI, ops, and tests.
 | Model routing + dynamic weights | Yes | Partial (visualization only) | Yes | Yes | Integrated |
 | Semantic memory search | Yes | Yes | Yes | Yes | Integrated |
 | Session/profile/prefs memory | Yes | Yes | Yes | Partial | Integrated |
-| Vision (`/vision`) | Yes | No dedicated panel | N/A | Partial | Partial |
-| Desktop automation (`/desktop/*`) | Yes | No dedicated panel | N/A | Partial | Partial |
+| Vision (`/vision`) | Yes | Yes (workflow in Outils) | N/A | Partial | Integrated |
+| Desktop automation (`/desktop/*`) | Yes | Yes (workflow in Outils) | N/A | Partial | Integrated |
 
 ## Agent & Planning
 
@@ -21,7 +21,7 @@ This matrix tracks feature completion across backend, UI, ops, and tests.
 |---|---|---|---|---|---|
 | Agent tasks (`/agent/run`, list, stop) | Yes | Yes | Yes | Yes | Integrated |
 | Agent SSE stream (`/agent/{id}/stream`) | Yes | Yes | N/A | Yes | Integrated |
-| Tool registry (`/agent/tools`) | Yes | No dedicated panel | N/A | Partial | Partial |
+| Tool registry (`/agent/tools`) | Yes | Yes (visible in Outils) | N/A | Partial | Integrated |
 | Goals CRUD/link/notes (`/goals/*`) | Yes | Yes | N/A | Yes | Integrated |
 | NLP scheduler (`/schedule/nlp`) | Yes | Yes | Yes | Yes | Integrated |
 
@@ -40,7 +40,7 @@ This matrix tracks feature completion across backend, UI, ops, and tests.
 | Feature | Backend | UI | Ops | Tests | Status |
 |---|---|---|---|---|---|
 | Runtime metrics (`/ops/metrics`) | Yes | Yes | Yes | Yes | Integrated |
-| Prometheus metrics | Yes | No dedicated panel | Yes | Yes | Integrated |
+| Prometheus metrics | Yes | Yes (health ops card) | Yes | Yes | Integrated |
 | Error log (`/ops/errors`) | Yes | Yes | Yes | Yes | Integrated |
 | Alerts log (`/ops/alerts`) | Yes | Yes | Yes | Partial | Integrated |
 | Backup creation | Yes | No | Yes (timer) | Yes | Integrated |
@@ -49,10 +49,9 @@ This matrix tracks feature completion across backend, UI, ops, and tests.
 
 ## Known Gaps (still not fully integrated)
 
-1. Vision and Desktop are backend-ready but lack dedicated UI workflows.
-2. `/agent/tools` endpoint is not surfaced as a dedicated UI panel.
-3. Prometheus output is not visualized in UI (available via endpoint only).
-4. Feature docs were split; keep this file and `OPERATIONS.md` synchronized.
+1. Increase tests coverage for Vision/Desktop/tools UI and alerts edge-cases.
+2. Keep feature docs synchronized with runtime behavior and env flags.
+3. Validate restore drill for at least 7 consecutive days in production.
 
 ## Done Criteria for “Orion Complete”
 
@@ -60,4 +59,3 @@ This matrix tracks feature completion across backend, UI, ops, and tests.
 2. Backup + restore drill green for at least 7 consecutive days.
 3. All “Partial” rows above moved to “Integrated” or intentionally de-scoped.
 4. CI running on remote Git provider for every push/PR.
-

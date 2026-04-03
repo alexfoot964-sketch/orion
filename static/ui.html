@@ -450,6 +450,51 @@ textarea{resize:vertical;min-height:60px}
         </div>
       </div>
 
+      <!-- Vision + Desktop + Agent Tools -->
+      <div class="tool-pane">
+        <div class="tp-head">🧩 VISION / DESKTOP / AGENT TOOLS</div>
+        <div class="tp-body scroll" style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <div class="section-head">Agent Tools</div>
+            <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
+              <button class="btn small" onclick="loadAgentTools()">↺ refresh</button>
+            </div>
+            <div id="agent-tools-list" class="empty" style="padding:8px 0">—</div>
+          </div>
+
+          <div style="border-top:1px solid var(--border);padding-top:10px">
+            <div class="section-head">Vision (image upload)</div>
+            <input id="vision-file" type="file" accept="image/*" style="width:100%;margin-bottom:6px">
+            <textarea id="vision-prompt" rows="2" style="width:100%;margin-bottom:6px" placeholder="Décris précisément cette image."></textarea>
+            <button class="btn small primary" style="width:100%" onclick="visionRun()">▶ Analyser image</button>
+            <pre id="vision-out" class="empty" style="margin-top:6px;white-space:pre-wrap">—</pre>
+          </div>
+
+          <div style="border-top:1px solid var(--border);padding-top:10px">
+            <div class="section-head">Desktop</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+              <button class="btn small" onclick="desktopScreenshot()">📸 screenshot</button>
+              <button class="btn small" onclick="desktopAnalyze()">🧠 analyze écran</button>
+            </div>
+            <div style="display:flex;gap:6px;margin-bottom:6px">
+              <input id="desk-x" type="number" placeholder="x" style="width:70px">
+              <input id="desk-y" type="number" placeholder="y" style="width:70px">
+              <input id="desk-duration" type="number" step="0.1" value="0.2" style="width:70px" title="duration">
+              <button class="btn small" onclick="desktopMove()">move</button>
+              <button class="btn small" onclick="desktopClick()">click</button>
+            </div>
+            <div style="display:flex;gap:6px;margin-bottom:6px">
+              <input id="desk-scroll" type="number" value="3" style="width:90px" title="scroll clicks">
+              <button class="btn small" onclick="desktopScroll()">scroll</button>
+            </div>
+            <textarea id="desk-type" rows="2" style="width:100%;margin-bottom:6px" placeholder="Texte à taper…"></textarea>
+            <button class="btn small" style="width:100%" onclick="desktopType()">⌨ type</button>
+            <img id="desktop-img" alt="desktop screenshot" style="display:none;width:100%;margin-top:8px;border:1px solid var(--border);border-radius:var(--r)">
+            <pre id="desktop-out" class="empty" style="margin-top:6px;white-space:pre-wrap">—</pre>
+          </div>
+        </div>
+      </div>
+
     </div>
   </div>
 
@@ -519,6 +564,7 @@ let _santeInFlight = false;
 let _agentDetailInFlight = false;
 let _agentDetailPending = false;
 let _agentDetailLastTs = 0;
+let _desktopLastImageB64 = '';
 
 // ── Utils ──────────────────────────────────────────────────────────────────
 
@@ -552,7 +598,7 @@ async function refreshActivePanel(){
   if(_activePanel === 'memoire'){ await loadMemoire(); return; }
   if(_activePanel === 'modeles'){ await loadModeles(); return; }
   if(_activePanel === 'goals'){ await loadGoals(); return; }
-  if(_activePanel === 'outils'){ await loadSched(); return; }
+  if(_activePanel === 'outils'){ await loadOutils(); return; }
 }
 
 function resetPanelRefreshLoop(){
@@ -656,7 +702,7 @@ function show(name){
   $('panel-'+name).classList.add('on');
   document.querySelector(`[data-panel="${name}"]`).classList.add('on');
   ({ chat: ()=>{}, agent: loadAgentList, goals: loadGoals, memoire: loadMemoire,
-     modeles: loadModeles, outils: loadSched, sante: loadSante }[name] || (()=>{}))();
+     modeles: loadModeles, outils: loadOutils, sante: loadSante }[name] || (()=>{}))();
   resetPanelRefreshLoop();
 }
 
@@ -1333,13 +1379,137 @@ async function scheduleNlp(){
   }
 }
 
+async function loadAgentTools(){
+  try{
+    const r = await api('GET', '/agent/tools');
+    const tools = r.tools || [];
+    if(!tools.length){
+      $('agent-tools-list').innerHTML = '<div class="empty" style="padding:8px 0">Aucun outil</div>';
+      return;
+    }
+    $('agent-tools-list').innerHTML = tools.map(t => `
+      <div class="session-item" style="align-items:center">
+        <span style="color:var(--fg2)">${esc(t.name||'tool')}</span>
+        <span>${badge(t.safe ? 'safe' : 'unsafe', t.safe ? 'ok' : 'warn')}</span>
+      </div>
+    `).join('');
+  } catch(e){
+    $('agent-tools-list').innerHTML = `<div class="empty" style="padding:8px 0">${esc(e.message)}</div>`;
+  }
+}
+
+async function visionRun(){
+  const f = $('vision-file').files?.[0];
+  const prompt = $('vision-prompt').value.trim() || 'Décris précisément cette image.';
+  if(!f){ $('vision-out').textContent = 'Sélectionner une image.'; return; }
+  $('vision-out').textContent = '…';
+  try{
+    const b64 = await fileToBase64(f);
+    const r = await api('POST', '/vision', {session_id: SID, prompt, image_base64: b64});
+    $('vision-out').textContent = `${r.model_used || 'vision'}\n\n${r.reply || ''}`;
+  } catch(e){
+    $('vision-out').textContent = e.message;
+  }
+}
+
+function fileToBase64(file){
+  return new Promise((resolve, reject) => {
+    const rd = new FileReader();
+    rd.onload = () => {
+      const s = String(rd.result || '');
+      const idx = s.indexOf(',');
+      resolve(idx >= 0 ? s.slice(idx + 1) : s);
+    };
+    rd.onerror = () => reject(new Error('Lecture fichier impossible'));
+    rd.readAsDataURL(file);
+  });
+}
+
+function desktopCoords(){
+  const x = parseInt($('desk-x').value || '0', 10);
+  const y = parseInt($('desk-y').value || '0', 10);
+  return {x, y};
+}
+
+async function desktopScreenshot(){
+  $('desktop-out').textContent = '…';
+  try{
+    const r = await api('POST', '/desktop/screenshot', null, {sensitive:true});
+    _desktopLastImageB64 = r.image_base64 || '';
+    if(_desktopLastImageB64){
+      $('desktop-img').src = `data:image/png;base64,${_desktopLastImageB64}`;
+      $('desktop-img').style.display = 'block';
+    }
+    $('desktop-out').textContent = `capture: ${r.width}x${r.height} (${fmt_ts(r.ts)})`;
+  } catch(e){
+    $('desktop-out').textContent = e.message;
+  }
+}
+
+async function desktopAnalyze(){
+  $('desktop-out').textContent = '…';
+  try{
+    const r = await api('POST', '/desktop/analyze', {session_id: SID, prompt: 'Décris ce qui est visible et les actions possibles.'}, {sensitive:true});
+    $('desktop-out').textContent = `${r.model_used || 'vision'} · ${r.screen_size || ''}\n\n${r.reply || ''}`;
+  } catch(e){
+    $('desktop-out').textContent = e.message;
+  }
+}
+
+async function desktopMove(){
+  const {x, y} = desktopCoords();
+  const duration = parseFloat($('desk-duration').value || '0.2');
+  try{
+    const r = await api('POST', '/desktop/move', {x, y, duration}, {sensitive:true});
+    $('desktop-out').textContent = JSON.stringify(r, null, 2);
+  } catch(e){
+    $('desktop-out').textContent = e.message;
+  }
+}
+
+async function desktopClick(){
+  const {x, y} = desktopCoords();
+  try{
+    const r = await api('POST', '/desktop/click', {x, y}, {sensitive:true});
+    $('desktop-out').textContent = JSON.stringify(r, null, 2);
+  } catch(e){
+    $('desktop-out').textContent = e.message;
+  }
+}
+
+async function desktopScroll(){
+  const {x, y} = desktopCoords();
+  const clicks = parseInt($('desk-scroll').value || '3', 10);
+  try{
+    const r = await api('POST', '/desktop/scroll', {x, y, clicks}, {sensitive:true});
+    $('desktop-out').textContent = JSON.stringify(r, null, 2);
+  } catch(e){
+    $('desktop-out').textContent = e.message;
+  }
+}
+
+async function desktopType(){
+  const text = $('desk-type').value;
+  if(!text.trim()) return;
+  try{
+    const r = await api('POST', '/desktop/type', {text, interval: 0.02}, {sensitive:true});
+    $('desktop-out').textContent = JSON.stringify(r, null, 2);
+  } catch(e){
+    $('desktop-out').textContent = e.message;
+  }
+}
+
+async function loadOutils(){
+  await Promise.allSettled([loadSched(), loadAgentTools()]);
+}
+
 // ════════════════════════════════ SANTÉ ════════════════════════════════
 
 async function loadSante(){
   if(_santeInFlight) return;
   _santeInFlight = true;
   try {
-    const [h, m, dq, cacheStats, routing, policy, approvals, alerts] = await Promise.all([
+    const [h, m, dq, cacheStats, routing, policy, approvals, alerts, prom] = await Promise.all([
       api('GET', '/health'),
       api('GET', '/ops/metrics').catch(()=>null),
       api('GET', '/ops/diagnose/quick').catch(()=>({issues:[]})),
@@ -1348,6 +1518,7 @@ async function loadSante(){
       api('GET', '/supervision/policy').catch(()=>null),
       api('GET', '/supervision/approvals?status=pending&limit=20', null, {sensitive:true}).catch(()=>null),
       api('GET', '/ops/alerts?limit=20', null, {sensitive:true}).catch(()=>null),
+      fetch(API + '/ops/metrics/prometheus').then(r=>r.ok?r.text():'').catch(()=> ''),
     ]);
 
     // Cards
@@ -1431,6 +1602,16 @@ async function loadSante(){
     const weightRows = routing?.dynamic_weights
       ? Object.entries(routing.dynamic_weights).map(([k,v])=>`<div class="ops-line"><span>${esc(k)}</span><span>${v}</span></div>`).join('')
       : '<div class="ops-line"><span>aucun</span><span>—</span></div>';
+    const promRead = (name) => {
+      if(!prom || typeof prom !== 'string') return '—';
+      const mline = prom.match(new RegExp(`${name}\\s+([0-9.]+)`));
+      return mline ? mline[1] : '—';
+    };
+    const promLines = `
+      <div class="ops-line"><span>uptime</span><span>${promRead('orion_uptime_seconds')}</span></div>
+      <div class="ops-line"><span>requests</span><span>${promRead('orion_requests_total')}</span></div>
+      <div class="ops-line"><span>errors</span><span>${promRead('orion_errors_total')}</span></div>
+    `;
     $('ops-grid').innerHTML = `
       <div class="ops-card">
         <div class="ops-title">Cache réponses</div>
@@ -1443,6 +1624,10 @@ async function loadSante(){
       <div class="ops-card">
         <div class="ops-title">Routing weights</div>
         ${weightRows || '<div class="ops-line"><span>default</span><span>1.0</span></div>'}
+      </div>
+      <div class="ops-card">
+        <div class="ops-title">Prometheus</div>
+        ${promLines}
       </div>
     `;
 

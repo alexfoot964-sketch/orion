@@ -87,6 +87,22 @@ Default production behavior in `.env`:
 
 If the local model cache is missing, semantic memory degrades gracefully.
 
+## Agent autonomy guardrails
+
+The agent loop is now budgeted and verified by default:
+
+- `ORION_AGENT_MAX_DURATION_SEC` (task wall-clock budget)
+- `ORION_AGENT_MAX_STEPS_TOTAL` (max executed steps)
+- `ORION_AGENT_MAX_REPLANS` (max replanning loops)
+- `ORION_AGENT_ALLOW_UNSAFE_TOOLS` (default `false`; blocks non-safe tools)
+
+`/agent/run` accepts per-task overrides:
+
+- `done_criteria[]`
+- `max_duration_sec`
+- `max_steps_total`
+- `max_replans`
+
 ## Supervision approvals
 
 When `ORION_REQUIRE_APPROVAL=true`, sensitive actions require an approval token (`X-Orion-Approval`).

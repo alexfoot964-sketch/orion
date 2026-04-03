@@ -45,6 +45,17 @@
 - Boot recovery hook for agent tasks.
 - Controlled by `ORION_AGENT_RESUME_ON_BOOT` (default `false`).
 
+6. Agent autonomy hardening
+- Task budgets: duration, total executed steps, replans.
+- Strict step verification (deterministic checks for RUN/WRITE/READ/TOOL).
+- Done criteria support (`done_criteria`) with final verification.
+- Unsafe agent tools blocked by default (`ORION_AGENT_ALLOW_UNSAFE_TOOLS=false`).
+
+7. UI integration (Outils)
+- Vision workflow (`/vision`) with image upload.
+- Desktop workflow (`/desktop/*`) for screenshot/analyze/click/move/scroll/type.
+- Agent tools list (`/agent/tools`) exposed in UI.
+
 ## Sensitive actions guarded by approval
 
 - `run_shell` (`/run`)
