@@ -292,3 +292,43 @@ async def test_health_cache_evite_double_list_models(monkeypatch):
     assert a["ollama"] is True
     assert b["ollama"] is True
     assert calls["n"] == 1
+
+
+def test_agent_tool_parse_json_payload():
+    from agent.loop import _parse_tool_call
+
+    name, params = _parse_tool_call('read_file {"path":"/home/alex/Orion/orion.py"}')
+    assert name == "read_file"
+    assert params["path"].endswith("/orion.py")
+
+
+@pytest.mark.asyncio
+async def test_agent_verify_reviewer_failure_returns_false(tmp_path):
+    from agent.loop import AgentLoop
+    from agent.task import TaskStore
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("llm down")
+
+    loop = AgentLoop(
+        store=TaskStore(tmp_path / "tasks"),
+        generate_fn=_boom,
+        planner_model="p",
+        executor_model="e",
+        reviewer_model="r",
+        workdir=Path("/tmp"),
+    )
+    ok = await loop._verify("CHAT: bonjour", "réponse locale")
+    assert ok is False
+
+
+@pytest.mark.asyncio
+async def test_tool_registry_blocks_unsafe_by_default(monkeypatch):
+    from agent.tools import get_registry
+    import agent.tools as tmod
+
+    monkeypatch.setattr(tmod, "ORION_AGENT_ALLOW_UNSAFE_TOOLS", False)
+    reg = get_registry()
+    r = await reg.call("run_shell", {"cmd": "ls"})
+    assert r["ok"] is False
+    assert "non-safe" in r["error"]

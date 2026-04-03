@@ -12,6 +12,7 @@ Améliorations v2 :
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -43,6 +44,9 @@ AGENT_SHELL_WHITELIST_TOKENS = [tuple(w.split()) for w in AGENT_SHELL_WHITELIST]
 HOME_DIR = Path.home().resolve()
 
 ORION_AGENT_STEP_TIMEOUT = int(os.environ.get("ORION_AGENT_STEP_TIMEOUT", "60"))
+ORION_AGENT_MAX_DURATION_SEC = int(os.environ.get("ORION_AGENT_MAX_DURATION_SEC", "900"))
+ORION_AGENT_MAX_STEPS_TOTAL = int(os.environ.get("ORION_AGENT_MAX_STEPS_TOTAL", "80"))
+ORION_AGENT_MAX_REPLANS = int(os.environ.get("ORION_AGENT_MAX_REPLANS", "3"))
 
 # ── SSE progress queues ───────────────────────────────────────────────────────
 
@@ -71,7 +75,7 @@ class AgentLoop:
     """Orchestre l'exécution d'une AgentTask avec retry intelligent et SSE."""
 
     PLAN_PROMPT = """Tu es un planificateur. Décompose cet objectif en étapes numérotées.
-Chaque étape DOIT commencer par une action parmi : CHAT:, RUN:, READ:, WRITE:
+Chaque étape DOIT commencer par une action parmi : CHAT:, RUN:, READ:, WRITE:, TOOL:
 
 Objectif : {goal}
 
@@ -83,6 +87,7 @@ Exemple :
 1. CHAT: Explique comment X fonctionne
 2. RUN: python -m pytest tests/
 3. READ: /home/alex/Orion/orion.py
+4. TOOL: read_file {"path":"/home/alex/Orion/orion.py"}
 """
 
     VERIFY_PROMPT = """Étape : {step}
@@ -142,10 +147,6 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 if not aio_task.done():
                     aio_task.cancel()
             asyncio.create_task(_wait_and_cancel())
-            task = self._store.load(task_id)
-            if task:
-                task.status = "stopped"
-                self._store.save(task)
             return True
         return bool(ev)
 
@@ -158,6 +159,14 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
     async def _run(self, task: AgentTask, stop_ev: asyncio.Event):
         try:
             _emit(task.id, {"type": "start", "goal": task.goal[:200]})
+            run_started = asyncio.get_running_loop().time()
+            executed_steps = 0
+            replans = 0
+
+            # Valeurs de garde-fou (task-level > env-level)
+            max_duration_sec = max(30, int(task.max_duration_sec or ORION_AGENT_MAX_DURATION_SEC))
+            max_steps_total = max(1, int(task.max_steps_total or ORION_AGENT_MAX_STEPS_TOTAL))
+            max_replans = max(0, int(task.max_replans if task.max_replans is not None else ORION_AGENT_MAX_REPLANS))
 
             if not task.steps:
                 _emit(task.id, {"type": "planning"})
@@ -173,6 +182,18 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 self._store.save(task)
 
             while task.current_step < len(task.steps):
+                if (asyncio.get_running_loop().time() - run_started) > max_duration_sec:
+                    task.status = "failed"
+                    task.error = f"Budget dépassé: durée>{max_duration_sec}s"
+                    _emit(task.id, {"type": "error", "message": task.error})
+                    self._store.save(task)
+                    return
+                if executed_steps >= max_steps_total:
+                    task.status = "failed"
+                    task.error = f"Budget dépassé: steps>{max_steps_total}"
+                    _emit(task.id, {"type": "error", "message": task.error})
+                    self._store.save(task)
+                    return
                 if stop_ev.is_set():
                     task.status = "stopped"
                     _emit(task.id, {"type": "stopped"})
@@ -181,6 +202,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
 
                 step = task.steps[task.current_step]
                 step_n = task.current_step + 1
+                executed_steps += 1
                 _emit(task.id, {"type": "step", "step": step_n, "action": step[:200]})
 
                 try:
@@ -220,15 +242,31 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                         task.retries = 0
                         # Re-plan avec historique d'erreurs si on n'est pas à la fin
                         if task.current_step < len(task.steps):
+                            if replans >= max_replans:
+                                task.status = "failed"
+                                task.error = f"Budget dépassé: replans>{max_replans}"
+                                _emit(task.id, {"type": "error", "message": task.error})
+                                self._store.save(task)
+                                return
                             error_history = _format_error_history(task)
                             new_steps = await self._plan(task.goal, error_history)
                             if new_steps:
+                                replans += 1
                                 task.steps = new_steps
                                 task.current_step = 0
                                 _emit(task.id, {"type": "replanned", "steps": new_steps})
 
                 self._store.save(task)
 
+            done_ok, done_evidence = await self._verify_done_criteria(task)
+            task.done_verified = done_ok
+            task.done_evidence = done_evidence[:500]
+            if not done_ok:
+                task.status = "failed"
+                task.error = "Critères de fin non validés"
+                _emit(task.id, {"type": "error", "message": task.error})
+                self._store.save(task)
+                return
             task.status = "done"
             _emit(task.id, {"type": "done", "steps_total": len(task.steps)})
             self._log({"type": "agent_done", "task_id": task.id,
@@ -384,14 +422,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         try:
             from agent.tools import get_registry
             registry = get_registry()
-            parts = arg.split(None, 1)
-            tool_name = parts[0]
-            params_str = parts[1] if len(parts) > 1 else ""
-            params: dict = {}
-            for kv in params_str.split():
-                if "=" in kv:
-                    k, v = kv.split("=", 1)
-                    params[k] = v
+            tool_name, params = _parse_tool_call(arg)
             result = await registry.call(tool_name, params)
             if result.get("ok"):
                 return str(result.get("output", ""))
@@ -404,6 +435,21 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
     async def _verify(self, step: str, result: str) -> bool:
         if result.startswith(("BLOQUÉ", "REFUSÉ", "TIMEOUT", "ERREUR", "FICHIER ABSENT")):
             return False
+        m = ACTION_RE.match(step.strip())
+        action = (m.group(1).upper() if m else "")
+        if action == "RUN":
+            # Vérification déterministe prioritaire pour shell.
+            m_rc = re.search(r"^rc=(-?\d+)\b", result, re.MULTILINE)
+            if m_rc:
+                return int(m_rc.group(1)) == 0
+            return False
+        if action == "WRITE":
+            return result.startswith("Écrit:")
+        if action == "READ":
+            return not result.startswith(("REFUSÉ", "ERREUR READ", "FICHIER ABSENT"))
+        if action == "TOOL":
+            return not result.startswith(("ERREUR TOOL", "ERREUR", "REFUSÉ", "BLOQUÉ", "TIMEOUT"))
+
         prompt = self.VERIFY_PROMPT.format(step=step, result=result[:400])
         try:
             verdict = await asyncio.wait_for(
@@ -412,7 +458,29 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             )
             return verdict.strip().upper().startswith("OUI")
         except Exception:
-            return True
+            return False
+
+    async def _verify_done_criteria(self, task: AgentTask) -> tuple[bool, str]:
+        criteria = [c.strip() for c in (task.done_criteria or []) if str(c).strip()]
+        if not criteria:
+            return True, "Aucun critère explicite"
+        trace = "\n".join(task.results[-20:])
+        prompt = (
+            "Vérifie ces critères de fin.\n"
+            "Réponds exactement: OUI: <raison courte> ou NON: <raison courte>\n\n"
+            f"Objectif: {task.goal[:500]}\n"
+            f"Critères:\n- " + "\n- ".join(criteria[:20]) + "\n\n"
+            f"Trace:\n{trace[:2500]}"
+        )
+        try:
+            verdict = await asyncio.wait_for(
+                self._generate(self._reviewer, prompt, timeout=45),
+                timeout=50,
+            )
+            clean = verdict.strip()
+            return clean.upper().startswith("OUI"), clean[:500]
+        except Exception as e:
+            return False, f"verify_done_error: {type(e).__name__}: {e}"
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -423,33 +491,85 @@ def _extract_stderr(result: str) -> str:
             return line[7:].strip()[:300]
     return ""
 
+def _parse_tool_call(arg: str) -> tuple[str, Dict[str, Any]]:
+    """Parse TOOL call.
+    Formats acceptés:
+      - "tool_name"
+      - "tool_name {\"k\":\"v\"}"
+      - "tool_name k=v x='hello world'"
+    """
+    raw = (arg or "").strip()
+    if not raw:
+        raise ValueError("appel TOOL vide")
+    parts = raw.split(None, 1)
+    tool_name = parts[0].strip()
+    if not tool_name:
+        raise ValueError("nom d'outil manquant")
+    params_str = parts[1].strip() if len(parts) > 1 else ""
+    if not params_str:
+        return tool_name, {}
+    if params_str.startswith("{"):
+        payload = json.loads(params_str)
+        if not isinstance(payload, dict):
+            raise ValueError("payload JSON doit être un objet")
+        return tool_name, payload
+
+    params: Dict[str, Any] = {}
+    for tok in shlex.split(params_str, posix=True):
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        if not k:
+            continue
+        vv = v.strip()
+        if vv.startswith("{") and vv.endswith("}"):
+            try:
+                params[k] = json.loads(vv)
+                continue
+            except Exception:
+                pass
+        params[k] = vv
+    return tool_name, params
+
 
 def _add_error(task: AgentTask, step_n: int, step: str, stderr: str, result: str):
     if not isinstance(task.results, list):
         task.results = []
-    # Stocke dans error_history (clé dédiée dans results comme entrée JSON)
-    import json as _json
-    entry = _json.dumps({
+    if not isinstance(task.error_history, list):
+        task.error_history = []
+    entry = {
         "step": step_n,
         "action": step[:200],
         "stderr": stderr[:300],
         "result": result[:200],
-    })
-    task.results.append(f"[ERROR_HISTORY] {entry}")
+    }
+    task.error_history.append(entry)
+    # Compat rétro pour anciennes analyses.
+    task.results.append(f"[ERROR_HISTORY] {json.dumps(entry, ensure_ascii=False)}")
+    if len(task.error_history) > 100:
+        task.error_history = task.error_history[-100:]
 
 
 def _format_error_history(task: AgentTask) -> str:
+    if isinstance(getattr(task, "error_history", None), list) and task.error_history:
+        lines = task.error_history[-5:]
+        return "\n".join(
+            f"  Step {int(d.get('step', 0))}: {str(d.get('action', ''))[:80]} → "
+            f"{(str(d.get('stderr', '')) or str(d.get('result', ''))[:80])}"
+            for d in lines
+        )
+
+    # Fallback legacy (results contenant [ERROR_HISTORY] JSON)
     lines = []
     for r in task.results:
         if isinstance(r, str) and r.startswith("[ERROR_HISTORY]"):
             lines.append(r[15:].strip())
     if not lines:
         return ""
-    import json as _json
     parts = []
     for l in lines[-5:]:  # 5 dernières erreurs max
         try:
-            d = _json.loads(l)
+            d = json.loads(l)
             parts.append(f"  Step {d['step']}: {d['action'][:80]} → {d['stderr'] or d['result'][:80]}")
         except Exception:
             parts.append(f"  {l[:100]}")

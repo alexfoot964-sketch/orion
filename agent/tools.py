@@ -10,12 +10,14 @@ Outils pré-enregistrés : web_search, read_file, write_file, run_shell,
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 HOME_DIR = Path.home().resolve()
+ORION_AGENT_ALLOW_UNSAFE_TOOLS = os.environ.get("ORION_AGENT_ALLOW_UNSAFE_TOOLS", "").strip().lower() in {"1", "true", "yes"}
 
 
 @dataclass
@@ -47,11 +49,64 @@ class ToolRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return {"ok": False, "output": "", "error": f"Outil inconnu: {name}"}
+        if not tool.safe and not ORION_AGENT_ALLOW_UNSAFE_TOOLS:
+            return {"ok": False, "output": "", "error": f"Outil non-safe bloqué: {name}"}
+        ok, err = _validate_params(tool.schema, params)
+        if not ok:
+            return {"ok": False, "output": "", "error": err}
         try:
             output = await tool.handler(params)
             return {"ok": True, "output": str(output), "error": ""}
         except Exception as e:
             return {"ok": False, "output": "", "error": str(e)}
+
+
+def _validate_params(schema: Dict[str, Any], params: Dict[str, Any]) -> tuple[bool, str]:
+    """Validation JSON-schema minimale (required + type primaire)."""
+    if not isinstance(schema, dict):
+        return True, ""
+    required = schema.get("required", []) or []
+    for k in required:
+        if k not in params:
+            return False, f"paramètre requis manquant: {k}"
+    props = schema.get("properties", {}) or {}
+    type_map = {
+        "string": str,
+        "integer": int,
+        "number": (int, float),
+        "boolean": bool,
+        "object": dict,
+        "array": list,
+    }
+    for k, spec in props.items():
+        if k not in params or not isinstance(spec, dict):
+            continue
+        tname = spec.get("type")
+        if not isinstance(tname, str):
+            continue
+        expected = type_map.get(tname)
+        if expected is not None and not isinstance(params[k], expected):
+            # Tolère conversion string->int/float/bool quand possible.
+            v = params[k]
+            if isinstance(v, str) and tname == "integer" and v.strip().lstrip("-").isdigit():
+                params[k] = int(v)
+                continue
+            if isinstance(v, str) and tname == "number":
+                try:
+                    params[k] = float(v)
+                    continue
+                except Exception:
+                    pass
+            if isinstance(v, str) and tname == "boolean":
+                vv = v.strip().lower()
+                if vv in {"1", "true", "yes", "on"}:
+                    params[k] = True
+                    continue
+                if vv in {"0", "false", "no", "off"}:
+                    params[k] = False
+                    continue
+            return False, f"type invalide pour {k}: attendu {tname}"
+    return True, ""
 
 
 # ── Handlers ──────────────────────────────────────────────────────────────────

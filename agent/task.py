@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 # ── Modèle ────────────────────────────────────────────────────────────────────
@@ -26,6 +26,13 @@ class AgentTask:
     created_at:   str        = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_at:   str        = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     error:        Optional[str] = None
+    error_history: List[Dict[str, Any]] = field(default_factory=list)
+    done_criteria: List[str] = field(default_factory=list)
+    done_verified: Optional[bool] = None
+    done_evidence: str = ""
+    max_duration_sec: int = 900
+    max_steps_total: int = 80
+    max_replans: int = 3
 
     # Statuts terminaux
     TERMINAL = {"done", "failed", "stopped"}
@@ -56,6 +63,13 @@ class AgentTask:
             "created_at":   self.created_at,
             "updated_at":   self.updated_at,
             "error":        self.error,
+            "error_history": self.error_history,
+            "done_criteria": self.done_criteria,
+            "done_verified": self.done_verified,
+            "done_evidence": self.done_evidence,
+            "max_duration_sec": self.max_duration_sec,
+            "max_steps_total": self.max_steps_total,
+            "max_replans": self.max_replans,
             "progress":     self.progress,
         }
 
@@ -63,7 +77,9 @@ class AgentTask:
     def from_dict(cls, d: Dict) -> "AgentTask":
         fields = {
             "id", "goal", "steps", "current_step", "results",
-            "status", "retries", "max_retries", "created_at", "updated_at", "error",
+                "status", "retries", "max_retries", "created_at", "updated_at", "error",
+                "error_history", "done_criteria", "done_verified", "done_evidence",
+                "max_duration_sec", "max_steps_total", "max_replans",
         }
         return cls(**{k: v for k, v in d.items() if k in fields})
 

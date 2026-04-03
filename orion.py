@@ -175,6 +175,9 @@ RUN_BLOCKED_IN_PROD = {
 ALLOW_UNSAFE_RUN_IN_PROD = os.environ.get("ORION_ALLOW_UNSAFE_RUN", "").strip().lower() in {"1", "true", "yes"}
 
 AGENT_MAX_RUNNING = max(1, int(os.environ.get("ORION_AGENT_MAX_RUNNING", "2")))
+AGENT_DEFAULT_MAX_DURATION_SEC = _env_int("ORION_AGENT_MAX_DURATION_SEC", 900, 30, 86_400)
+AGENT_DEFAULT_MAX_STEPS_TOTAL = _env_int("ORION_AGENT_MAX_STEPS_TOTAL", 80, 1, 1000)
+AGENT_DEFAULT_MAX_REPLANS = _env_int("ORION_AGENT_MAX_REPLANS", 3, 0, 100)
 SEMANTIC_PREWARM = os.environ.get("ORION_SEMANTIC_PREWARM", "true").strip().lower() in {"1", "true", "yes"}
 
 # ─── Prompts ──────────────────────────────────────────────────────────────────
@@ -3530,8 +3533,12 @@ async def memory_store_stats():
 # ─── Agent ────────────────────────────────────────────────────────────────────
 
 class AgentRunRequest(BaseModel):
-    goal:        str = Field(..., min_length=1, max_length=2_000)
-    max_retries: int = Field(default=3, ge=1, le=10)
+    goal:             str = Field(..., min_length=1, max_length=2_000)
+    max_retries:      int = Field(default=3, ge=1, le=10)
+    done_criteria:    List[str] = Field(default_factory=list, max_length=30)
+    max_duration_sec: int = Field(default=AGENT_DEFAULT_MAX_DURATION_SEC, ge=30, le=86_400)
+    max_steps_total:  int = Field(default=AGENT_DEFAULT_MAX_STEPS_TOTAL, ge=1, le=1000)
+    max_replans:      int = Field(default=AGENT_DEFAULT_MAX_REPLANS, ge=0, le=100)
 
 @app.post("/agent/run")
 async def agent_run(
@@ -3543,7 +3550,14 @@ async def agent_run(
     await _require_action_approval(
         request=request,
         action="agent_run",
-        payload={"goal": req.goal[:240], "max_retries": req.max_retries},
+        payload={
+            "goal": req.goal[:240],
+            "max_retries": req.max_retries,
+            "max_duration_sec": req.max_duration_sec,
+            "max_steps_total": req.max_steps_total,
+            "max_replans": req.max_replans,
+            "done_criteria": len(req.done_criteria),
+        },
         approval_id=x_orion_approval.strip(),
     )
     if _AgentTaskCls is None or task_store is None or agent_loop is None:
@@ -3554,7 +3568,15 @@ async def agent_run(
             429,
             f"Trop de tâches agent en cours ({running}/{AGENT_MAX_RUNNING})",
         )
-    task = _AgentTaskCls(goal=req.goal, max_retries=req.max_retries)
+    criteria = [c.strip()[:200] for c in (req.done_criteria or []) if c.strip()]
+    task = _AgentTaskCls(
+        goal=req.goal,
+        max_retries=req.max_retries,
+        done_criteria=criteria,
+        max_duration_sec=req.max_duration_sec,
+        max_steps_total=req.max_steps_total,
+        max_replans=req.max_replans,
+    )
     task_store.save(task)
     await agent_loop.start(task)
     return task.to_dict()
