@@ -270,3 +270,25 @@ async def test_cache_hit_evite_appel_ollama(monkeypatch):
     assert a == "ok-cache"
     assert b == "ok-cache"
     assert h.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_health_cache_evite_double_list_models(monkeypatch):
+    calls = {"n": 0}
+
+    async def _models():
+        calls["n"] += 1
+        return ["llama3:latest"]
+
+    monkeypatch.setattr(orion_mod.client, "list_models", _models)
+    monkeypatch.setattr(orion_mod, "ORION_HEALTH_CACHE_SEC", 5)
+    orion_mod._HEALTH_CACHE["ts"] = 0.0
+    orion_mod._HEALTH_CACHE["session_id"] = ""
+    orion_mod._HEALTH_CACHE["payload"] = None
+
+    a = await orion_mod.health(None)
+    b = await orion_mod.health(None)
+
+    assert a["ollama"] is True
+    assert b["ollama"] is True
+    assert calls["n"] == 1

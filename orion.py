@@ -129,6 +129,7 @@ ORION_CHAT_SLO_MS = _env_int("ORION_CHAT_SLO_MS", 30_000, 1000, 600_000)
 ORION_AGENT_RESUME_ON_BOOT = _env_bool("ORION_AGENT_RESUME_ON_BOOT", False)
 ORION_SEMANTIC_SEARCH_TIMEOUT_MS = _env_int("ORION_SEMANTIC_SEARCH_TIMEOUT_MS", 1500, 200, 20_000)
 ORION_DIAGNOSE_CACHE_SEC = _env_int("ORION_DIAGNOSE_CACHE_SEC", 5, 0, 60)
+ORION_HEALTH_CACHE_SEC = _env_int("ORION_HEALTH_CACHE_SEC", 3, 0, 30)
 
 _DOTENV_CACHE_MTIME_NS = -1
 _DOTENV_CACHE_VALUES: Dict[str, str] = {}
@@ -1475,6 +1476,12 @@ _RUNTIME_METRICS: Dict[str, Any] = {
     "by_path": {},
     "last_error": "",
     "last_error_ts": "",
+}
+_HEALTH_CACHE_LOCK = asyncio.Lock()
+_HEALTH_CACHE: Dict[str, Any] = {
+    "ts": 0.0,
+    "session_id": "",
+    "payload": None,
 }
 
 # ─── Feedback + RoutingScoreBoard ─────────────────────────────────────────────
@@ -2883,6 +2890,18 @@ async def post_feedback(req: FeedbackRequest):
 
 @app.get("/health")
 async def health(session_id: Optional[str] = Query(None)):
+    sid = session_id or ""
+    now_t = time.monotonic()
+    if ORION_HEALTH_CACHE_SEC > 0:
+        async with _HEALTH_CACHE_LOCK:
+            cached = _HEALTH_CACHE.get("payload")
+            if (
+                cached is not None
+                and _HEALTH_CACHE.get("session_id") == sid
+                and (now_t - float(_HEALTH_CACHE.get("ts", 0.0))) < ORION_HEALTH_CACHE_SEC
+            ):
+                return dict(cached)
+
     available_models = await client.list_models()
     models_status = {
         spec.name: spec.name in available_models
@@ -2894,7 +2913,7 @@ async def health(session_id: Optional[str] = Query(None)):
     sess_n = len(memory.get_pairs(session_id)) if session_id else 0
     total_ram = sum(len(v) for v in memory.sessions.values())
     rdo = load_rdo()
-    return {
+    payload = {
         "status": "kill_switch" if KILL_SWITCH.exists() else ("degraded" if (not ollama_ok or auth_misconfigured) else "healthy"),
         "version": state["version"],
         "mode": ORION_MODE,
@@ -2946,6 +2965,12 @@ async def health(session_id: Optional[str] = Query(None)):
             "supervisor_key_mode": supervisor_mode,
         },
     }
+    if ORION_HEALTH_CACHE_SEC > 0:
+        async with _HEALTH_CACHE_LOCK:
+            _HEALTH_CACHE["ts"] = time.monotonic()
+            _HEALTH_CACHE["session_id"] = sid
+            _HEALTH_CACHE["payload"] = dict(payload)
+    return payload
 
 @app.get("/supervision/policy")
 async def supervision_policy():
