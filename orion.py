@@ -2164,7 +2164,7 @@ class _OllamaCircuitBreaker:
 _ollama_breaker = _OllamaCircuitBreaker()
 
 
-class _GitHubModelsCircuitBreaker:
+class _GroqCloudCircuitBreaker:
     """Fail-fast pour l'API GitHub Models — évite de retenter une API externe en panne."""
     FAIL_THRESHOLD = 5    # plus tolérant qu'Ollama (API externe, latences variables)
     RESET_SEC      = 300  # cooldown 5 min
@@ -2195,7 +2195,7 @@ class _GitHubModelsCircuitBreaker:
         return f"open({remaining:.0f}s)" if remaining > 0 else "half-open"
 
 
-_github_breaker = _GitHubModelsCircuitBreaker()
+_groq_cloud_breaker = _GroqCloudCircuitBreaker()
 
 
 class OllamaClient:
@@ -2431,16 +2431,16 @@ class OllamaClient:
         except Exception:
             return []
 
-# ─── GitHub Models client (délégation cloud — GPT-4o-mini via GITHUB_TOKEN) ────
+# ─── Groq Cloud client (délégation cloud — llama-3.3-70b via GROQ_API_KEY) ─────
 
-_GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+_GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-_GROQ_OLLAMA_ONLY = {"fast", "lightweight"}  # seuls ces routes restent sur Ollama
+_GROQ_OLLAMA_ONLY = {"fast", "lightweight"}  # seuls ces routes restent sur Ollama local
 
-class GitHubModelsClient:
-    """Client GitHub Models API (OpenAI-compatible) — GPT-4o-mini, gratuit avec GITHUB_TOKEN."""
-    BASE_URL = "https://models.inference.ai.azure.com/chat/completions"
-    MODEL    = "gpt-4o-mini"
+class GroqCloudClient:
+    """Client Groq Cloud API (OpenAI-compatible) — llama-3.3-70b-versatile, gratuit avec GROQ_API_KEY."""
+    BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
+    MODEL    = "llama-3.3-70b-versatile"
 
     def __init__(self, api_key: str):
         self.api_key = api_key
@@ -2503,7 +2503,7 @@ class GitHubModelsClient:
                     except Exception:
                         continue
 
-github_client: Optional["GitHubModelsClient"] = GitHubModelsClient(_GITHUB_TOKEN) if _GITHUB_TOKEN else None
+groq_cloud_client: Optional["GroqCloudClient"] = GroqCloudClient(_GROQ_API_KEY) if _GROQ_API_KEY else None
 
 # ─── Orchestrator ─────────────────────────────────────────────────────────────
 
@@ -2811,13 +2811,13 @@ class Orion:
 
         t0 = time.monotonic()
         try:
-            if github_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
+            if groq_cloud_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
                 system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx, extra] if p.strip())
-                reply = await github_client.generate(prompt, system=system_ctx,
+                reply = await groq_cloud_client.generate(prompt, system=system_ctx,
                                                    history_pairs=history_pairs, timeout=30.0)
-                spec = ModelSpec(name=f"github/{GitHubModelsClient.MODEL}", timeout=30)
-                effective_model_key = "github"
-                route_reason = f"{route_reason}|github"
+                spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
+                effective_model_key = "groq"
+                route_reason = f"{route_reason}|groq"
             else:
                 reply = await self.client.generate(spec.name, full, model_timeout, options=gen_options)
         except HTTPException:
@@ -3226,16 +3226,16 @@ class Orion:
         prof_ctx: str = "", prefs_ctx: str = ""
     ) -> Optional[Dict[str, Any]]:
         """Fallback après timeout: essaie GitHub Models en priorité, sinon modèle local léger."""
-        if github_client is not None:
+        if groq_cloud_client is not None:
             try:
                 system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx] if p.strip())
-                reply = await github_client.generate(prompt, system=system_ctx,
+                reply = await groq_cloud_client.generate(prompt, system=system_ctx,
                                                    history_pairs=history_pairs or [], timeout=30.0)
                 return {
                     "reply": reply,
-                    "model_key": "github",
-                    "model_spec": ModelSpec(name=f"github/{GitHubModelsClient.MODEL}", timeout=30),
-                    "reason": f"github_rescue:{original_model_key}",
+                    "model_key": "groq",
+                    "model_spec": ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30),
+                    "reason": f"groq_rescue:{original_model_key}",
                 }
             except Exception as e:
                 log_error("groq_rescue", f"{type(e).__name__}: {e}")
@@ -3404,15 +3404,15 @@ class Orion:
         t0 = time.monotonic()
 
         # ── GitHub Models en primaire pour tout ce qui n'est pas fast/lightweight ─
-        if github_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
+        if groq_cloud_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
             try:
                 system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx, extra] if p.strip())
-                reply = await github_client.generate(prompt, system=system_ctx,
+                reply = await groq_cloud_client.generate(prompt, system=system_ctx,
                                                    history_pairs=history_pairs,
                                                    timeout=30.0)
-                spec = ModelSpec(name=f"github/{GitHubModelsClient.MODEL}", timeout=30)
-                effective_model_key = "github"
-                route_reason = f"{route_reason}|github"
+                spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
+                effective_model_key = "groq"
+                route_reason = f"{route_reason}|groq"
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 reply = _sanitize_orion_reply(reply)
                 self._implicit_style_adapt(session_id, prompt)
@@ -3420,7 +3420,7 @@ class Orion:
                 await self.memory.add_exchange(session_id, prompt, reply, spec.name, route_reason, duration_ms)
                 if relational_memory is not None:
                     _detach_background_task(asyncio.create_task(
-                        _update_relational_memory_exchange(session_id, prompt, reply)), "relational_github")
+                        _update_relational_memory_exchange(session_id, prompt, reply)), "relational_groq")
                 log_decision({"type": "chat", "session_id": session_id, "prompt": prompt[:120],
                               "reply": reply[:120], "model_used": spec.name,
                               "model_key": effective_model_key, "route_reason": route_reason,
@@ -3570,8 +3570,8 @@ class Orion:
             "Si la demande n'est PAS un calcul/traitement, réponds exactement: NO_CODE"
         )
         try:
-            if github_client is not None:
-                raw_reply = await github_client.generate(prompt, system=sys_block,
+            if groq_cloud_client is not None:
+                raw_reply = await groq_cloud_client.generate(prompt, system=sys_block,
                                                         history_pairs=history_pairs, timeout=20.0)
             else:
                 spec_local = config.get_model("code")
@@ -3740,17 +3740,17 @@ class Orion:
 
         # Déléguer vers GitHub Models si disponible, route non-triviale, et circuit fermé
         gh_client = (
-            github_client
-            if (effective_model_key not in _GROQ_OLLAMA_ONLY and not _github_breaker.is_open)
+            groq_cloud_client
+            if (effective_model_key not in _GROQ_OLLAMA_ONLY and not _groq_cloud_breaker.is_open)
             else None
         )
         use_github = gh_client is not None
         github_system_ctx = ""
         if use_github:
             github_system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx, extra] if p.strip())
-            spec = ModelSpec(name=f"github/{GitHubModelsClient.MODEL}", timeout=30)
-            effective_model_key = "github"
-            route_reason = f"{route_reason}|github"
+            spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
+            effective_model_key = "groq"
+            route_reason = f"{route_reason}|groq"
 
         yield json.dumps({"type": "route", "model": spec.name,
                           "model_key": effective_model_key,
@@ -3773,14 +3773,14 @@ class Orion:
                     ):
                         full_reply_parts.append(token)
                         yield json.dumps({"type": "token", "content": token})
-                    _github_breaker.record_success()
+                    _groq_cloud_breaker.record_success()
                 except Exception as e:
                     # GitHub Models est un accélérateur opportuniste: en cas d'échec, replie sur Ollama.
-                    _github_breaker.record_failure()
-                    log_error("github_stream_primary", f"{type(e).__name__}: {e}", spec.name)
+                    _groq_cloud_breaker.record_failure()
+                    log_error("groq_stream_primary", f"{type(e).__name__}: {e}", spec.name)
                     spec = ollama_spec
                     effective_model_key = ollama_model_key
-                    route_reason = f"{ollama_route_reason}|github_stream_fallback"
+                    route_reason = f"{ollama_route_reason}|groq_stream_fallback"
                     yield json.dumps(
                         {
                             "type": "route",
@@ -4452,7 +4452,7 @@ _SENSOR_DEFS: List[SensorDef] = [
     SensorDef("ollama_reachable", "llm", "state", "Disponibilité Ollama (1=ok)", warn_below=1.0, crit_below=1.0),
     SensorDef("ollama_model_catalog_size", "llm", "gauge", "Nombre de modèles exposés par Ollama", warn_below=1.0, crit_below=1.0),
     SensorDef("ollama_circuit_open", "llm", "state", "Circuit breaker Ollama ouvert (1=ouvert)", warn_above=0.5, crit_above=0.5),
-    SensorDef("github_models_enabled", "llm", "state", "Délégation GitHub Models activée (1=oui)"),
+    SensorDef("groq_cloud_enabled", "llm", "state", "Délégation Groq Cloud activée (1=oui)"),
     SensorDef("configured_models_missing", "llm", "gauge", "Modèles configurés mais absents d'Ollama", warn_above=1.0, crit_above=3.0),
     # memory (5)
     SensorDef(
@@ -4602,8 +4602,8 @@ async def _sensor_values_snapshot() -> Dict[str, float]:
         "ollama_reachable": 1.0 if available_models else 0.0,
         "ollama_model_catalog_size": float(len(available_models)),
         "ollama_circuit_open": 1.0 if _ollama_breaker.is_open else 0.0,
-        "github_models_enabled": 1.0 if github_client is not None else 0.0,
-        "github_circuit_state": _github_breaker.state(),
+        "groq_cloud_enabled": 1.0 if groq_cloud_client is not None else 0.0,
+        "groq_cloud_circuit_state": _groq_cloud_breaker.state(),
         "configured_models_missing": missing_models,
         "memory_sessions_in_ram": float(len(memory.sessions)),
         "memory_total_exchanges_ram": float(sum(len(v) for v in memory.sessions.values())),
@@ -5382,14 +5382,14 @@ if _TaskStoreCls is not None and _AgentLoopCls is not None:
     async def _agent_generate_fn(model: str, prompt: str, timeout: float = 30.0, **kwargs) -> str:
         """Wrapper generate_fn pour l'agent : utilise GitHub Models en priorité."""
         timeout_i = max(1, int(timeout))
-        if github_client is not None:
+        if groq_cloud_client is not None:
             try:
                 system = (
                     "Tu es un planificateur de tâches. Réponds UNIQUEMENT avec des étapes numérotées "
                     "en utilisant EXACTEMENT les préfixes suivants : RUN: TOOL: READ: WRITE: ASK: CHAT: "
                     "Une étape par ligne. Pas d'explications, pas de blocs markdown, pas de titres."
                 )
-                return await github_client.generate(prompt, system=system, timeout=float(min(timeout_i, 45)))
+                return await groq_cloud_client.generate(prompt, system=system, timeout=float(min(timeout_i, 45)))
             except Exception:
                 pass
         return await client.generate(model, prompt, timeout_i, **kwargs)

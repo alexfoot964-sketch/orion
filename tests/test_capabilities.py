@@ -80,7 +80,7 @@ def test_capability_run_endpoint_returns_structured_reply(monkeypatch):
 
     monkeypatch.setattr(orion_mod.client, "list_models", _models)
     monkeypatch.setattr(orion_mod.client, "generate", _generate)
-    monkeypatch.setattr(orion_mod, "github_client", None)
+    monkeypatch.setattr(orion_mod, "groq_cloud_client", None)
     monkeypatch.setattr(orion_mod, "REQUIRE_KEY_FOR_SENSITIVE", False)
     monkeypatch.setattr(orion_mod, "_runtime_orion_api_key", lambda: "")
 
@@ -241,7 +241,7 @@ def test_capability_file_endpoint_reads_text_file(monkeypatch, tmp_path):
 
     monkeypatch.setattr(orion_mod.client, "list_models", _models)
     monkeypatch.setattr(orion_mod.client, "generate", _generate)
-    monkeypatch.setattr(orion_mod, "github_client", None)
+    monkeypatch.setattr(orion_mod, "groq_cloud_client", None)
     monkeypatch.setattr(orion_mod, "REQUIRE_KEY_FOR_SENSITIVE", False)
     monkeypatch.setattr(orion_mod, "_runtime_orion_api_key", lambda: "")
 
@@ -478,7 +478,7 @@ def test_execute_stream_falls_back_when_github_stream_fails(monkeypatch):
         for tok in ("ok", " local"):
             yield tok
 
-    monkeypatch.setattr(orion_mod, "github_client", _FailGithub())
+    monkeypatch.setattr(orion_mod, "groq_cloud_client", _FailGithub())
     monkeypatch.setattr(orion_mod, "_GROQ_OLLAMA_ONLY", set())
     monkeypatch.setattr(orion_mod.client, "list_models", _models)
     monkeypatch.setattr(orion_mod.client, "generate_stream", _local_stream)
@@ -492,7 +492,7 @@ def test_execute_stream_falls_back_when_github_stream_fails(monkeypatch):
     )
     assert resp.status_code == 200
     assert '"type": "error"' not in resp.text
-    assert "github_stream_fallback" in resp.text
+    assert "groq_stream_fallback" in resp.text
     assert '"type": "done"' in resp.text
 
 
