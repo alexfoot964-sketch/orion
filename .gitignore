@@ -27,3 +27,18 @@ memory/chroma/
 # OS / editor
 .DS_Store
 .vscode/
+
+# Environment-specific infrastructure scripts (not portable)
+scripts/vast_*.sh
+scripts/ollama_tunnel.sh
+scripts/claude_assist_*.sh
+scripts/configure_orion_vpn_sudoers.sh
+
+# Claude Code project files
+.claude/
+
+# Build artifacts
+agent/python_files.txt
+
+# Collab / dev notebooks
+orion_colab.ipynb
