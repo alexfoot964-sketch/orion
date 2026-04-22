@@ -1,16 +1,40 @@
 {
-  "version": "3.0",
+  "version": "4.1",
   "models": {
-    "fast":          { "name": "llama3.2:3b",       "timeout": 30,  "description": "Rapide, questions simples" },
-    "general":       { "name": "llama3:latest",      "timeout": 60,  "description": "Usage général, fort" },
-    "reasoning":     { "name": "mistral:latest",     "timeout": 90,  "description": "Analyse, raisonnement" },
-    "creative":      { "name": "gemma:7b",           "timeout": 90,  "description": "Créativité, nuance" },
-    "code":          { "name": "codellama:latest",   "timeout": 120, "description": "Code, débogage" },
-    "conversational":{ "name": "neural-chat:latest", "timeout": 60,  "description": "Conversation naturelle" },
-    "lightweight":   { "name": "gemma:2b",           "timeout": 30,  "description": "Ultra-rapide" },
-    "vision":        { "name": "llava:latest",        "timeout": 120, "description": "Analyse d'images" }
+    "fast":          { "name": "llama3.2:3b",  "timeout": 30,  "description": "Rapide, questions simples" },
+    "general":       { "name": "llama3.2:3b",  "timeout": 60,  "description": "Usage général" },
+    "reasoning":     { "name": "qwen2.5:7b",   "timeout": 90,  "description": "Planification, analyse" },
+    "creative":      { "name": "llama3.2:3b",  "timeout": 60,  "description": "Créativité" },
+    "code":          { "name": "qwen2.5:7b",   "timeout": 90,  "description": "Code, debug" },
+    "conversational":{ "name": "llama3.2:3b",  "timeout": 45,  "description": "Conversation rapide" },
+    "lightweight":   { "name": "llama3.2:3b",  "timeout": 25,  "description": "Ultra-rapide" },
+    "agent":         { "name": "qwen2.5:7b",   "timeout": 120, "description": "Boucle autonome" },
+    "vision":        { "name": "llava:7b",      "timeout": 120, "description": "Vision multimodale" }
   },
-  "default_model": "general",
+  "default_model": "conversational",
+  "_gpu_profiles": {
+    "_note": "Copier le bloc 'models' correspondant à la VRAM du GPU loué sur vast.ai",
+    "4gb": {
+      "fast": "llama3.2:3b", "general": "llama3.2:3b", "reasoning": "llama3.2:3b",
+      "code": "llama3.2:3b", "agent": "llama3.2:3b", "conversational": "llama3.2:3b",
+      "lightweight": "llama3.2:3b", "creative": "llama3.2:3b", "vision": "llava:7b"
+    },
+    "8gb": {
+      "fast": "llama3.2:3b", "general": "llama3.2:3b", "reasoning": "qwen2.5:7b",
+      "code": "qwen2.5:7b", "agent": "qwen2.5:7b", "conversational": "llama3.2:3b",
+      "lightweight": "llama3.2:3b", "creative": "llama3.2:3b", "vision": "llava:7b"
+    },
+    "12gb": {
+      "fast": "llama3.2:3b", "general": "qwen2.5:7b", "reasoning": "qwen2.5:7b",
+      "code": "qwen2.5:7b", "agent": "qwen2.5:7b", "conversational": "llama3.2:3b",
+      "lightweight": "llama3.2:3b", "creative": "qwen2.5:7b", "vision": "llava:7b"
+    },
+    "24gb": {
+      "fast": "llama3.2:3b", "general": "qwen2.5:14b", "reasoning": "qwen2.5:14b",
+      "code": "qwen2.5:14b", "agent": "qwen2.5:14b", "conversational": "llama3.2:3b",
+      "lightweight": "llama3.2:3b", "creative": "qwen2.5:14b", "vision": "llava:7b"
+    }
+  },
   "routing": {
     "code": {
       "priority": 10,
@@ -25,7 +49,8 @@
         "variable", "string", "integer", "boolean", "module", "library",
         "pip", "npm", "yarn", "conda", "venv", "framework", "async",
         "await", "callback", "exception", "stack trace", "traceback",
-        "compiler", "runtime", "syntax", "regex", "expression régulière"
+        "compiler", "runtime", "syntax", "regex", "expression régulière",
+        "fastapi", "uvicorn", "pydantic", "httpx", "pytest", "ollama"
       ]
     },
     "reasoning": {
@@ -42,8 +67,8 @@
         "synthèse", "critique", "jugement", "évaluation",
         "en quoi", "quel interet", "quelle difference", "comment choisir",
         "lequel", "laquelle", "vaut mieux", "meilleur entre", "comparer",
-        "c est quoi la difference", "kesako", "keski", "c est quoi",
-        "comment ca marche", "a quoi ca sert", "pk", "pkoi"
+        "c est quoi la difference", "comment ca marche", "a quoi ca sert",
+        "pk", "pkoi", "kesako"
       ]
     },
     "creative": {
@@ -55,7 +80,7 @@
         "style", "ton", "narratif", "fiction", "personnage", "scénario",
         "description", "récit", "dialogue", "slogan", "accroche",
         "brainstorm", "idée", "concept", "inspiration", "créer",
-        "inventer", "composer", "improviser", "fantasme", "rêve"
+        "inventer", "composer", "improviser"
       ]
     },
     "conversational": {
@@ -66,9 +91,8 @@
         "parle-moi", "opinion", "avis", "penses-tu", "crois-tu",
         "ressens", "feeling", "sentiment", "émotion", "humeur",
         "t'as pas l'air", "tu penses quoi", "c'est quoi ton avis",
-        "ecoute", "ecoute moi", "aide moi", "j ai besoin", "tu peux m aider",
-        "je veux", "je voudrais", "j aimerais", "dis moi", "explique moi",
-        "raconte moi", "parle moi", "je suis perdu", "je comprends pas",
+        "ecoute", "aide moi", "j ai besoin", "tu peux m aider",
+        "je veux", "je voudrais", "j aimerais", "dis moi",
         "t es la", "t es capable", "tu sais"
       ]
     },
@@ -77,13 +101,9 @@
       "model": "fast",
       "keywords": [
         "traduis", "traduit", "résume", "résumé", "liste",
-        "c'est quoi", "qu'est-ce que", "c'est qui", "qu'est-ce",
-        "définition", "rappelle-moi", "rappel",
-        "convertis", "calcule", "combien",
-        "quoi", "koi", "c est qui", "c est quoi", "qu est ce",
+        "c'est quoi", "qu'est-ce que", "définition", "rappelle-moi",
+        "convertis", "calcule", "combien", "quoi", "koi",
         "quelle est", "quelles sont", "quels sont", "quel est",
-        "tu es quoi", "t es quoi", "tu es qui", "t es qui",
-        "t es capable de", "tes capacites", "tu peux faire",
         "donne moi", "dis moi", "montre moi"
       ]
     }

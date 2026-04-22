@@ -4,16 +4,43 @@ uvicorn[standard]>=0.23.0
 httpx>=0.24.0
 pydantic>=2.0.0
 
-# ─── Mémoire sémantique (Phase 2) ─────────────────────────────────────────────
-# pip install chromadb sentence-transformers
+# ─── Mémoire sémantique ────────────────────────────────────────────────────────
 chromadb>=0.4.0
 sentence-transformers>=2.2.0
 
-# ─── Desktop automation (optionnel) ───────────────────────────────────────────
-# pip install pyautogui mss pyperclip
+# ─── Desktop automation ───────────────────────────────────────────────────────
 pyautogui
 mss
 pyperclip
+playwright>=1.40.0
+playwright-stealth
+
+# ─── Vision & audio ───────────────────────────────────────────────────────────
+pillow>=10.0.0
+openai-whisper
+sounddevice
+scipy
+
+# ─── Documents (création / lecture) ───────────────────────────────────────────
+pypdf2
+python-docx
+openpyxl
+python-pptx
+weasyprint
+
+# ─── Réseau & protocoles ──────────────────────────────────────────────────────
+paramiko          # SSH / SFTP
+python-binance>=1.0.19
+
+# ─── Sécurité & credentials ───────────────────────────────────────────────────
+cryptography      # Fernet encryption pour api_credentials
+
+# ─── Traduction locale ────────────────────────────────────────────────────────
+# argos-translate  # décommenter si besoin (lourd ~500 Mo par paire de langue)
+
+# ─── Utilitaires système ──────────────────────────────────────────────────────
+psutil
+dateparser
 
 # ─── Tests ─────────────────────────────────────────────────────────────────────
 pytest>=7.0.0

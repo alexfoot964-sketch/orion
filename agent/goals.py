@@ -89,7 +89,7 @@ class GoalStore:
             tmp.write_text(
                 json.dumps(
                     {"goals": [g.to_dict() for g in self._goals.values()]},
-                    ensure_ascii=False, indent=2,
+                    ensure_ascii=False,
                 ),
                 encoding="utf-8",
             )

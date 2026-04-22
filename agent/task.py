@@ -4,11 +4,14 @@ agent/task.py — Modèle de tâche agent et persistance JSON.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_log = logging.getLogger("orion.task")
 
 
 # ── Modèle ────────────────────────────────────────────────────────────────────
@@ -33,9 +36,24 @@ class AgentTask:
     max_duration_sec: int = 900
     max_steps_total: int = 80
     max_replans: int = 3
+    # Persistance contexte mid-task (reprise après restart)
+    messages_snapshot: List[Dict[str, Any]] = field(default_factory=list)
+    # Tâches déférées / schedulées
+    wake_at: Optional[str] = None
+    wake_condition: Optional[Dict[str, Any]] = None
+    repeat_every_min: Optional[int] = None
+    # Hiérarchie et partage de contexte
+    spawned_by: Optional[str] = None
+    shared_context: Dict[str, Any] = field(default_factory=dict)
+    depends_on: List[str] = field(default_factory=list)
+    # Journal financier et épisodique
+    financial_log: List[Dict[str, Any]] = field(default_factory=list)
+    episode_saved: bool = False
 
     # Statuts terminaux
     TERMINAL = {"done", "failed", "stopped"}
+    # Statuts non-terminaux incluant scheduled/waiting
+    ACTIVE = {"pending", "running", "scheduled", "waiting"}
 
     @property
     def is_terminal(self) -> bool:
@@ -52,36 +70,50 @@ class AgentTask:
 
     def to_dict(self) -> Dict:
         return {
-            "id":           self.id,
-            "goal":         self.goal,
-            "steps":        self.steps,
-            "current_step": self.current_step,
-            "results":      self.results,
-            "status":       self.status,
-            "retries":      self.retries,
-            "max_retries":  self.max_retries,
-            "created_at":   self.created_at,
-            "updated_at":   self.updated_at,
-            "error":        self.error,
-            "error_history": self.error_history,
-            "done_criteria": self.done_criteria,
-            "done_verified": self.done_verified,
-            "done_evidence": self.done_evidence,
+            "id":               self.id,
+            "goal":             self.goal,
+            "steps":            self.steps,
+            "current_step":     self.current_step,
+            "results":          self.results,
+            "status":           self.status,
+            "retries":          self.retries,
+            "max_retries":      self.max_retries,
+            "created_at":       self.created_at,
+            "updated_at":       self.updated_at,
+            "error":            self.error,
+            "error_history":    self.error_history,
+            "done_criteria":    self.done_criteria,
+            "done_verified":    self.done_verified,
+            "done_evidence":    self.done_evidence,
             "max_duration_sec": self.max_duration_sec,
-            "max_steps_total": self.max_steps_total,
-            "max_replans": self.max_replans,
-            "progress":     self.progress,
+            "max_steps_total":  self.max_steps_total,
+            "max_replans":      self.max_replans,
+            "progress":         self.progress,
+            # Nouveaux champs
+            "messages_snapshot":  self.messages_snapshot,
+            "wake_at":            self.wake_at,
+            "wake_condition":     self.wake_condition,
+            "repeat_every_min":   self.repeat_every_min,
+            "spawned_by":         self.spawned_by,
+            "shared_context":     self.shared_context,
+            "depends_on":         self.depends_on,
+            "financial_log":      self.financial_log,
+            "episode_saved":      self.episode_saved,
         }
 
     @classmethod
     def from_dict(cls, d: Dict) -> "AgentTask":
-        fields = {
-            "id", "goal", "steps", "current_step", "results",
-                "status", "retries", "max_retries", "created_at", "updated_at", "error",
-                "error_history", "done_criteria", "done_verified", "done_evidence",
-                "max_duration_sec", "max_steps_total", "max_replans",
-        }
-        return cls(**{k: v for k, v in d.items() if k in fields})
+        return cls(**{k: v for k, v in d.items() if k in _TASK_FIELDS})
+
+
+_TASK_FIELDS = frozenset({
+    "id", "goal", "steps", "current_step", "results",
+    "status", "retries", "max_retries", "created_at", "updated_at", "error",
+    "error_history", "done_criteria", "done_verified", "done_evidence",
+    "max_duration_sec", "max_steps_total", "max_replans",
+    "messages_snapshot", "wake_at", "wake_condition", "repeat_every_min",
+    "spawned_by", "shared_context", "depends_on", "financial_log", "episode_saved",
+})
 
 
 # ── Persistance ───────────────────────────────────────────────────────────────
@@ -99,7 +131,7 @@ class TaskStore:
     def save(self, task: AgentTask):
         task.touch()
         tmp = self._path(task.id).with_suffix(".tmp")
-        tmp.write_text(json.dumps(task.to_dict(), ensure_ascii=False, indent=2),
+        tmp.write_text(json.dumps(task.to_dict(), ensure_ascii=False),
                        encoding="utf-8")
         tmp.replace(self._path(task.id))
 
@@ -109,7 +141,8 @@ class TaskStore:
             return None
         try:
             return AgentTask.from_dict(json.loads(p.read_text(encoding="utf-8")))
-        except Exception:
+        except Exception as e:
+            _log.warning("TaskStore.load(%s) failed: %s", task_id, e)
             return None
 
     def list_all(self, limit: int = 50) -> List[Dict]:
@@ -119,8 +152,8 @@ class TaskStore:
                 d = json.loads(p.read_text(encoding="utf-8"))
                 tasks.append({k: d.get(k) for k in
                                ("id", "goal", "status", "progress", "created_at", "updated_at")})
-            except Exception:
-                pass
+            except Exception as e:
+                _log.warning("TaskStore.list_all: skip %s: %s", p.name, e)
         return tasks
 
     def delete(self, task_id: str) -> bool:

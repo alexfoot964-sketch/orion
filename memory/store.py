@@ -33,6 +33,10 @@ class ConversationStore:
             )
             self._conn.row_factory = sqlite3.Row
             self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA cache_size=-65536")
+            self._conn.execute("PRAGMA temp_store=MEMORY")
+            self._conn.execute("PRAGMA mmap_size=268435456")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._migrate()
             self._available = True
@@ -209,8 +213,10 @@ class ConversationStore:
             return {"available": False}
         try:
             with self._lock:
-                n_sessions = self._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-                n_exchanges = self._conn.execute("SELECT COUNT(*) FROM exchanges").fetchone()[0]
+                row = self._conn.execute(
+                    "SELECT (SELECT COUNT(*) FROM sessions), (SELECT COUNT(*) FROM exchanges)"
+                ).fetchone()
+            n_sessions, n_exchanges = row[0], row[1]
             size_mb = round(self._db_path.stat().st_size / 1_000_000, 2) if self._db_path.exists() else 0.0
             return {
                 "available": True,

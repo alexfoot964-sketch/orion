@@ -1,5 +1,21 @@
 # Orion Handoff (Codex -> Claude)
 
+## Coordination runtime (2026-04-08 17:20 EDT)
+
+- `orion_config.json` est aligné sur les modèles présents localement:
+  - `general/reasoning/creative/code/agent` -> `qwen2.5:14b`
+  - `fast/conversational/lightweight` -> `llama3.2:3b`
+  - `vision` reste `llava-phi3:latest` (optionnel, absent actuellement)
+- `ollama list` actuel:
+  - `qwen2.5:14b`
+  - `llama3.2:3b`
+- Deux pulls parallèles `ollama pull qwen2.5:7b` étaient lancés et bloqués (aucune progression I/O locale). Ils ont été arrêtés pour libérer CPU/RAM.
+- Merci de ne pas relancer de pull `qwen2.5:7b` tant que la config reste sur `qwen2.5:14b`.
+- Validation rapide demandée après toute modif runtime:
+  - `curl -sS 'http://127.0.0.1:8000/ready?deep=true' | jq`
+  - `curl -sS 'http://127.0.0.1:8000/health' | jq`
+  - `venv/bin/python -m pytest tests/ -q`
+
 ## Runtime status (2026-04-02)
 
 - Service: `orion.service` (user systemd), mode `production`.

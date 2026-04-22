@@ -32,10 +32,19 @@ pytestmark = [
 ]
 
 
+def _auth_headers() -> dict:
+    key = os.environ.get("ORION_KEY", "")
+    return {"X-Orion-Key": key} if key else {}
+
+
 def test_chat_cycle_real_ollama():
     client = TestClient(orion_mod.app, raise_server_exceptions=False)
     sid = "integration_chat_1"
-    r = client.post("/chat", json={"session_id": sid, "prompt": "réponds en deux mots"})
+    r = client.post(
+        "/execute",
+        headers=_auth_headers(),
+        json={"session_id": sid, "prompt": "réponds en deux mots", "mode": "chat"},
+    )
     assert r.status_code == 200
     data = r.json()
     assert isinstance(data.get("reply", ""), str) and data["reply"].strip()
@@ -48,8 +57,9 @@ def test_chat_stream_cycle_real_ollama():
     sid = "integration_stream_1"
     with client.stream(
         "POST",
-        "/chat/stream",
-        json={"session_id": sid, "prompt": "dis bonjour"},
+        "/execute/stream",
+        headers=_auth_headers(),
+        json={"session_id": sid, "prompt": "dis bonjour", "mode": "auto"},
     ) as r:
         assert r.status_code == 200
         body = ""
@@ -58,4 +68,3 @@ def test_chat_stream_cycle_real_ollama():
             if "done" in body:
                 break
     assert "data:" in body
-

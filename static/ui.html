@@ -6,17 +6,31 @@
 <title>Orion</title>
 <style>
 :root{
-  --bg0:#080b08;--bg1:#0d120d;--bg2:#111811;--bg3:#162016;
-  --border:#1e2e1e;--border2:#2a3e2a;
-  --fg:#c8e6c8;--fg2:#8aab8a;--fg3:#506850;
-  --green:#00e676;--green2:#00c853;--green3:#69f0ae;
-  --yellow:#ffd740;--red:#ff5252;--blue:#40c4ff;--purple:#ea80fc;
-  --font:ui-monospace,'Cascadia Code','JetBrains Mono','Fira Code',monospace;
-  --r:6px;
+  --bg0:#090d13;--bg1:#101827;--bg2:#172033;--bg3:#1e2b44;
+  --border:#24324a;--border2:#324767;
+  --fg:#e5ecff;--fg2:#b1bfd8;--fg3:#7988a5;
+  --mint:#2de2b4;--mint2:#19b48f;--mint3:#8ff5dc;
+  --amber:#ffcb70;--red:#ff6d7a;--blue:#7cc6ff;
+  --green:var(--mint);--green2:var(--mint2);--green3:var(--mint3);
+  --yellow:var(--amber);--purple:#9ec7ff;
+  --panel-glow:0 12px 30px rgba(0,0,0,.28);
+  --font:'IBM Plex Sans','Space Grotesk','Avenir Next','Segoe UI',sans-serif;
+  --font-mono:'JetBrains Mono','Cascadia Code','Fira Code',ui-monospace,monospace;
+  --r:10px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden}
-body{font-family:var(--font);background:var(--bg0);color:var(--fg);font-size:13px;display:flex;flex-direction:column}
+body{
+  font-family:var(--font);
+  background:
+    radial-gradient(1100px 700px at -15% -25%, rgba(45,226,180,.14), transparent 55%),
+    radial-gradient(900px 600px at 120% 0%, rgba(124,198,255,.14), transparent 60%),
+    linear-gradient(150deg, #090d13 0%, #0b1220 45%, #0b1524 100%);
+  color:var(--fg);
+  font-size:13px;
+  display:flex;
+  flex-direction:column;
+}
 
 /* ── Scrollbar ── */
 ::-webkit-scrollbar{width:5px;height:5px}
@@ -24,63 +38,64 @@ body{font-family:var(--font);background:var(--bg0);color:var(--fg);font-size:13p
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:3px}
 
 /* ── Header ── */
-#hdr{display:flex;align-items:center;gap:12px;padding:0 16px;height:40px;border-bottom:1px solid var(--border);background:var(--bg1);flex-shrink:0}
-#hdr-logo{color:var(--green);font-size:15px;font-weight:700;letter-spacing:3px}
+#hdr{display:flex;align-items:center;gap:12px;padding:0 16px;height:48px;border-bottom:1px solid var(--border);background:rgba(16,24,39,.85);backdrop-filter:blur(8px);flex-shrink:0}
+#hdr-logo{color:var(--mint);font-size:15px;font-weight:700;letter-spacing:3px;text-shadow:0 0 18px rgba(45,226,180,.28)}
 #hdr-sep{flex:1}
 #hdr-status{font-size:11px;color:var(--fg3);display:flex;gap:16px;align-items:center}
 .dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:4px}
-.dot-ok{background:var(--green)}
-.dot-warn{background:var(--yellow)}
+.dot-ok{background:var(--mint)}
+.dot-warn{background:var(--amber)}
 .dot-err{background:var(--red)}
 #hdr-session{font-size:11px;color:var(--fg3);cursor:pointer;padding:3px 8px;border:1px solid var(--border2);border-radius:var(--r)}
-#hdr-session:hover{border-color:var(--green);color:var(--green)}
+#hdr-session:hover{border-color:var(--mint);color:var(--mint)}
 
 /* ── Layout ── */
 #layout{display:flex;flex:1;overflow:hidden}
 
 /* ── Sidebar ── */
-#nav{width:130px;border-right:1px solid var(--border);background:var(--bg1);display:flex;flex-direction:column;padding:8px 0;gap:2px;flex-shrink:0}
-.nb{display:flex;align-items:center;gap:8px;padding:9px 14px;cursor:pointer;color:var(--fg3);border-left:2px solid transparent;transition:.1s;font-size:12px;background:none;border-top:none;border-right:none;border-bottom:none;width:100%;text-align:left}
-.nb:hover{color:var(--fg);background:var(--bg2)}
-.nb.on{color:var(--green);border-left-color:var(--green);background:var(--bg2)}
+#nav{width:146px;border-right:1px solid var(--border);background:rgba(16,24,39,.8);display:flex;flex-direction:column;padding:10px 0;gap:4px;flex-shrink:0}
+.nb{display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;color:var(--fg3);border-left:2px solid transparent;transition:.2s;font-size:12px;background:none;border-top:none;border-right:none;border-bottom:none;width:100%;text-align:left}
+.nb:hover{color:var(--fg);background:linear-gradient(90deg, rgba(45,226,180,.08), transparent);transform:translateX(1px)}
+.nb.on{color:var(--mint);border-left-color:var(--mint);background:linear-gradient(90deg, rgba(45,226,180,.12), transparent)}
 .nb-icon{font-size:14px;width:18px;text-align:center}
 #nav-footer{margin-top:auto;padding:8px}
 .kill-btn{width:100%;padding:7px;background:none;border:1px solid #2a1818;color:#7a3a3a;border-radius:var(--r);cursor:pointer;font-family:var(--font);font-size:11px;transition:.1s}
-.kill-btn:hover{border-color:var(--red);color:var(--red)}
+.kill-btn:hover{border-color:var(--red);color:var(--red);box-shadow:0 0 0 2px rgba(255,109,122,.14)}
 .kill-btn.active{border-color:var(--red);color:var(--red);background:#1a0808}
 
 /* ── Panels ── */
 #content{flex:1;overflow:hidden;display:flex;flex-direction:column}
 .panel{display:none;flex:1;overflow:hidden;flex-direction:column}
-.panel.on{display:flex}
+.panel.on{display:flex;animation:panelIn .25s ease-out}
+@keyframes panelIn{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 
 /* ── Panel header ── */
-.ph{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--border);background:var(--bg1);flex-shrink:0}
-.ph-title{color:var(--green);font-size:12px;letter-spacing:1px;flex:1}
+.ph{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--border);background:rgba(16,24,39,.82);flex-shrink:0}
+.ph-title{color:var(--mint);font-size:12px;letter-spacing:1px;flex:1}
 .ph-actions{display:flex;gap:8px}
 
 /* ── Buttons ── */
-.btn{padding:5px 12px;background:var(--bg2);color:var(--fg);border:1px solid var(--border2);border-radius:var(--r);cursor:pointer;font-family:var(--font);font-size:12px;transition:.1s}
-.btn:hover{border-color:var(--green);color:var(--green)}
-.btn.primary{background:#0a2a0a;border-color:#1a4a1a;color:var(--green)}
-.btn.primary:hover{background:#0f3a0f;border-color:var(--green)}
+.btn{padding:6px 12px;background:var(--bg2);color:var(--fg);border:1px solid var(--border2);border-radius:var(--r);cursor:pointer;font-family:var(--font);font-size:12px;transition:.18s}
+.btn:hover{border-color:var(--mint);color:var(--mint);transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(135deg,#14354a,#1a2742);border-color:#2b5f7b;color:#b8e7ff}
+.btn.primary:hover{background:linear-gradient(135deg,#194761,#1f3154);border-color:#69c6f7;color:#d9f4ff}
 .btn.danger{border-color:#2a1a1a;color:#aa4444}
 .btn.danger:hover{border-color:var(--red);color:var(--red)}
 .btn.small{padding:3px 8px;font-size:11px}
 .btn:disabled{opacity:.4;cursor:not-allowed}
 
 /* ── Inputs ── */
-input,textarea,select{background:var(--bg2);color:var(--fg);border:1px solid var(--border2);border-radius:var(--r);font-family:var(--font);font-size:12px;padding:6px 10px;outline:none;transition:.1s}
-input:focus,textarea:focus,select:focus{border-color:var(--green)}
+input,textarea,select{background:rgba(23,32,51,.82);color:var(--fg);border:1px solid var(--border2);border-radius:var(--r);font-family:var(--font);font-size:12px;padding:7px 10px;outline:none;transition:.15s}
+input:focus,textarea:focus,select:focus{border-color:var(--mint);box-shadow:0 0 0 2px rgba(45,226,180,.14)}
 textarea{resize:vertical;min-height:60px}
 
 /* ── Badge ── */
 .badge{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:10px;font-size:10px;font-weight:600}
-.badge-ok{background:#0a2a0a;color:var(--green);border:1px solid #1a4a1a}
-.badge-warn{background:#2a1e00;color:var(--yellow);border:1px solid #3a2e00}
+.badge-ok{background:#0e2a25;color:var(--mint3);border:1px solid #1e5d53}
+.badge-warn{background:#31240f;color:var(--amber);border:1px solid #5a4120}
 .badge-err{background:#2a0a0a;color:var(--red);border:1px solid #4a1a1a}
-.badge-info{background:#0a1a2a;color:var(--blue);border:1px solid #1a2a3a}
-.badge-purple{background:#1a0a2a;color:var(--purple);border:1px solid #2a1a3a}
+.badge-info{background:#10263d;color:var(--blue);border:1px solid #284d70}
+.badge-purple{background:#15253b;color:#9ec7ff;border:1px solid #2b4f73}
 
 /* ── Scrollable body ── */
 .scroll{overflow-y:auto;flex:1}
@@ -93,20 +108,49 @@ textarea{resize:vertical;min-height:60px}
 .msg-oracle{align-self:flex-end}
 .msg-orion{align-self:flex-start}
 .msg-bubble{padding:9px 13px;border-radius:var(--r);line-height:1.55;white-space:pre-wrap;word-break:break-word}
-.msg-oracle .msg-bubble{background:#0d1e2a;border:1px solid #1a3a4a;color:#a0d4f0}
-.msg-orion .msg-bubble{background:var(--bg2);border:1px solid var(--border2)}
+.msg-bubble.rendered{white-space:normal}
+.code-block{background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:10px 12px;overflow-x:auto;white-space:pre;font-family:monospace;font-size:12px;margin:6px 0;display:block;width:100%;box-sizing:border-box}
+.inline-code{background:#1e2430;border-radius:3px;padding:1px 5px;font-family:monospace;font-size:12px}
+.msg-bubble.rendered h1,.msg-bubble.rendered h2,.msg-bubble.rendered h3{margin:6px 0 2px;font-weight:600}
+.msg-bubble.rendered h1{font-size:1.1em}.msg-bubble.rendered h2{font-size:1em}.msg-bubble.rendered h3{font-size:.95em}
+.msg-bubble.rendered ul{margin:4px 0 4px 16px;padding:0}.msg-bubble.rendered li{margin:2px 0}
+.exec-output-label{font-size:10px;color:var(--mint2);margin-top:8px;margin-bottom:2px;letter-spacing:.04em}
+.msg-oracle .msg-bubble{background:linear-gradient(145deg,#15314a,#1d2f57);border:1px solid #3f6e98;color:#d3ecff}
+.msg-orion .msg-bubble{background:linear-gradient(145deg,#172338,#1a2740);border:1px solid var(--border2)}
 .msg-meta{font-size:10px;color:var(--fg3);padding:0 4px}
 .msg-route{font-size:10px;color:var(--fg3);font-style:italic;align-self:flex-start;padding:0 4px}
+.msg-route.msg-route-wait{color:var(--mint2);font-style:normal}
+.msg-bubble.waiting{display:flex;flex-direction:column;align-items:flex-start;gap:6px;color:var(--fg2)}
+.wait-top{display:flex;align-items:center;gap:8px}
+.wait-sub{font-size:10px;color:var(--fg3)}
+.wait-bar{width:100%;height:4px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}
+.wait-bar-fill{height:100%;background:linear-gradient(90deg,var(--mint2),var(--blue));transition:width .25s ease}
 .msg-feedback{display:flex;gap:6px;padding:2px 4px 0}
 .fb-btn{padding:2px 7px;font-size:11px;background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);cursor:pointer;color:var(--fg3)}
-.fb-btn:hover{border-color:var(--green);color:var(--green)}
-.fb-btn.on{border-color:var(--green);color:var(--green)}
-.cursor{display:inline-block;width:7px;height:13px;background:var(--green);animation:blink .7s step-end infinite;vertical-align:text-bottom;margin-left:1px}
+.fb-btn:hover{border-color:var(--mint);color:var(--mint)}
+.fb-btn.on{border-color:var(--mint);color:var(--mint)}
+.msg-diagnostic{display:flex;gap:6px;flex-wrap:wrap;padding:4px 4px 0}
+.msg-sources{display:flex;flex-direction:column;gap:6px;padding:6px 4px 0;max-width:100%}
+.msg-sources-head{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase}
+.msg-sources-list{display:grid;gap:6px}
+.msg-source-card{padding:8px 10px;background:rgba(9,13,19,.56);border:1px solid var(--border);border-left:3px solid var(--mint2);border-radius:var(--r)}
+.msg-source-top{display:flex;gap:8px;align-items:flex-start;margin-bottom:4px}
+.msg-source-title{flex:1;font-size:11px;color:var(--fg);font-weight:600}
+.msg-source-meta{font-size:10px;color:var(--fg3);white-space:nowrap}
+.msg-source-excerpt{font-size:11px;color:var(--fg2);line-height:1.45}
+.msg-source-path{margin-top:5px;font-size:10px;color:var(--blue);font-family:var(--font-mono);word-break:break-all}
+.cursor{display:inline-block;width:7px;height:13px;background:var(--mint);animation:blink .7s step-end infinite;vertical-align:text-bottom;margin-left:1px}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
 #chat-bottom{border-top:1px solid var(--border);padding:10px 16px;display:flex;flex-direction:column;gap:8px;flex-shrink:0;background:var(--bg1)}
 #chat-input-row{display:flex;gap:8px}
 #chat-input{flex:1;min-height:40px;max-height:120px}
-#chat-opts{display:flex;gap:12px;align-items:center;font-size:11px;color:var(--fg3)}
+#chat-opts{display:flex;flex-direction:column;gap:8px;font-size:11px;color:var(--fg3)}
+.chat-opts-basic{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#chat-opts-advanced{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.chat-adv-toggle{padding:3px 9px}
+#chat-action-hint{color:var(--amber);font-size:11px;display:none}
+#chat-action-hint.on{display:inline}
+#chat-route-info{color:var(--fg3);font-size:11px}
 .toggle{display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
 .toggle input{width:14px;height:14px;accent-color:var(--green)}
 #chat-model-badge{margin-left:auto;font-size:11px}
@@ -118,7 +162,7 @@ textarea{resize:vertical;min-height:60px}
 #agent-tasks{flex:1;overflow-y:auto}
 .task-item{padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:.1s}
 .task-item:hover{background:var(--bg2)}
-.task-item.on{background:var(--bg2);border-left:2px solid var(--green)}
+.task-item.on{background:var(--bg2);border-left:2px solid var(--mint)}
 .task-goal{color:var(--fg);font-size:12px;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .task-footer{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--fg3)}
 #agent-new{padding:12px;border-top:1px solid var(--border);background:var(--bg1)}
@@ -128,19 +172,25 @@ textarea{resize:vertical;min-height:60px}
 .task-section{display:flex;flex-direction:column;gap:6px}
 .task-section-title{font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase}
 .step-item{padding:8px 12px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:11px;line-height:1.5}
-.step-ok{border-left:3px solid var(--green)}
+.step-ok{border-left:3px solid var(--mint)}
 .step-err{border-left:3px solid var(--red)}
-.step-run{border-left:3px solid var(--yellow)}
+.step-run{border-left:3px solid var(--amber)}
 .result-item{padding:8px 12px;background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);font-size:11px;white-space:pre-wrap;color:var(--fg2);max-height:120px;overflow-y:auto}
 #agent-empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--fg3);font-size:12px}
+#agent-ask-banner{display:none;padding:12px 16px;background:linear-gradient(135deg,#1f2b3f,#142030);border-top:2px solid var(--mint);gap:8px;flex-direction:column}
+#agent-ask-banner.visible{display:flex}
+#agent-ask-banner .ask-label{font-size:11px;color:var(--mint);font-weight:700;letter-spacing:.5px}
+#agent-ask-banner .ask-question{font-size:13px;color:var(--fg);margin:4px 0}
+#agent-ask-banner .ask-row{display:flex;gap:8px}
+#agent-ask-banner textarea{flex:1;resize:none;min-height:40px}
 
 /* ════════════════ GOALS ════════════════ */
 .goal-item{padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;transition:.1s}
 .goal-item:hover{background:var(--bg2)}
-.goal-item.on{background:var(--bg2);border-left:2px solid var(--green)}
+.goal-item.on{background:var(--bg2);border-left:2px solid var(--mint)}
 .goal-title{font-size:12px;color:var(--fg);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .goal-pbar{height:6px;background:var(--bg2);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin:6px 0}
-.goal-pfill{height:100%;background:linear-gradient(90deg,var(--green2),var(--green));}
+.goal-pfill{height:100%;background:linear-gradient(90deg,var(--mint2),var(--mint));}
 .goal-note{padding:6px 8px;background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);font-size:11px;color:var(--fg2);margin-bottom:6px}
 
 /* ════════════════ MÉMOIRE ════════════════ */
@@ -165,7 +215,7 @@ textarea{resize:vertical;min-height:60px}
 /* ════════════════ MODÈLES ════════════════ */
 #models-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;padding:16px}
 .model-card{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:12px}
-.model-card.ok{border-left:3px solid var(--green)}
+.model-card.ok{border-left:3px solid var(--mint)}
 .model-card.miss{border-left:3px solid var(--red)}
 .mc-name{font-size:13px;color:var(--fg);margin-bottom:4px}
 .mc-key{font-size:10px;color:var(--fg3);margin-bottom:8px}
@@ -180,11 +230,11 @@ textarea{resize:vertical;min-height:60px}
 #tools-cols{display:flex;flex:1;overflow:hidden;gap:0}
 .tool-pane{flex:1;border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
 .tool-pane:last-child{border-right:none}
-.tp-head{padding:10px 14px;border-bottom:1px solid var(--border);font-size:11px;color:var(--green);letter-spacing:1px;flex-shrink:0}
+.tp-head{padding:10px 14px;border-bottom:1px solid var(--border);font-size:11px;color:var(--mint);letter-spacing:1px;flex-shrink:0}
 .tp-body{flex:1;overflow-y:auto;padding:12px}
 .tp-footer{padding:10px 12px;border-top:1px solid var(--border);background:var(--bg1);flex-shrink:0}
 #shell-output{font-size:11px;white-space:pre-wrap;color:var(--fg2);line-height:1.5;min-height:120px}
-#shell-rc-ok{color:var(--green)}#shell-rc-err{color:var(--red)}
+#shell-rc-ok{color:var(--mint)}#shell-rc-err{color:var(--red)}
 .file-row{display:flex;gap:6px;margin-bottom:6px}
 .file-row input{flex:1}
 #file-content{font-size:11px;color:var(--fg2);white-space:pre-wrap;line-height:1.5}
@@ -222,14 +272,35 @@ textarea{resize:vertical;min-height:60px}
 #metrics-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;padding:0 16px 16px;flex-shrink:0}
 .mcard{background:var(--bg1);border:1px solid var(--border);border-radius:var(--r);padding:10px}
 .mcard-label{font-size:10px;color:var(--fg3);margin-bottom:4px}
-.mcard-val{font-size:18px;color:var(--green)}
+.mcard-val{font-size:18px;color:var(--mint)}
 
 /* ── Empty state ── */
 .empty{padding:32px;text-align:center;color:var(--fg3);font-size:12px}
 
 /* ── Spinner ── */
-.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--border2);border-top-color:var(--green);border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--border2);border-top-color:var(--mint);border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Depth polish ── */
+#agent-list-pane,#agent-detail-pane,#mem-left,#mem-right,.tool-pane,.sup-card,.hcard,.diag-card,.ops-card,.mcard,.model-card{
+  box-shadow:var(--panel-glow);
+}
+
+/* ── Responsive ── */
+@media (max-width: 980px){
+  #nav{width:72px}
+  .nb{padding:10px 8px;justify-content:center}
+  .nb-label{display:none}
+  #hdr-status{gap:8px;font-size:10px}
+  #chat-input-row{flex-direction:column}
+  #chat-send-btn{width:100%}
+  .chat-opts-basic,#chat-opts-advanced{align-items:flex-start}
+  #chat-route-info{line-height:1.4}
+  #agent-split,#mem-split,#tools-cols{flex-direction:column}
+  #agent-list-pane,#mem-left{width:100%;max-height:34%}
+  #agent-detail-pane,#mem-right{min-height:0}
+  #supervision-grid{grid-template-columns:1fr}
+}
 </style>
 </head>
 <body>
@@ -254,13 +325,13 @@ textarea{resize:vertical;min-height:60px}
 
   <!-- Sidebar -->
   <nav id="nav">
-    <button class="nb on" data-panel="chat"    onclick="show('chat')"   ><span class="nb-icon">💬</span>Chat</button>
-    <button class="nb"    data-panel="agent"   onclick="show('agent')"  ><span class="nb-icon">🤖</span>Agent</button>
-    <button class="nb"    data-panel="goals"   onclick="show('goals')"  ><span class="nb-icon">🎯</span>Objectifs</button>
-    <button class="nb"    data-panel="memoire" onclick="show('memoire')"><span class="nb-icon">🧠</span>Mémoire</button>
-    <button class="nb"    data-panel="modeles" onclick="show('modeles')"><span class="nb-icon">⚡</span>Modèles</button>
-    <button class="nb"    data-panel="outils"  onclick="show('outils')" ><span class="nb-icon">🔧</span>Outils</button>
-    <button class="nb"    data-panel="sante"   onclick="show('sante')"  ><span class="nb-icon">📊</span>Santé <span id="nav-alert-badge" class="badge badge-err" style="display:none;margin-left:auto">!</span></button>
+    <button class="nb on" data-panel="chat"    onclick="show('chat')"   ><span class="nb-icon">💬</span><span class="nb-label">Chat</span></button>
+    <button class="nb"    data-panel="agent"   onclick="show('agent')"  ><span class="nb-icon">🤖</span><span class="nb-label">Agent</span></button>
+    <button class="nb"    data-panel="goals"   onclick="show('goals')"  ><span class="nb-icon">🎯</span><span class="nb-label">Objectifs</span></button>
+    <button class="nb"    data-panel="memoire" onclick="show('memoire')"><span class="nb-icon">🧠</span><span class="nb-label">Mémoire</span></button>
+    <button class="nb"    data-panel="modeles" onclick="show('modeles')"><span class="nb-icon">⚡</span><span class="nb-label">Modèles</span></button>
+    <button class="nb"    data-panel="outils"  onclick="show('outils')" ><span class="nb-icon">🔧</span><span class="nb-label">Outils</span></button>
+    <button class="nb"    data-panel="sante"   onclick="show('sante')"  ><span class="nb-icon">📊</span><span class="nb-label">Santé</span> <span id="nav-alert-badge" class="badge badge-err" style="display:none;margin-left:auto">!</span></button>
     <div id="nav-footer">
       <button class="kill-btn" id="kill-btn" onclick="toggleKill()">⏹ kill switch</button>
     </div>
@@ -281,12 +352,24 @@ textarea{resize:vertical;min-height:60px}
     <div id="chat-bottom">
       <div id="chat-input-row">
         <textarea id="chat-input" placeholder="Message à Orion…" rows="2"></textarea>
+        <button id="chat-mic" onclick="toggleMic()" title="Dicter un message" style="background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:0 10px;cursor:pointer;font-size:18px;flex-shrink:0">🎤</button>
         <button class="btn primary" onclick="chatSend()" id="chat-send-btn">Envoyer</button>
       </div>
       <div id="chat-opts">
-        <label class="toggle"><input type="checkbox" id="chat-stream" checked> streaming</label>
-        <label class="toggle"><input type="checkbox" id="chat-sem"> mémoire sém.</label>
-        <span id="chat-route-info" style="color:var(--fg3);font-size:11px"></span>
+        <div class="chat-opts-basic">
+          <label class="toggle"><input type="checkbox" id="chat-stream" checked> streaming</label>
+          <label class="toggle" title="Masque les options avancées et garde un flux simple">
+            <input type="checkbox" id="chat-simple-mode"> mode simple
+          </label>
+          <button class="btn small chat-adv-toggle" id="chat-advanced-toggle" type="button" onclick="toggleChatAdvanced()">+ options avancées</button>
+          <span id="chat-action-hint"></span>
+        </div>
+        <div id="chat-opts-advanced">
+          <label class="toggle" title="Exécuter le code Python généré"><input type="checkbox" id="chat-exec"> ⚡ exécuter</label>
+          <label class="toggle" title="Autoriser les actions capability/agent"><input type="checkbox" id="chat-actions"> actions</label>
+          <label class="toggle"><input type="checkbox" id="chat-sem"> mémoire sém.</label>
+        </div>
+        <span id="chat-route-info"></span>
       </div>
     </div>
   </div>
@@ -312,6 +395,15 @@ textarea{resize:vertical;min-height:60px}
       <div id="agent-detail-pane">
         <div id="agent-empty" class="empty">Sélectionner une tâche</div>
         <div id="agent-detail" style="display:none"></div>
+        <div id="agent-ask-banner">
+          <span class="ask-label">⬛ ORION A UNE QUESTION</span>
+          <div class="ask-question" id="ask-question-text"></div>
+          <div class="ask-row">
+            <textarea id="ask-answer-input" placeholder="Ta réponse…" rows="2"
+              onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();agentAnswer()}"></textarea>
+            <button class="btn primary" onclick="agentAnswer()">Répondre →</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -347,11 +439,13 @@ textarea{resize:vertical;min-height:60px}
     <div id="mem-split">
       <div id="mem-left">
         <div id="mem-search-bar">
-          <input id="mem-query" placeholder="Recherche sémantique…" style="width:100%;margin-bottom:8px">
-          <div style="display:flex;gap:6px">
-            <button class="btn small primary" style="flex:1" onclick="memSearch()">🔍 Chercher</button>
+          <input id="mem-query" placeholder="Recherche sémantique…" style="width:100%;margin-bottom:8px" onkeydown="if(event.key==='Enter')memSearch()">
+          <div style="display:flex;gap:6px;margin-bottom:8px">
+            <button class="btn small primary" style="flex:1" onclick="memSearch()">🔍 Sémantique</button>
             <select id="mem-n" style="width:60px"><option>3</option><option selected>5</option><option>10</option></select>
           </div>
+          <input id="mem-text-query" placeholder="Recherche texte plein…" style="width:100%;margin-bottom:8px" onkeydown="if(event.key==='Enter')memTextSearch()">
+          <button class="btn small" style="width:100%" onclick="memTextSearch()">🔎 Texte</button>
         </div>
         <div id="mem-results" class="scroll">
           <div class="empty">Tapez une requête</div>
@@ -371,6 +465,22 @@ textarea{resize:vertical;min-height:60px}
           <div id="mem-sessions"><div class="empty" style="padding:8px 0">—</div></div>
         </div>
       </div>
+    </div>
+    <!-- ════ CORPUS DOCUMENTAIRE ════ -->
+    <div style="padding:12px 16px;border-top:1px solid var(--border)">
+      <div class="section-head" style="margin-bottom:10px">Documents indexés</div>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <input type="text" id="doc-path" placeholder="Chemin dossier ou fichier…" style="flex:1;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--fg1)">
+        <button class="btn small primary" onclick="ingestDocs()">Indexer</button>
+        <button class="btn small" onclick="loadDocIndex()">↺</button>
+      </div>
+      <div id="doc-index" style="font-size:12px;color:var(--fg2);margin-bottom:12px">—</div>
+      <div class="section-head" style="margin-bottom:8px">Recherche dans les documents</div>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <input type="text" id="doc-query" placeholder="Recherche sémantique dans les docs…" style="flex:1;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--fg1)" onkeydown="if(event.key==='Enter')searchDocs()">
+        <button class="btn small primary" onclick="searchDocs()">🔍</button>
+      </div>
+      <div id="doc-results" style="font-size:12px;color:var(--fg2)"></div>
     </div>
   </div>
 
@@ -541,6 +651,51 @@ textarea{resize:vertical;min-height:60px}
           <div id="supervision-alerts"><div class="empty" style="padding:8px 0">—</div></div>
         </div>
       </div>
+
+      <!-- ════ AUTONOMIE ════ -->
+      <div style="padding:0 16px 8px;margin-top:8px">
+        <div class="section-head" style="margin-bottom:10px">Autonomie</div>
+      </div>
+      <div id="autonomy-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;padding:0 16px 8px">
+        <div class="sup-card">
+          <div class="sup-title">État autonome</div>
+          <div id="autonomy-state-card" class="sup-mini">—</div>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <button class="btn small primary" onclick="autonomyToggle(true)">Activer</button>
+            <button class="btn small danger"  onclick="autonomyToggle(false)">Désactiver</button>
+          </div>
+        </div>
+        <div class="sup-card" style="grid-column:1/-1">
+          <div class="sup-title" style="display:flex;justify-content:space-between;align-items:center">
+            Backlog autonome
+            <button class="btn small" onclick="loadAutonomy()">↺</button>
+          </div>
+          <div id="autonomy-backlog" style="margin-top:6px"><div class="empty" style="padding:8px 0">—</div></div>
+          <div style="display:flex;gap:6px;margin-top:10px">
+            <input id="autonomy-new-goal" placeholder="Nouvel objectif autonome…" style="flex:1;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--fg1)">
+            <button class="btn small primary" onclick="autonomyAddBacklog()">+ Ajouter</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ════ IDENTITÉ ════ -->
+      <div style="padding:0 16px 8px;margin-top:8px">
+        <div class="section-head" style="margin-bottom:10px">Identité d'Orion</div>
+      </div>
+      <div style="padding:0 16px 16px">
+        <div style="display:flex;flex-direction:column;gap:8px;max-width:600px">
+          <div style="display:flex;gap:8px">
+            <input id="id-name"  placeholder="Nom (ex: Orion)"  style="flex:1;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--fg1)">
+            <input id="id-owner" placeholder="Propriétaire (ex: Alex)" style="flex:1;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--fg1)">
+          </div>
+          <textarea id="id-narrative" rows="3" placeholder="Narrative (description de l'IA)" style="width:100%;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--fg1);font-family:inherit;resize:vertical"></textarea>
+          <div style="display:flex;gap:6px">
+            <button class="btn small" onclick="loadIdentity()">↺ Charger</button>
+            <button class="btn small primary" onclick="saveIdentity()">💾 Enregistrer</button>
+          </div>
+          <div id="identity-status" style="font-size:11px;color:var(--fg3)"></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -565,15 +720,151 @@ let _agentDetailInFlight = false;
 let _agentDetailPending = false;
 let _agentDetailLastTs = 0;
 let _desktopLastImageB64 = '';
+let _lastHealth = null;
+let _diagQuickCache = {ts:0, data:{issues:[]}};
+let _simpleMode = true;
+let _chatAdvancedOpen = false;
+let _chatApiFlavor = 'auto'; // auto | execute | legacy
+const QUICK_DIAG_TTL_MS = 60000;
+const SIMPLE_MODE_KEY = 'orion_ui_simple_mode';
 
 // ── Utils ──────────────────────────────────────────────────────────────────
 
 function $(id){ return document.getElementById(id) }
 function el(tag, cls, html){ const e=document.createElement(tag); if(cls) e.className=cls; if(html!==undefined) e.innerHTML=html; return e }
+function escHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
+function renderReply(text){
+  const parts = text.split(/(```(?:\w*)\n[\s\S]*?```)/g);
+  return parts.map(p => {
+    const m = p.match(/^```(\w*)\n([\s\S]*?)```$/);
+    if(m) return `<code class="code-block">${escHtml(m[2])}</code>`;
+    return escHtml(p)
+      .replace(/\*\*(.*?)\*\*/g,'<strong>$1</strong>')
+      .replace(/\*(.*?)\*/g,'<em>$1</em>')
+      .replace(/`([^`]+)`/g,'<code class="inline-code">$1</code>')
+      .replace(/^### (.+)$/gm,'<h3>$1</h3>')
+      .replace(/^## (.+)$/gm,'<h2>$1</h2>')
+      .replace(/^# (.+)$/gm,'<h1>$1</h1>')
+      .replace(/^[-*+] (.+)$/gm,'<li>$1</li>')
+      .replace(/(<li>.*<\/li>)/gs, s => `<ul>${s}</ul>`)
+      .replace(/\n/g,'<br>');
+  }).join('');
+}
 function badge(text, type='info'){ return `<span class="badge badge-${type}">${text}</span>` }
 function fmt_sec(s){ if(!s||s<0) return '0s'; if(s<60) return s+'s'; if(s<3600) return Math.floor(s/60)+'m'; return Math.floor(s/3600)+'h' }
 function fmt_ts(ts){ if(!ts) return '—'; const d=new Date(ts); return d.toLocaleString('fr-FR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) }
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') }
+function clamp(v,min,max){ return Math.max(min, Math.min(max, v)); }
+function readStoredBool(key, fallback = false){
+  const raw = localStorage.getItem(key);
+  if(raw === null) return !!fallback;
+  return raw === '1' || raw === 'true';
+}
+function shortPath(path){
+  const raw = String(path || '');
+  const parts = raw.split('/').filter(Boolean);
+  if(parts.length <= 3) return raw || '—';
+  return '…/' + parts.slice(-3).join('/');
+}
+function normalizeSources(sources){
+  if(!Array.isArray(sources)) return [];
+  return sources.filter(src => src && typeof src === 'object');
+}
+function sourceCountText(sources){
+  const n = normalizeSources(sources).length;
+  return n > 0 ? ` · ${n} source${n>1?'s':''}` : '';
+}
+function renderSourcesBlock(sources){
+  const rows = normalizeSources(sources).slice(0, 5);
+  if(!rows.length) return null;
+  const wrap = el('div', 'msg-sources');
+  const head = el('div', 'msg-sources-head');
+  head.textContent = rows.length > 1 ? 'Sources techniques' : 'Source technique';
+  wrap.appendChild(head);
+  const list = el('div', 'msg-sources-list');
+  rows.forEach(src => {
+    const card = el('div', 'msg-source-card');
+    const top = el('div', 'msg-source-top');
+    const title = el('div', 'msg-source-title');
+    title.textContent = String(src.title || shortPath(src.path) || 'Document');
+    const meta = el('div', 'msg-source-meta');
+    const score = Number(src.score || 0);
+    const idx = Number(src.chunk_index || 0);
+    const cnt = Number(src.chunk_count || 0);
+    meta.textContent = `score ${score.toFixed(2)}${idx && cnt ? ` · chunk ${idx}/${cnt}` : ''}`;
+    top.appendChild(title);
+    top.appendChild(meta);
+    card.appendChild(top);
+    const excerpt = el('div', 'msg-source-excerpt');
+    excerpt.textContent = String(src.excerpt || '').trim() || '—';
+    card.appendChild(excerpt);
+    if(src.path){
+      const path = el('div', 'msg-source-path');
+      path.textContent = shortPath(src.path);
+      path.title = String(src.path);
+      card.appendChild(path);
+    }
+    list.appendChild(card);
+  });
+  wrap.appendChild(list);
+  return wrap;
+}
+function applyReplyDecorations(container, payload){
+  if(!container) return;
+  container.querySelectorAll('.msg-diagnostic, .msg-sources').forEach(n => n.remove());
+  const sources = normalizeSources(payload?.sources);
+  if(!sources.length) return;
+  const diag = el('div', 'msg-diagnostic');
+  diag.innerHTML = badge(`diagnostic assisté · ${sources.length} source${sources.length>1?'s':''}`, 'purple');
+  container.appendChild(diag);
+  const block = renderSourcesBlock(sources);
+  if(block) container.appendChild(block);
+}
+
+function chatHintState(){
+  const ad = _lastHealth?.adaptive || {};
+  const avg = Number(ad.chat_avg_ms || 0);
+  const mode = String(ad.mode || 'nominal');
+  const expectedMs = avg > 0
+    ? clamp(Math.round(avg * 1.1), 3000, 120000)
+    : (mode === 'high_load' ? 28000 : 14000);
+  return {
+    mode,
+    expectedMs,
+    queueWaitMs: Number(ad.chat_queue_wait_ms || 1200),
+    reqInFlight: Number(ad.requests_in_flight || 0),
+    maxInFlight: Number(ad.chat_max_in_flight || 0),
+  };
+}
+
+function parseApiError(err){
+  const raw = String(err?.message || err || 'Erreur');
+  const m = raw.match(/^(\d{3})\s*:\s*(.*)$/s);
+  if(!m) return {status: 0, detail: raw};
+  const status = Number(m[1]);
+  let detail = (m[2] || '').trim();
+  try{
+    const js = JSON.parse(detail);
+    if(typeof js?.detail === 'string') detail = js.detail;
+    else if(typeof js?.message === 'string') detail = js.message;
+  }catch(_){}
+  return {status, detail: detail || `HTTP ${status}`};
+}
+
+function humanChatError(err){
+  const p = parseApiError(err);
+  if(p.status === 429){
+    const s = Math.max(1, Math.ceil(chatHintState().queueWaitMs / 1000));
+    return `Serveur saturé. Réessaie dans ${s}s.`;
+  }
+  if(p.status === 504){
+    return 'Timeout modèle. Réessaie avec une demande plus courte.';
+  }
+  if(p.status){
+    return `HTTP ${p.status} — ${p.detail}`;
+  }
+  return String(err?.message || err || 'Erreur inconnue');
+}
 
 function panelRefreshMs(name){
   if(name === 'agent') return 10000;
@@ -599,6 +890,20 @@ async function refreshActivePanel(){
   if(_activePanel === 'modeles'){ await loadModeles(); return; }
   if(_activePanel === 'goals'){ await loadGoals(); return; }
   if(_activePanel === 'outils'){ await loadOutils(); return; }
+}
+
+async function getQuickDiag(force = false){
+  const now = Date.now();
+  if(!force && _diagQuickCache.data && (now - _diagQuickCache.ts) < QUICK_DIAG_TTL_MS){
+    return _diagQuickCache.data;
+  }
+  try{
+    const dq = await api('GET', '/ops/diagnose/quick');
+    _diagQuickCache = {ts: now, data: dq || {issues:[]}};
+    return _diagQuickCache.data;
+  } catch(_){
+    return _diagQuickCache.data || {issues:[]};
+  }
 }
 
 function resetPanelRefreshLoop(){
@@ -689,6 +994,109 @@ async function api(method, path, body, opts = {}){
   return {};
 }
 
+function _isHttp404(err){
+  return parseApiError(err).status === 404;
+}
+
+async function postExecuteCompat(payload, opts = {}){
+  const allowActions = !!payload?.allow_actions;
+  const sensitive = !!opts.sensitive || allowActions;
+
+  if(_chatApiFlavor !== 'legacy'){
+    try{
+      const response = await api('POST', '/execute', payload, {sensitive});
+      _chatApiFlavor = 'execute';
+      return {response, endpoint: '/execute', flavor: 'execute'};
+    } catch(err){
+      if(!_isHttp404(err)) throw err;
+      _chatApiFlavor = 'legacy';
+    }
+  }
+
+  if(allowActions){
+    const capPayload = {
+      session_id: String(payload?.session_id || SID),
+      prompt: String(payload?.prompt || ''),
+      mode: String(payload?.mode || 'auto'),
+      allow_actions: true,
+    };
+    const response = await api('POST', '/capability/run', capPayload, {sensitive: true});
+    return {response, endpoint: '/capability/run', flavor: 'capability'};
+  }
+
+  if(String(payload?.mode || 'auto') === 'exec'){
+    const legacy = {session_id: String(payload?.session_id || SID), prompt: String(payload?.prompt || '')};
+    const response = await api('POST', '/chat/exec', legacy);
+    return {response, endpoint: '/chat/exec', flavor: 'legacy'};
+  }
+
+  const legacy = {session_id: String(payload?.session_id || SID), prompt: String(payload?.prompt || '')};
+  const response = await api('POST', '/chat', legacy);
+  return {response, endpoint: '/chat', flavor: 'legacy'};
+}
+
+async function fetchChatStreamCompat(payload){
+  const headersFor = () => {
+    const h = {'Content-Type':'application/json'};
+    const k = getOrionKey();
+    if(k) h['X-Orion-Key'] = k;
+    return h;
+  };
+  const executeBody = {
+    session_id: String(payload?.session_id || SID),
+    prompt: String(payload?.prompt || ''),
+    mode: String(payload?.mode || 'auto'),
+  };
+  const legacyBody = {
+    session_id: executeBody.session_id,
+    prompt: executeBody.prompt,
+  };
+  const candidates = _chatApiFlavor === 'legacy'
+    ? [{path:'/chat/stream', body:legacyBody, flavor:'legacy'}]
+    : (_chatApiFlavor === 'execute'
+      ? [{path:'/execute/stream', body:executeBody, flavor:'execute'}]
+      : [
+          {path:'/execute/stream', body:executeBody, flavor:'execute'},
+          {path:'/chat/stream', body:legacyBody, flavor:'legacy'},
+        ]);
+
+  let lastStatus = 0;
+  let lastDetail = '';
+  for(const c of candidates){
+    let resp = await fetch(API + c.path, {
+      method:'POST',
+      headers: headersFor(),
+      body: JSON.stringify(c.body),
+    });
+    if(resp.status===401 && !getOrionKey()){
+      const k = askOrionKey();
+      if(k){
+        resp = await fetch(API + c.path, {
+          method:'POST',
+          headers: headersFor(),
+          body: JSON.stringify(c.body),
+        });
+      }
+    }
+    if(resp.status===404){
+      lastStatus = 404;
+      lastDetail = c.path;
+      continue;
+    }
+    if(!resp.ok){
+      let detail = await resp.text();
+      try{
+        const js = JSON.parse(detail);
+        if(typeof js?.detail === 'string') detail = js.detail;
+      }catch(_){}
+      throw new Error(`${resp.status}: ${detail}`);
+    }
+    _chatApiFlavor = c.flavor;
+    return resp;
+  }
+  throw new Error(`${lastStatus || 404}: aucun endpoint stream compatible (${lastDetail || 'execute/chat stream'})`);
+}
+
 // ── Panel switching ────────────────────────────────────────────────────────
 
 function show(name){
@@ -724,10 +1132,12 @@ async function updateHeader(){
   if(_headerInFlight || document.hidden) return;
   _headerInFlight = true;
   try {
+    const forceDiag = _activePanel === 'sante';
     const [h, dq] = await Promise.all([
       api('GET', '/health'),
-      api('GET', '/ops/diagnose/quick').catch(()=>({issues:[]}))
+      getQuickDiag(forceDiag)
     ]);
+    _lastHealth = h;
     const dot = h.ollama ? 'ok' : 'err';
     $('st-ollama').innerHTML = `<span class="dot dot-${dot}"></span>${h.ollama?'ollama ok':'ollama ko'}`;
     $('st-mode').textContent = h.mode || 'dev';
@@ -772,6 +1182,60 @@ function addMsg(role, text, meta=''){
   return bub;
 }
 
+function updateChatActionHint(){
+  const hint = $('chat-action-hint');
+  if(!hint) return;
+  const actionsOn = !!$('chat-actions')?.checked;
+  if(actionsOn){
+    hint.textContent = 'Actions actives: Orion peut déclencher des outils.';
+    hint.classList.add('on');
+    return;
+  }
+  hint.textContent = '';
+  hint.classList.remove('on');
+}
+
+function applySimpleModeUi(){
+  const simpleBox = $('chat-simple-mode');
+  const adv = $('chat-opts-advanced');
+  const advBtn = $('chat-advanced-toggle');
+  if(!simpleBox || !adv || !advBtn) return;
+
+  const nextSimple = !!simpleBox.checked;
+  const wasSimple = _simpleMode;
+  _simpleMode = nextSimple;
+  localStorage.setItem(SIMPLE_MODE_KEY, nextSimple ? '1' : '0');
+
+  if(nextSimple && !wasSimple){
+    if($('chat-exec')) $('chat-exec').checked = false;
+    if($('chat-actions')) $('chat-actions').checked = false;
+  }
+
+  if(nextSimple){
+    adv.style.display = _chatAdvancedOpen ? 'flex' : 'none';
+    advBtn.style.display = 'inline-flex';
+    advBtn.textContent = _chatAdvancedOpen ? '− options avancées' : '+ options avancées';
+  } else {
+    adv.style.display = 'flex';
+    advBtn.style.display = 'none';
+  }
+  updateChatActionHint();
+}
+
+function toggleChatAdvanced(){
+  _chatAdvancedOpen = !_chatAdvancedOpen;
+  applySimpleModeUi();
+}
+
+function initChatUi(){
+  _simpleMode = readStoredBool(SIMPLE_MODE_KEY, true);
+  _chatAdvancedOpen = !_simpleMode;
+  if($('chat-simple-mode')) $('chat-simple-mode').checked = _simpleMode;
+  if($('chat-simple-mode')) $('chat-simple-mode').addEventListener('change', applySimpleModeUi);
+  if($('chat-actions')) $('chat-actions').addEventListener('change', updateChatActionHint);
+  applySimpleModeUi();
+}
+
 function addFeedbackControls(container, meta){
   if(!container || !meta || !meta.model_key) return;
   const row = el('div', 'msg-feedback');
@@ -806,6 +1270,61 @@ function addRoute(model, reason, conf){
   d.textContent = `→ ${model} [${conf}] — ${reason}`;
   $('chat-msgs').appendChild(d);
   $('chat-msgs').scrollTop = 1e9;
+  return d;
+}
+
+function startWaitIndicator(bub, routeDiv, opts = {}){
+  const hint = chatHintState();
+  let sec = 0;
+  let phaseHint = '';
+  let expectedMs = Number(opts.expectedMs || hint.expectedMs || 14000);
+  const mode = String(opts.mode || 'Analyse');
+  const loadMode = hint.mode === 'high_load' ? 'charge élevée' : 'normal';
+
+  const phaseFor = (elapsedSec) => {
+    if(phaseHint) return phaseHint;
+    if(elapsedSec < 2) return 'routage';
+    if(elapsedSec < 6) return 'préparation contexte';
+    return 'génération';
+  };
+
+  const tick = () => {
+    const elapsedMs = sec * 1000;
+    const etaSec = Math.max(0, Math.ceil((expectedMs - elapsedMs) / 1000));
+    const progress = clamp(Math.round((elapsedMs / Math.max(expectedMs, 1)) * 100), 4, 96);
+    const phase = phaseFor(sec);
+
+    bub.classList.add('waiting');
+    bub.innerHTML =
+      `<div class="wait-top"><span class="spin"></span><span>Orion travaille · ${sec}s</span></div>` +
+      `<div class="wait-sub">phase: ${phase} · ETA ~${etaSec}s · mode: ${loadMode}</div>` +
+      `<div class="wait-bar"><div class="wait-bar-fill" style="width:${progress}%"></div></div>`;
+
+    if(routeDiv){
+      routeDiv.classList.add('msg-route-wait');
+      routeDiv.textContent = `${mode} en cours · ${sec}s · ETA ~${etaSec}s`;
+    }
+    $('chat-msgs').scrollTop = 1e9;
+  };
+  tick();
+  const timer = setInterval(() => { sec += 1; tick(); }, 1000);
+  return {
+    setPhaseHint(txt){
+      phaseHint = String(txt || '').trim();
+    },
+    setExpectedMs(ms){
+      const n = Number(ms);
+      if(Number.isFinite(n) && n > 0) expectedMs = n;
+    },
+    stop(finalRouteText=''){
+      clearInterval(timer);
+      bub.classList.remove('waiting');
+      if(routeDiv){
+        routeDiv.classList.remove('msg-route-wait');
+        if(finalRouteText) routeDiv.textContent = finalRouteText;
+      }
+    }
+  };
 }
 
 async function chatSend(){
@@ -816,61 +1335,121 @@ async function chatSend(){
   inp.style.height = '';
   addMsg('oracle', txt);
   $('chat-send-btn').disabled = true;
-
-  if($('chat-stream').checked){
-    await chatStream(txt);
-  } else {
-    await chatBlock(txt);
+  try{
+    const allowActions = $('chat-actions').checked;
+    if($('chat-exec').checked){
+      $('chat-exec').checked = false;
+      await chatExec(txt);
+    } else if(allowActions){
+      await chatBlock(txt, {mode:'auto', allowActions:true});
+    } else if($('chat-stream').checked){
+      await chatStream(txt);
+    } else {
+      await chatBlock(txt, {mode:'auto'});
+    }
+  } finally {
+    $('chat-send-btn').disabled = false;
+    updateHeader();
   }
-  $('chat-send-btn').disabled = false;
-  updateHeader();
 }
 
-async function chatBlock(prompt){
+async function chatExec(prompt){
+  const routeDiv = el('div','msg-route');
+  $('chat-msgs').appendChild(routeDiv);
+  const b = addMsg('orion','');
+  const wait = startWaitIndicator(b, routeDiv, {mode:'Exécution'});
+  wait.setPhaseHint('génération + exécution');
   try {
-    const r = await api('POST', '/chat', {session_id:SID, prompt});
-    addRoute(r.model_used, r.route_reason, r.confidence);
-    const b = addMsg('orion', r.reply, `${r.model_used} · ${r.duration_ms}ms`);
+    const out = await postExecuteCompat({session_id:SID, prompt, mode:'exec'});
+    const r = out.response || {};
+    const model = String(r.model_used || (out.flavor === 'legacy' ? 'chat/exec' : 'execute'));
+    const conf = String(r.confidence || 'n/a');
+    const reason = String(r.route_reason || `endpoint:${out.endpoint}`);
+    wait.stop(`→ ${model} [${conf}] — ${reason}`);
+    b.classList.add('rendered');
+    b.innerHTML = renderReply(r.reply);
+    applyReplyDecorations(b.parentElement, r);
+    const m = el('div','msg-meta');
+    const dms = Number(r.duration_ms);
+    const dtxt = Number.isFinite(dms) ? ` · ${Math.round(dms)}ms` : '';
+    m.textContent = `${model}${dtxt}${r.code_executed ? ' · ⚡ exécuté' : ''}${sourceCountText(r.sources)}`;
+    b.parentElement.appendChild(m);
     addFeedbackControls(b.parentElement, {model_key:r.model_key, model_used:r.model_used});
-    $('chat-model-badge').textContent = r.model_used;
-    $('chat-route-info').textContent = `${r.route_reason} [${r.confidence}]`;
-  } catch(e){ addMsg('orion','[Erreur] '+e.message) }
+    $('chat-model-badge').textContent = model;
+    $('chat-route-info').textContent = `${reason} [${conf}]`;
+  } catch(e){
+    const msg = humanChatError(e);
+    wait.stop();
+    b.textContent = '[Erreur] ' + msg;
+    $('chat-route-info').textContent = msg;
+  }
+}
+
+async function chatBlock(prompt, opts = {}){
+  const routeDiv = el('div','msg-route');
+  $('chat-msgs').appendChild(routeDiv);
+  const b = addMsg('orion','');
+  const wait = startWaitIndicator(b, routeDiv, {mode:'Requête'});
+  wait.setPhaseHint('attente réponse complète');
+  try {
+    const mode = String(opts.mode || 'auto');
+    const allowActions = !!opts.allowActions;
+    const payload = {session_id:SID, prompt, mode};
+    if(allowActions) payload.allow_actions = true;
+    const out = await postExecuteCompat(payload, {sensitive:allowActions});
+    const r = out.response || {};
+    const routeModel = String(
+      r.model_used
+      || (out.flavor === 'capability' ? 'capability'
+          : out.flavor === 'legacy' ? 'chat'
+          : `execute:${r.mode || r.mode_effective || mode}`)
+    );
+    const routeReason = String(r.route_reason || `endpoint:${out.endpoint} · mode:${r.mode || r.mode_effective || mode}`);
+    const routeConf = String(r.confidence || 'n/a');
+    wait.stop(`→ ${routeModel} [${routeConf}] — ${routeReason}`);
+    let replyText = '';
+    if(typeof r.reply === 'string' && r.reply.trim()) replyText = r.reply;
+    if(!replyText && typeof r.message === 'string' && r.message.trim()) replyText = r.message;
+    if(Array.isArray(r.plan) && r.plan.length){
+      const planText = r.plan.map((step, idx) => `${idx + 1}. ${String(step)}`).join('\n');
+      replyText = replyText ? `${replyText}\n\nPlan:\n${planText}` : `Plan:\n${planText}`;
+    }
+    if(!replyText){
+      replyText = JSON.stringify(r.result || r, null, 2);
+    }
+    b.classList.add('rendered');
+    b.innerHTML = renderReply(String(replyText));
+    applyReplyDecorations(b.parentElement, r);
+    const durationMs = Number(r.duration_ms);
+    const durText = Number.isFinite(durationMs) ? ` · ${Math.round(durationMs)}ms` : '';
+    const modeText = r.mode ? ` · mode:${r.mode}` : '';
+    const m=el('div','msg-meta'); m.textContent=`${routeModel}${durText}${modeText}${sourceCountText(r.sources)}`;
+    b.parentElement.appendChild(m);
+    addFeedbackControls(b.parentElement, {model_key:r.model_key, model_used:r.model_used});
+    $('chat-model-badge').textContent = routeModel;
+    $('chat-route-info').textContent = `${routeReason} [${routeConf}]`;
+    if(r.task_id){ setTimeout(()=>{ show('agent'); loadAgentList(); }, 800); }
+  } catch(e){
+    const msg = humanChatError(e);
+    wait.stop();
+    b.textContent = '[Erreur] ' + msg;
+    $('chat-route-info').textContent = msg;
+  }
 }
 
 async function chatStream(prompt){
   const routeDiv = el('div','msg-route'); routeDiv.textContent='Routage…';
   $('chat-msgs').appendChild(routeDiv);
   const bub = addMsg('orion','');
-  const cur = el('span','cursor'); bub.appendChild(cur);
+  const wait = startWaitIndicator(bub, routeDiv, {mode:'Streaming'});
+  const cur = el('span','cursor');
   let full = '';
   let routeMeta = null;
   let terminalEvent = false;
+  let firstToken = false;
 
   try {
-    const buildHeaders = () => {
-      const h = {'Content-Type':'application/json'};
-      const k = getOrionKey();
-      if(k) h['X-Orion-Key'] = k;
-      return h;
-    };
-    let resp = await fetch(API+'/chat/stream',{
-      method:'POST',
-      headers: buildHeaders(),
-      body: JSON.stringify({session_id:SID, prompt})
-    });
-    if(resp.status===401 && !getOrionKey()){
-      const k = askOrionKey();
-      if(k){
-        resp = await fetch(API+'/chat/stream',{
-          method:'POST',
-          headers: buildHeaders(),
-          body: JSON.stringify({session_id:SID, prompt})
-        });
-      }
-    }
-    if(!resp.ok){
-      throw new Error(`${resp.status}: ${await resp.text()}`);
-    }
+    const resp = await fetchChatStreamCompat({session_id:SID, prompt, mode:'auto'});
     if(!resp.body){
       throw new Error('Flux indisponible');
     }
@@ -889,19 +1468,30 @@ async function chatStream(prompt){
         try {
           const ev = JSON.parse(line.slice(6));
           if(ev.type==='route'){
-            routeDiv.textContent = `→ ${ev.model} [${ev.confidence}] — ${ev.reason}`;
+            wait.setPhaseHint(`génération ${ev.model || ''}`.trim());
             $('chat-model-badge').textContent = ev.model;
             $('chat-route-info').textContent = `${ev.reason} [${ev.confidence}]`;
             routeMeta = {model_key: ev.model_key || '', model_used: ev.model || ''};
           } else if(ev.type==='token'){
+            if(!firstToken){
+              firstToken = true;
+              wait.stop();
+            }
             full += ev.content;
             bub.textContent = full;
             bub.appendChild(cur);
             $('chat-msgs').scrollTop = 1e9;
           } else if(ev.type==='done'){
             terminalEvent = true;
+            wait.stop();
             cur.remove();
-            const m=el('div','msg-meta'); m.textContent=`${ev.model_used} · ${ev.duration_ms}ms`;
+            bub.classList.add('rendered');
+            bub.innerHTML = renderReply(full);
+            applyReplyDecorations(bub.parentElement, ev);
+            if(ev.model_used) $('chat-model-badge').textContent = ev.model_used;
+            if(ev.route_reason) $('chat-route-info').textContent = `${ev.route_reason} [${ev.confidence||''}]`;
+            if(ev.task_id){ setTimeout(()=>{ show('agent'); loadAgentList(); }, 800); }
+            const m=el('div','msg-meta'); m.textContent=`${ev.model_used} · ${ev.duration_ms}ms${sourceCountText(ev.sources)}`;
             bub.parentElement.appendChild(m);
             addFeedbackControls(
               bub.parentElement,
@@ -912,18 +1502,32 @@ async function chatStream(prompt){
             );
           } else if(ev.type==='error'){
             terminalEvent = true;
-            cur.remove(); bub.textContent='[Erreur] '+ev.message;
+            wait.stop();
+            cur.remove();
+            const msg = humanChatError(new Error(String(ev.message || 'Erreur stream')));
+            bub.textContent='[Erreur] ' + msg;
+            $('chat-route-info').textContent = msg;
           }
         } catch(_){}
       }
     }
     if(!terminalEvent){
+      wait.stop();
       cur.remove();
       if(!full.trim()){
         bub.textContent='[Erreur] Flux interrompu sans réponse.';
+      } else {
+        bub.classList.add('rendered');
+        bub.innerHTML = renderReply(full);
       }
     }
-  } catch(e){ cur.remove(); bub.textContent='[Erreur réseau] '+e.message; }
+  } catch(e){
+    wait.stop();
+    cur.remove();
+    const msg = humanChatError(e);
+    bub.textContent='[Erreur] ' + msg;
+    $('chat-route-info').textContent = msg;
+  }
 }
 
 $('chat-input').addEventListener('keydown', e=>{
@@ -998,12 +1602,36 @@ async function loadAgentDetail(id){
 
     if(t.error){ html += `<div class="badge badge-err" style="margin-top:4px">${esc(t.error)}</div>`; }
 
+    html += `<div class="task-section" style="margin-top:4px">
+      <button class="btn small" onclick="loadAgentAudit('${esc(t.id)}')">📋 Journal outils</button>
+    </div>`;
+    html += `<div id="agent-audit-log" style="display:none;margin-top:6px"></div>`;
+
     d.innerHTML = html;
 
     if(t.status==='running') connectAgentStream(id);
     loadAgentList();
   } catch(e){ $('agent-detail').innerHTML=`<div class="empty">${e.message}</div>`; }
   finally { _agentDetailInFlight = false; }
+}
+
+async function loadAgentAudit(taskId){
+  const el_ = $('agent-audit-log');
+  if(!el_) return;
+  el_.style.display = 'block';
+  el_.textContent = '⏳…';
+  try{
+    const r = await api('GET', `/agent/audit?task_id=${encodeURIComponent(taskId)}&limit=50`, null, {sensitive:true});
+    const entries = r.entries||[];
+    if(!entries.length){ el_.textContent = 'Aucun appel outil enregistré.'; return; }
+    el_.innerHTML = entries.map(e=>`
+      <div style="border-bottom:1px solid var(--border);padding:4px 0;font-size:11px">
+        <span class="badge badge-info">${esc(e.tool||'?')}</span>
+        <span style="color:var(--fg3);margin-left:4px">${fmt_ts(e.ts||e.timestamp)}</span>
+        ${e.ok===false?`<span class="badge badge-err" style="margin-left:4px">ERREUR</span>`:''}
+        <div style="color:var(--fg2);margin-top:2px">${esc((JSON.stringify(e.params||{})).slice(0,100))}</div>
+      </div>`).join('');
+  } catch(e){ el_.textContent = 'Erreur: ' + e.message; }
 }
 
 function scheduleAgentDetail(taskId, minMs = 350){
@@ -1029,7 +1657,17 @@ function connectAgentStream(taskId){
     try{
       const ev = JSON.parse(evt.data || '{}');
       if(ev.type === 'ping') return;
+      if(ev.type === 'question'){
+        $('ask-question-text').textContent = ev.question || '';
+        $('ask-answer-input').value = '';
+        $('agent-ask-banner').classList.add('visible');
+        $('ask-answer-input').focus();
+        return;
+      }
       if(['step','step_ok','step_retry','timeout','replanned','done','error','stopped','end'].includes(ev.type)){
+        if(['done','error','stopped','end'].includes(ev.type)){
+          hideAskBanner();
+        }
         scheduleAgentDetail(taskId);
       }
       if(['done','error','stopped','end'].includes(ev.type) && _agentStream){
@@ -1054,6 +1692,20 @@ async function agentRun(){
     await loadAgentList();
     await loadAgentDetail(t.id);
   } catch(e){ alert('Agent: '+e.message) }
+}
+
+function hideAskBanner(){
+  $('agent-ask-banner').classList.remove('visible');
+  $('ask-answer-input').value = '';
+}
+
+async function agentAnswer(){
+  const answer = $('ask-answer-input').value.trim();
+  if(!answer || !_currentTask) return;
+  try {
+    await api('POST', `/agent/${_currentTask.id}/answer`, {answer});
+    hideAskBanner();
+  } catch(e){ alert('Réponse: '+e.message); }
 }
 
 async function agentStop(id){
@@ -1233,11 +1885,25 @@ async function loadMemoire(){
       const items = Object.entries(detail).slice(0,10);
       if(items.length){
         $('mem-sessions').innerHTML = items.map(([id,v])=>
-          `<div class="session-item"><span style="color:var(--fg2)">${esc(id.slice(-12))}</span><span>${v.disk} msgs</span></div>`
+          `<div class="session-item" style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <span style="color:var(--fg2);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(id)}">${esc(id.slice(-12))}</span>
+            <span style="color:var(--fg3)">${v.disk||0} msgs</span>
+            <button class="btn small danger" style="padding:2px 6px;font-size:10px" onclick="deleteSession('${esc(id)}')">✕</button>
+          </div>`
         ).join('');
       }
     } catch(_){}
+    // Corpus docs
+    loadDocIndex().catch(()=>{});
   } catch(e){}
+}
+
+async function deleteSession(id){
+  if(!confirm(`Supprimer la session ${id.slice(-12)} ?`)) return;
+  try{
+    await api('DELETE', `/memory/session/${encodeURIComponent(id)}`, null, {sensitive:true});
+    loadMemoire();
+  } catch(e){ alert('Delete session: ' + e.message); }
 }
 
 function renderProfile(facts){
@@ -1264,7 +1930,99 @@ async function memSearch(){
   } catch(e){ $('mem-results').innerHTML=`<div class="empty">${e.message}</div>`; }
 }
 
-$('mem-query').addEventListener('keydown', e=>{ if(e.key==='Enter') memSearch(); });
+async function memTextSearch(){
+  const q = $('mem-text-query').value.trim();
+  if(!q) return;
+  $('mem-results').innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  try {
+    const r = await api('GET', `/memory/search/text?q=${encodeURIComponent(q)}&limit=10`);
+    if(!r.results?.length){ $('mem-results').innerHTML='<div class="empty">Aucun résultat texte</div>'; return; }
+    $('mem-results').innerHTML = r.results.map(res=>`
+      <div class="mem-result">
+        <div class="mem-score">${fmt_ts(res.timestamp||'')} · ${esc(res.session_id||'').slice(-8)}</div>
+        <div class="mem-q">${esc((res.user_msg||'').slice(0,120))}</div>
+        <div class="mem-a">${esc((res.assistant_msg||'').slice(0,200))}</div>
+      </div>`).join('');
+  } catch(e){ $('mem-results').innerHTML=`<div class="empty">${e.message}</div>`; }
+}
+
+// ════════════════════════════════ CORPUS DOCS ════════════════════════════════
+async function ingestDocs(){
+  const path = $('doc-path').value.trim();
+  if(!path){ $('doc-index').textContent='Entrez un chemin.'; return; }
+  $('doc-index').textContent='⏳ Indexation en cours…';
+  try {
+    const r = await api('POST', '/memory/documents/ingest', {path, recursive:true, max_files:200, incremental:true});
+    $('doc-index').textContent = `✓ ${r.indexed_files||0} fichier(s) indexé(s) — ${r.indexed_chunks||0} chunks`;
+    await loadDocIndex();
+  } catch(e){ $('doc-index').textContent='[Erreur] '+(e.message||e); }
+}
+
+async function loadDocIndex(){
+  try {
+    const r = await api('GET', '/memory/documents/index?limit=20');
+    const items = r.items||[];
+    if(!items.length){ $('doc-index').textContent='Aucun document indexé.'; return; }
+    $('doc-index').innerHTML = items.map(d=>
+      `<div style="display:flex;justify-content:space-between;padding:2px 0;border-bottom:1px solid var(--border)">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:70%">${escHtml(d.name||d.path||'—')}</span>
+        <span style="color:var(--fg3)">${d.chunks||0} ch.</span>
+      </div>`
+    ).join('');
+  } catch(e){ $('doc-index').textContent='—'; }
+}
+
+async function searchDocs(){
+  const q = $('doc-query').value.trim();
+  if(!q) return;
+  $('doc-results').textContent='⏳…';
+  try {
+    const r = await api('POST', '/memory/documents/search', {query:q, n_results:5});
+    const results = r.results||[];
+    if(!results.length){ $('doc-results').textContent='Aucun résultat.'; return; }
+    $('doc-results').innerHTML = results.map(d=>`
+      <div style="padding:6px 0;border-bottom:1px solid var(--border)">
+        <div style="font-weight:600;color:var(--fg1)">${escHtml(d.title||d.path||'—')} <span style="color:var(--accent);font-weight:normal">${Math.round((d.score||0)*100)}%</span></div>
+        <div style="color:var(--fg2);margin-top:2px">${escHtml((d.excerpt||'').slice(0,200))}</div>
+      </div>`).join('');
+  } catch(e){ $('doc-results').textContent='[Erreur] '+(e.message||e); }
+}
+
+// ════════════════════════════════ MICRO STT ════════════════════════════════
+let _micStream=null, _mediaRec=null, _micChunks=[];
+
+async function toggleMic(){
+  const btn = $('chat-mic');
+  if(_mediaRec && _mediaRec.state==='recording'){
+    _mediaRec.stop();
+    btn.textContent='🎤'; btn.style.color='';
+    return;
+  }
+  try {
+    _micStream = await navigator.mediaDevices.getUserMedia({audio:true});
+    _mediaRec = new MediaRecorder(_micStream);
+    _micChunks = [];
+    _mediaRec.ondataavailable = e => _micChunks.push(e.data);
+    _mediaRec.onstop = async () => {
+      _micStream.getTracks().forEach(t=>t.stop());
+      const blob = new Blob(_micChunks, {type:'audio/webm'});
+      const fd = new FormData();
+      fd.append('file', blob, 'voice.webm');
+      fd.append('session_id', SID);
+      try {
+        const resp = await fetch('/voice/transcribe', {
+          method:'POST',
+          headers:{'X-Orion-Key': ORION_KEY||''},
+          body: fd,
+        });
+        const j = await resp.json();
+        if(j.text){ const inp=$('chat-input'); inp.value+=(inp.value?' ':'')+j.text; inp.focus(); }
+      } catch(err){ console.error('transcribe', err); }
+    };
+    _mediaRec.start();
+    btn.textContent='⏹'; btn.style.color='#e74c3c';
+  } catch(e){ alert('Micro non disponible : '+e.message); }
+}
 
 // ════════════════════════════════ MODÈLES ════════════════════════════════
 
@@ -1449,7 +2207,14 @@ async function desktopScreenshot(){
 async function desktopAnalyze(){
   $('desktop-out').textContent = '…';
   try{
-    const r = await api('POST', '/desktop/analyze', {session_id: SID, prompt: 'Décris ce qui est visible et les actions possibles.'}, {sensitive:true});
+    // Capture d'abord, puis analyse
+    const snap = await api('POST', '/desktop/screenshot', null, {sensitive:true});
+    if(snap.image_base64){
+      _desktopLastImageB64 = snap.image_base64;
+      $('desktop-img').src = `data:image/png;base64,${snap.image_base64}`;
+      $('desktop-img').style.display = 'block';
+    }
+    const r = await api('POST', '/desktop/analyze', {session_id: SID, prompt: 'Décris ce qui est visible et les actions possibles. Pour chaque élément cliquable, donne ses coordonnées x,y approximatives en pixels.'}, {sensitive:true});
     $('desktop-out').textContent = `${r.model_used || 'vision'} · ${r.screen_size || ''}\n\n${r.reply || ''}`;
   } catch(e){
     $('desktop-out').textContent = e.message;
@@ -1512,7 +2277,7 @@ async function loadSante(){
     const [h, m, dq, cacheStats, routing, policy, approvals, alerts, prom] = await Promise.all([
       api('GET', '/health'),
       api('GET', '/ops/metrics').catch(()=>null),
-      api('GET', '/ops/diagnose/quick').catch(()=>({issues:[]})),
+      getQuickDiag(true),
       api('GET', '/ops/cache_stats').catch(()=>null),
       api('GET', '/ops/routing_scores').catch(()=>null),
       api('GET', '/supervision/policy').catch(()=>null),
@@ -1680,6 +2445,22 @@ async function loadSante(){
 
   } catch(e){ $('health-grid').innerHTML=`<div class="empty">${e.message}</div>`; }
 
+  // Budget agent
+  api('GET', '/agent/budget', null, {sensitive:true}).then(b=>{
+    if(!b) return;
+    const pct = b.max_day > 0 ? Math.round(b.total_day/b.max_day*100) : 0;
+    const budgetCard = `<div class="hcard">
+      <div class="hcard-label">Budget agent</div>
+      <div class="hcard-val" style="color:${pct>80?'var(--red)':pct>50?'var(--yellow)':'var(--green)'}">${b.total_day?.toFixed(0)||0}<span style="font-size:11px">/${b.max_day||0}</span></div>
+      <div class="hcard-sub">${pct}% du quota jour</div>
+    </div>`;
+    $('health-grid').insertAdjacentHTML('beforeend', budgetCard);
+  }).catch(()=>{});
+
+  // Autonomie + Identité
+  loadAutonomy().catch(()=>{});
+  loadIdentity().catch(()=>{});
+
   // Errors log
   try {
     const r = await api('GET', '/ops/errors');
@@ -1727,8 +2508,97 @@ async function approvalDecision(approvalId, action){
   }
 }
 
+// ════════════════════════════════ AUTONOMIE ════════════════════════════════
+
+async function loadAutonomy(){
+  try {
+    const [state, bl] = await Promise.all([
+      api('GET', '/autonomy/state', null, {sensitive:true}).catch(()=>null),
+      api('GET', '/autonomy/backlog?limit=30', null, {sensitive:true}).catch(()=>null),
+    ]);
+    if(state){
+      $('autonomy-state-card').innerHTML = `
+        <div class="sup-row"><span>enabled</span><span style="color:${state.enabled?'var(--green)':'var(--fg3)'}">${state.enabled?'OUI':'NON'}</span></div>
+        <div class="sup-row"><span>itérations</span><span>${state.iterations??0}</span></div>
+        <div class="sup-row"><span>tâche active</span><span>${esc(state.current_task_id||'—').slice(-8)}</span></div>
+        <div class="sup-row"><span>dernier tick</span><span>${fmt_ts(state.last_tick)}</span></div>
+        ${state.last_result?`<div class="sup-row" style="flex-direction:column;gap:2px"><span style="color:var(--fg3)">dernier résultat</span><span style="font-size:10px;color:var(--fg2)">${esc((state.last_result||'').slice(0,120))}</span></div>`:''}
+      `;
+    }
+    const items = bl?.items || [];
+    if(!items.length){
+      $('autonomy-backlog').innerHTML = '<div class="empty" style="padding:8px 0">Aucun item dans le backlog.</div>';
+    } else {
+      $('autonomy-backlog').innerHTML = items.map(it=>`
+        <div class="sup-row" style="align-items:flex-start;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">
+          <span style="flex:1;min-width:0">
+            <span class="badge ${it.status==='done'?'badge-ok':it.status==='failed'?'badge-err':'badge-info'}" style="margin-right:4px">${esc(it.status||'?')}</span>
+            <b>${esc(it.title||it.goal||'(sans titre)')}</b>
+            ${it.goal&&it.title?`<div style="font-size:10px;color:var(--fg3);margin-top:2px">${esc(it.goal.slice(0,100))}</div>`:''}
+          </span>
+          <button class="btn small danger" onclick="autonomyDeleteBacklog('${esc(it.id)}')">✕</button>
+        </div>
+      `).join('');
+    }
+  } catch(e){ $('autonomy-state-card').textContent = e.message; }
+}
+
+async function autonomyToggle(enable){
+  try{
+    await api('PATCH', '/autonomy/state', {enabled: enable}, {sensitive:true});
+    await loadAutonomy();
+    loadSante();
+  } catch(e){ alert('Autonomie: ' + e.message); }
+}
+
+async function autonomyAddBacklog(){
+  const goal = $('autonomy-new-goal').value.trim();
+  if(!goal) return;
+  try{
+    await api('POST', '/autonomy/backlog', {title: goal, goal, priority: 5}, {sensitive:true});
+    $('autonomy-new-goal').value = '';
+    await loadAutonomy();
+  } catch(e){ alert('Backlog: ' + e.message); }
+}
+
+async function autonomyDeleteBacklog(id){
+  try{
+    await api('PATCH', `/autonomy/backlog/${id}`, {status: 'cancelled'}, {sensitive:true});
+    await loadAutonomy();
+  } catch(e){ alert('Delete: ' + e.message); }
+}
+
+// ════════════════════════════════ IDENTITÉ ════════════════════════════════
+
+async function loadIdentity(){
+  try{
+    const r = await api('GET', '/identity');
+    $('id-name').value = r.instance_name || '';
+    $('id-owner').value = r.owner_name || '';
+    $('id-narrative').value = r.narrative || '';
+    $('identity-status').textContent = `Chargé — v${r.version||1} · modifié ${fmt_ts(r.updated_at)}`;
+  } catch(e){ $('identity-status').textContent = 'Erreur: ' + e.message; }
+}
+
+async function saveIdentity(){
+  const payload = {};
+  const name = $('id-name').value.trim();
+  const owner = $('id-owner').value.trim();
+  const narrative = $('id-narrative').value.trim();
+  if(name) payload.instance_name = name;
+  if(owner) payload.owner_name = owner;
+  if(narrative) payload.narrative = narrative;
+  if(!Object.keys(payload).length){ $('identity-status').textContent='Rien à enregistrer.'; return; }
+  try{
+    await api('PATCH', '/identity', payload, {sensitive:true});
+    $('identity-status').textContent = 'Identité enregistrée.';
+    await loadIdentity();
+  } catch(e){ $('identity-status').textContent = 'Erreur: ' + e.message; }
+}
+
 // ── Init ──────────────────────────────────────────────────────────────────
 
+initChatUi();
 updateHeader();
 resetHeaderLoop();
 resetPanelRefreshLoop();

@@ -16,6 +16,8 @@ def test_vision_llava_absent_returns_503(monkeypatch):
         return ["llama3:latest"]
 
     monkeypatch.setattr(orion_mod.client, "list_models", _models)
+    monkeypatch.setattr(orion_mod, "REQUIRE_KEY_FOR_SENSITIVE", False)
+    monkeypatch.setattr(orion_mod, "ORION_API_KEY", "")
     client = TestClient(orion_mod.app, raise_server_exceptions=False)
     r = client.post(
         "/vision",
@@ -27,6 +29,8 @@ def test_vision_llava_absent_returns_503(monkeypatch):
 
 def test_vision_image_trop_grande_returns_413(monkeypatch):
     monkeypatch.setattr(orion_mod, "_VISION_MAX_B64", 10)
+    monkeypatch.setattr(orion_mod, "REQUIRE_KEY_FOR_SENSITIVE", False)
+    monkeypatch.setattr(orion_mod, "ORION_API_KEY", "")
     client = TestClient(orion_mod.app, raise_server_exceptions=False)
     r = client.post(
         "/vision",
@@ -90,7 +94,8 @@ async def test_agent_step_timeout(monkeypatch, tmp_path):
 
     saved = store.load(task.id)
     assert saved is not None
-    assert saved.status == "done"
+    assert saved.status == "failed"
+    assert saved.error == "Critères de fin non validés"
     assert any("TIMEOUT (1s)" in r for r in saved.results)
 
 
@@ -109,6 +114,32 @@ def test_agent_sse_stream():
             if '"type": "done"' in body or '"type":"done"' in body:
                 break
     assert "done" in body
+
+
+def test_agent_tools_route_reachable():
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+    r = client.get("/agent/tools")
+    assert r.status_code == 200
+    data = r.json()
+    assert "tools" in data
+    assert isinstance(data["tools"], list)
+
+
+@pytest.mark.asyncio
+async def test_agent_browse_web_refuse_localhost():
+    from agent.tools import _tool_browse_web
+
+    out = await _tool_browse_web({"url": "http://127.0.0.1:11434/api/tags"})
+    assert out.startswith("REFUSÉ browse_web:")
+
+
+def test_agent_ask_scope_guard():
+    from agent.loop import _is_allowed_ask_question
+
+    assert _is_allowed_ask_question("Quelle est ta vision produit ?")
+    assert _is_allowed_ask_question("Tes contraintes éthiques et tes priorités ?")
+    assert not _is_allowed_ask_question("Quel fichier veux-tu que je lise ?")
+    assert not _is_allowed_ask_question("Donne-moi le chemin exact du dossier")
 
 
 def test_conv_store_add_and_search(tmp_path):
@@ -232,12 +263,14 @@ async def test_self_doctor_diagnose_cache(monkeypatch):
     monkeypatch.setattr(sd, "check_error_rate", _ok)
     monkeypatch.setattr(sd, "check_kill_switch", _ok)
     monkeypatch.setattr(sd, "check_models", _ok)
+    monkeypatch.setattr(sd, "check_runtime_pressure", _ok)
+    monkeypatch.setattr(sd, "check_ollama_tunnel", _ok)
 
     a = await sd.diagnose()
     b = await sd.diagnose()
-    assert len(a) == 7
-    assert len(b) == 7
-    assert calls["n"] == 7
+    assert len(a) == 9
+    assert len(b) == 9
+    assert calls["n"] == 9
 
 
 @pytest.mark.asyncio
@@ -300,6 +333,27 @@ def test_agent_tool_parse_json_payload():
     name, params = _parse_tool_call('read_file {"path":"/home/alex/Orion/orion.py"}')
     assert name == "read_file"
     assert params["path"].endswith("/orion.py")
+
+
+def test_agent_state_routes_set_get(monkeypatch, tmp_path):
+    import agent.tools as tmod
+
+    monkeypatch.setattr(tmod, "_WATCH_STATE_FILE", tmp_path / "agent_state.json")
+    monkeypatch.setattr(orion_mod, "ORION_API_KEY", "secret")
+    monkeypatch.setattr(orion_mod, "ORION_REQUIRE_APPROVAL", False)
+    client = TestClient(orion_mod.app, raise_server_exceptions=False)
+
+    s = client.post(
+        "/agent/state",
+        headers={"X-Orion-Key": "secret"},
+        json={"key": "mode", "value": "audit"},
+    )
+    assert s.status_code == 200
+    assert s.json()["saved"] is True
+
+    g = client.get("/agent/state", headers={"X-Orion-Key": "secret"})
+    assert g.status_code == 200
+    assert g.json().get("mode") == "audit"
 
 
 @pytest.mark.asyncio

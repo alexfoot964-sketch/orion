@@ -10,7 +10,7 @@ NOTIFY="${ROOT}/scripts/ops_notify.sh"
 mkdir -p "${OPS_DIR}"
 chmod 700 "${OPS_DIR}" || true
 
-ts="$(date -Is)"
+ts="${ORION_VERIFY_TS:-$(date -Is)}"
 tmp_dir="$(mktemp -d /tmp/orion_restore_verify_XXXXXX)"
 trap 'rm -rf "${tmp_dir}"' EXIT
 
@@ -63,4 +63,3 @@ PY
 
 details="$(printf '{"ts":"%s","archive":"%s"}' "${ts}" "${latest}")"
 "${NOTIFY}" "info" "backup_verify_ok" "orion backup verify completed" "${details}" >/dev/null 2>&1 || true
-

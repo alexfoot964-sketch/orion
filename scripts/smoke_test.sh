@@ -63,6 +63,25 @@ http_post() {
   fi
 }
 
+detect_chat_endpoint() {
+  local openapi
+  openapi="$(curl -fsS --max-time 10 "${BASE}/openapi.json" || echo '{}')"
+  python3 - <<'PY' "${openapi}"
+import json, sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    data = {}
+paths = set((data.get("paths") or {}).keys())
+if "/execute" in paths:
+    print("/execute")
+elif "/chat" in paths:
+    print("/chat")
+else:
+    print("")
+PY
+}
+
 echo "== 1) LIVE =="
 http_get "/live" "200"
 python3 - <<'PY' "${tmp_body}"
@@ -96,12 +115,45 @@ PY
 echo
 
 echo "== 4) CHAT =="
-http_post "/chat" "{\"session_id\":\"${SID}\",\"prompt\":\"réponds en trois mots\"}" "200" "" "120"
-python3 - <<'PY' "${tmp_body}"
+CHAT_ENDPOINT="$(detect_chat_endpoint)"
+if [ -z "${CHAT_ENDPOINT}" ]; then
+  echo "ERROR: aucun endpoint chat détecté (/execute ou /chat)" >&2
+  exit 1
+fi
+if [ "${CHAT_ENDPOINT}" = "/execute" ]; then
+  CHAT_PAYLOAD="{\"session_id\":\"${SID}\",\"prompt\":\"réponds en trois mots\",\"mode\":\"chat\"}"
+else
+  CHAT_PAYLOAD="{\"session_id\":\"${SID}\",\"prompt\":\"réponds en trois mots\"}"
+fi
+
+if [ -n "${ORION_KEY:-}" ]; then
+  http_post "${CHAT_ENDPOINT}" "${CHAT_PAYLOAD}" "200" "${ORION_KEY}" "120"
+  python3 - <<'PY' "${tmp_body}"
 import json, sys
 data = json.loads(open(sys.argv[1], encoding="utf-8").read())
 assert isinstance(data.get("reply", ""), str) and data["reply"].strip()
 PY
+else
+  chat_code="$(curl -sS --max-time 120 -o "${tmp_body}" -w "%{http_code}" \
+    -X POST "${BASE}${CHAT_ENDPOINT}" \
+    -H "Content-Type: application/json" \
+    -d "${CHAT_PAYLOAD}")"
+  chat_body="$(cat "${tmp_body}")"
+  echo "POST ${CHAT_ENDPOINT} -> ${chat_code}"
+  echo "${chat_body}"
+  if [ "${chat_code}" = "200" ]; then
+    python3 - <<'PY' "${tmp_body}"
+import json, sys
+data = json.loads(open(sys.argv[1], encoding="utf-8").read())
+assert isinstance(data.get("reply", ""), str) and data["reply"].strip()
+PY
+  elif [ "${chat_code}" = "401" ]; then
+    echo "INFO: endpoint chat protégé (401) et ORION_KEY absente -> comportement attendu"
+  else
+    echo "ERROR: expected HTTP 200 ou 401, got ${chat_code} on ${CHAT_ENDPOINT}" >&2
+    exit 1
+  fi
+fi
 echo
 
 echo "== 5) /run sans clé (doit refuser) =="

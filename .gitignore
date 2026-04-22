@@ -16,6 +16,7 @@ venv/
 orion.log
 logs/
 data/
+memory/chroma/
 
 # Local backups / temp
 *.bak

@@ -86,38 +86,65 @@ function addMsg(role, text, meta=""){
   msgs.appendChild(box);
   msgs.scrollTop = 1e9;
 }
-async function callChat(prompt){
-  const key = document.getElementById("key").value.trim();
-  localStorage.setItem("orion_mobile_key", key);
-  const headers = {"Content-Type":"application/json"};
-  if(key) headers["X-Orion-Key"] = key;
-  const r = await fetch(API + "/chat", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({session_id:sid, prompt}),
-  });
-  if(!r.ok){
-    const t = await r.text();
-    throw new Error(`${r.status}: ${t}`);
-  }
-  return r.json();
-}
-
 document.getElementById("send").onclick = async () => {
   const inp = document.getElementById("prompt");
   const text = inp.value.trim();
   if(!text) return;
   inp.value = "";
+  const key = document.getElementById("key").value.trim();
+  localStorage.setItem("orion_mobile_key", key);
   addMsg("user", text);
-  setStatus("Envoi...");
-  try{
-    const r = await callChat(text);
-    lastReply = r.reply || "";
-    addMsg("assistant", lastReply, `${r.model_used || "model"} · ${r.duration_ms || 0}ms`);
+  setStatus("Envoi…");
+
+  const headers = {"Content-Type":"application/json"};
+  if(key) headers["X-Orion-Key"] = key;
+
+  // Tentative streaming
+  try {
+    const resp = await fetch(API + "/execute/stream", {
+      method:"POST", headers,
+      body: JSON.stringify({session_id:sid, prompt:text, mode:"auto"}),
+    });
+    if(!resp.ok || !resp.body){ throw new Error(`${resp.status}`); }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", reply = "", model = "", dur = 0;
+    const box = document.createElement("div");
+    box.className = "m a"; box.textContent = "…";
+    document.getElementById("msgs").appendChild(box);
+    document.getElementById("msgs").scrollTop = 1e9;
+    while(true){
+      const {done, value} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for(const line of lines){
+        if(!line.trim()) continue;
+        try{
+          const ev = JSON.parse(line);
+          if(ev.type==="token"){ reply += ev.content||""; box.textContent = reply; document.getElementById("msgs").scrollTop=1e9; }
+          else if(ev.type==="done"){ model=ev.model_used||""; dur=ev.duration_ms||0; }
+        }catch(_){}
+      }
+    }
+    lastReply = reply;
+    const meta = document.createElement("div"); meta.className="meta"; meta.textContent=`${model||"model"} · ${dur}ms`;
+    box.appendChild(meta);
     setStatus("Réponse reçue.");
-  }catch(e){
-    addMsg("assistant", "[Erreur] " + e.message);
-    setStatus("Erreur réseau/API", true);
+  } catch(e){
+    // Fallback /execute
+    try{
+      const r = await fetch(API+"/execute", {method:"POST",headers,body:JSON.stringify({session_id:sid,prompt:text,mode:"chat"})});
+      if(!r.ok) throw new Error(`${r.status}`);
+      const j = await r.json();
+      lastReply = j.reply || "";
+      addMsg("assistant", lastReply, `${j.model_used||"model"} · ${j.duration_ms||0}ms`);
+      setStatus("Réponse reçue.");
+    } catch(e2){
+      addMsg("assistant","[Erreur] "+e2.message);
+      setStatus("Erreur réseau/API", true);
+    }
   }
 };
 
@@ -143,22 +170,50 @@ document.getElementById("speak").onclick = () => {
   }
 };
 
-document.getElementById("mic").onclick = () => {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if(!SR){ setStatus("Reconnaissance vocale non supportée sur ce navigateur.", true); return; }
-  const rec = new SR();
-  rec.lang = "fr-CA";
-  rec.interimResults = false;
-  rec.maxAlternatives = 1;
-  setStatus("Écoute micro...");
-  rec.onresult = (ev) => {
-    const t = ev.results?.[0]?.[0]?.transcript || "";
-    document.getElementById("prompt").value = t.trim();
-    setStatus("Dictée prête.");
-  };
-  rec.onerror = () => setStatus("Erreur micro/dictée.", true);
-  rec.onend = () => {};
-  rec.start();
+let _micStream = null, _mediaRec = null, _micChunks = [];
+document.getElementById("mic").onclick = async () => {
+  const btn = document.getElementById("mic");
+  // Si enregistrement en cours → stop
+  if(_mediaRec && _mediaRec.state === "recording"){
+    _mediaRec.stop();
+    btn.textContent = "🎤 Dicter";
+    return;
+  }
+  // Fallback navigateur si MediaRecorder non dispo
+  if(!window.MediaRecorder){
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if(!SR){ setStatus("Micro non supporté sur ce navigateur.", true); return; }
+    const rec = new SR(); rec.lang="fr-CA"; rec.interimResults=false;
+    rec.onresult = ev => { document.getElementById("prompt").value = (ev.results?.[0]?.[0]?.transcript||"").trim(); setStatus("Dictée prête."); };
+    rec.onerror = () => setStatus("Erreur micro.", true);
+    rec.start(); setStatus("Écoute micro (navigateur)…"); return;
+  }
+  try {
+    _micStream = await navigator.mediaDevices.getUserMedia({audio:true});
+    _mediaRec = new MediaRecorder(_micStream);
+    _micChunks = [];
+    _mediaRec.ondataavailable = e => { if(e.data.size>0) _micChunks.push(e.data); };
+    _mediaRec.onstop = async () => {
+      _micStream.getTracks().forEach(t=>t.stop());
+      const blob = new Blob(_micChunks, {type:"audio/webm"});
+      const key = document.getElementById("key").value.trim();
+      const fd = new FormData();
+      fd.append("file", blob, "voice.webm");
+      fd.append("session_id", sid);
+      setStatus("Transcription Whisper…");
+      try {
+        const r = await fetch(API + "/voice/transcribe", {
+          method:"POST", headers: key?{"X-Orion-Key":key}:{}, body:fd
+        });
+        const j = await r.json();
+        if(j.text){ document.getElementById("prompt").value += j.text; setStatus("Dictée prête."); }
+        else setStatus("Transcription vide.", true);
+      } catch(err){ setStatus("Erreur transcription: "+err.message, true); }
+    };
+    _mediaRec.start();
+    btn.textContent = "⏹ Stop";
+    setStatus("Enregistrement en cours…");
+  } catch(e){ setStatus("Micro non disponible : "+e.message, true); }
 };
 
 document.getElementById("prompt").addEventListener("keydown", (e) => {
