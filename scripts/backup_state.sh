@@ -21,7 +21,7 @@ trap 'rm -f "${tmp_list}" "${tmp_out}"' EXIT
 {
   echo "data"
   echo "orion_config.json"
-  [ -f ".env" ] && echo ".env"
+  # .env intentionally excluded — contains secrets; back it up separately and securely
   [ -f ".env.example" ] && echo ".env.example"
 } > "${tmp_list}"
 

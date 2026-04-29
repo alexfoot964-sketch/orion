@@ -178,474 +178,6 @@ def _env_int(name: str, default: int, min_value: int, max_value: int) -> int:
         v = int(raw)
         if v < min_value:
             return min_value
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         if v > max_value:
             return max_value
         return v
@@ -1290,6 +822,9 @@ response_cache = OrionResponseCache(ORION_CACHE_MAX_ENTRIES, ORION_CACHE_TTL_SEC
 #       Les clients sont instanciés après _OLLAMA_SEM (cf. section "Asyncio objects")
 
 _GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+# When True, profile/prefs context is stripped before sending prompts to Groq Cloud.
+# Set ORION_GROQ_NO_PII=true to prevent personal data from leaving the machine.
+_GROQ_NO_PII = _env_bool("ORION_GROQ_NO_PII", False)
 
 # Alias publics pour compatibilité dans orion.py (utilisés par Orion.process, etc.)
 OllamaClient = _OllamaClientCls
@@ -1672,7 +1207,7 @@ class Orion:
         t0 = time.monotonic()
         try:
             if groq_cloud_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
-                system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx, extra] if p.strip())
+                system_ctx = "\n\n".join(p for p in ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra]) if p.strip())
                 reply = await groq_cloud_client.generate(prompt, system=system_ctx,
                                                    history_pairs=history_pairs, timeout=30.0)
                 spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
@@ -2088,7 +1623,7 @@ class Orion:
         """Fallback après timeout: essaie GitHub Models en priorité, sinon modèle local léger."""
         if groq_cloud_client is not None:
             try:
-                system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx] if p.strip())
+                system_ctx = "\n\n".join(p for p in ([_identity_prompt_block()] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx]) if p.strip())
                 reply = await groq_cloud_client.generate(prompt, system=system_ctx,
                                                    history_pairs=history_pairs or [], timeout=30.0)
                 return {
@@ -2266,7 +1801,7 @@ class Orion:
         # ── GitHub Models en primaire pour tout ce qui n'est pas fast/lightweight ─
         if groq_cloud_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
             try:
-                system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx, extra] if p.strip())
+                system_ctx = "\n\n".join(p for p in ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra]) if p.strip())
                 reply = await groq_cloud_client.generate(prompt, system=system_ctx,
                                                    history_pairs=history_pairs,
                                                    timeout=30.0)
@@ -2609,7 +2144,7 @@ class Orion:
         use_github = gh_client is not None
         github_system_ctx = ""
         if use_github:
-            github_system_ctx = "\n\n".join(p for p in [_identity_prompt_block(), prof_ctx, prefs_ctx, extra] if p.strip())
+            github_system_ctx = "\n\n".join(p for p in ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra]) if p.strip())
             spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
             effective_model_key = "groq"
             route_reason = f"{route_reason}|groq"
@@ -3223,7 +2758,7 @@ app.add_middleware(
     allow_origin_regex=ORION_ALLOWED_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-Orion-Key", "X-Supervisor-Key", "X-Orion-Approval", "X-Audio-Filename"],
 )
 
 # ─── Runtime metrics ───────────────────────────────────────────────────────────
@@ -5245,12 +4780,17 @@ def _command_allowed_in_mode(cmd: str) -> bool:
     return head not in RUN_BLOCKED_IN_PROD
 
 def _safe_path(path_str: str) -> Path:
-    """Résout le chemin et vérifie qu'il reste dans le home."""
-    p = Path(path_str).expanduser().resolve()
+    """Résout le chemin (symlinks inclus) et vérifie qu'il reste dans le home."""
+    raw = Path(path_str).expanduser()
+    p = raw.resolve()
     try:
         p.relative_to(HOME_DIR)
     except ValueError:
         raise HTTPException(403, f"Chemin hors zone autorisée: {p}")
+    # Guard: if the unresolved path is a symlink whose target escaped HOME_DIR
+    # resolve() already caught that above, but reject dangling symlinks too.
+    if raw.exists() and raw.is_symlink() and not p.exists():
+        raise HTTPException(403, f"Lien symbolique invalide: {raw}")
     return p
 
 
@@ -6052,6 +5592,8 @@ class OrionSelfDoctor:
         try:
             stats = conv_store.stats()
             size_mb = stats.get("db_size_mb", 0)
+            if size_mb > 1000:
+                return {"ok": False, "name": "memory_db", "message": f"DB critique: {size_mb} Mo — envisager VACUUM ou archivage", "severity": "critical"}
             if size_mb > 500:
                 return {"ok": False, "name": "memory_db", "message": f"DB volumineuse: {size_mb} Mo", "severity": "warning"}
             return {"ok": True, "name": "memory_db", "message": f"{stats.get('exchanges', 0)} échanges, {size_mb} Mo", "severity": "info"}

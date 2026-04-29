@@ -38,5 +38,11 @@ Environment=TRANSFORMERS_VERBOSITY=error
 PrivateTmp=true
 UMask=0077
 
+# Limites de ressources — évite la fuite mémoire et les processus zombies
+MemoryMax=6G
+MemorySwapMax=1G
+CPUQuota=85%
+TasksMax=256
+
 [Install]
 WantedBy=default.target

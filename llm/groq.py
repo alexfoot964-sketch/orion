@@ -85,6 +85,17 @@ class GroqCloudClient:
                 result = r.json()["choices"][0]["message"]["content"].strip()
             self._breaker.record_success()
             return result
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                # Rate-limited: treat as transient, do NOT trip the circuit breaker
+                retry_after = e.response.headers.get("retry-after", "")
+                raise httpx.HTTPStatusError(
+                    f"Groq rate-limited (429) — retry-after: {retry_after or 'unknown'}",
+                    request=e.request,
+                    response=e.response,
+                )
+            self._breaker.record_failure()
+            raise
         except (httpx.ConnectError, httpx.TimeoutException):
             self._breaker.record_failure()
             raise
@@ -133,6 +144,16 @@ class GroqCloudClient:
                         except Exception:
                             continue
             self._breaker.record_success()
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 429:
+                retry_after = e.response.headers.get("retry-after", "")
+                raise httpx.HTTPStatusError(
+                    f"Groq rate-limited (429) — retry-after: {retry_after or 'unknown'}",
+                    request=e.request,
+                    response=e.response,
+                )
+            self._breaker.record_failure()
+            raise
         except (httpx.ConnectError, httpx.TimeoutException):
             self._breaker.record_failure()
             raise
