@@ -53,6 +53,14 @@ from application.execute_dispatch import (
     dispatch_execute,
     dispatch_execute_stream,
 )
+from llm.circuit_breaker import CircuitBreaker as _LLMCircuitBreaker
+from llm.ollama import OllamaClient as _OllamaClientCls
+from llm.groq import GroqCloudClient as _GroqCloudClientCls, GROQ_OLLAMA_ONLY as _GROQ_OLLAMA_ONLY
+from core.config import ModelSpec, RouteRule, OrionConfig, DEFAULT_MODELS
+from core.router import RouteResult, QueryRouter, expand_sms as _expand_sms, normalize_text as _normalize
+from store import OutboxStore, AutonomousBacklogStore, ApprovalStore
+from memory.preferences import PreferencesStore, PREF_DETECT, PREF_RESET, PREF_LABELS, HESITATION_RE, detect_hesitation as _detect_hesitation
+from memory.profile import UserProfile, PROFILE_PATTERNS, _default_delivery_address, _sanitize_delivery_address
 
 # ─── Modules Orion ────────────────────────────────────────────────────────────
 _SemanticMemoryCls: Optional[Any] = None
@@ -918,243 +926,9 @@ class IdentityStore:
             return dict(self._data)
 
 
-class OutboxStore:
-    def __init__(self, base_dir: Path):
-        self._dir = base_dir
-        self._dir.mkdir(parents=True, exist_ok=True)
-        self._lock = asyncio.Lock()
 
-    def _path(self, item_id: str) -> Path:
-        return self._dir / f"{item_id}.json"
-
-    async def add(
-        self,
-        *,
-        kind: str,
-        title: str = "",
-        body: str = "",
-        source: str = "system",
-        payload: Optional[Dict[str, Any]] = None,
-        session_id: str = "",
-        importance: int = 50,
-    ) -> Dict[str, Any]:
-        item_id = f"out_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}_{secrets.token_hex(4)}"
-        rec = {
-            "id": item_id,
-            "kind": kind[:64].strip() or "note",
-            "title": title[:200],
-            "body": body[:2000],
-            "source": source[:64].strip() or "system",
-            "session_id": session_id[:128],
-            "importance": max(0, min(100, int(importance))),
-            "payload": payload or {},
-            "seen": False,
-            "seen_at": "",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-        async with self._lock:
-            tmp = self._path(item_id).with_suffix(".tmp")
-            tmp.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._path(item_id))
-        return rec
-
-    async def list_items(self, *, limit: int = 50, seen: Optional[bool] = None) -> List[Dict[str, Any]]:
-        async with self._lock:
-            rows: List[Dict[str, Any]] = []
-            for path in sorted(self._dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-                try:
-                    rec = json.loads(path.read_text(encoding="utf-8"))
-                    if seen is not None and bool(rec.get("seen")) != seen:
-                        continue
-                    rows.append(rec)
-                    if len(rows) >= limit:
-                        break
-                except Exception:
-                    continue
-        return rows
-
-    async def mark_seen(self, item_id: str, seen: bool = True) -> Optional[Dict[str, Any]]:
-        path = self._path(item_id)
-        if not path.exists():
-            return None
-        async with self._lock:
-            try:
-                rec = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
-                return None
-            rec["seen"] = bool(seen)
-            rec["seen_at"] = datetime.now(timezone.utc).isoformat() if seen else ""
-            rec["updated_at"] = datetime.now(timezone.utc).isoformat()
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(path)
-            return rec
-
-
-class AutonomousBacklogStore:
-    def __init__(self, path: Path):
-        self._path = path
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = asyncio.Lock()
-        self._items: Dict[str, Dict[str, Any]] = {}
-        self._load()
-
-    def _load(self):
-        if not self._path.exists():
-            self._items = {}
-            return
-        try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-            items = raw.get("items", [])
-            self._items = {
-                str(item.get("id")): item
-                for item in items
-                if isinstance(item, dict) and str(item.get("id", "")).strip()
-            }
-        except Exception:
-            self._items = {}
-
-    async def _save_locked(self):
-        payload = {
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "items": list(self._items.values())[-ORION_BACKLOG_MAX_ITEMS:],
-        }
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self._path)
-
-    async def ensure(self):
-        async with self._lock:
-            if not self._path.exists():
-                await self._save_locked()
-
-    async def add(
-        self,
-        *,
-        title: str,
-        goal: str,
-        priority: int,
-        done_criteria: Optional[List[str]] = None,
-        mode: str = "continuous",
-        cooldown_sec: Optional[int] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        item_id = f"bg_{secrets.token_hex(5)}"
-        now = datetime.now(timezone.utc).isoformat()
-        item = {
-            "id": item_id,
-            "title": title[:200].strip(),
-            "goal": goal[:4000].strip(),
-            "priority": max(0, min(100, int(priority))),
-            "status": "active",
-            "mode": mode if mode in {"continuous", "oneshot"} else "continuous",
-            "done_criteria": [str(v).strip()[:200] for v in (done_criteria or []) if str(v).strip()][:20],
-            "cooldown_sec": max(30, int(cooldown_sec or ORION_AUTONOMY_COOLDOWN_SEC)),
-            "metadata": metadata or {},
-            "active_task_id": "",
-            "last_task_status": "",
-            "last_task_error": "",
-            "last_task_summary": "",
-            "last_run_at": "",
-            "next_run_at": "",
-            "runs": 0,
-            "successes": 0,
-            "failures": 0,
-            "created_at": now,
-            "updated_at": now,
-        }
-        async with self._lock:
-            self._items[item_id] = item
-            await self._save_locked()
-        return dict(item)
-
-    async def list_all(self, *, status: str = "", limit: int = 200) -> List[Dict[str, Any]]:
-        async with self._lock:
-            rows = list(self._items.values())
-            if status:
-                rows = [row for row in rows if row.get("status") == status]
-            rows.sort(key=lambda row: (-int(row.get("priority", 0)), row.get("updated_at", "")))
-            return [dict(row) for row in rows[:limit]]
-
-    async def get(self, item_id: str) -> Optional[Dict[str, Any]]:
-        async with self._lock:
-            row = self._items.get(item_id)
-            return dict(row) if row else None
-
-    async def update(self, item_id: str, **changes: Any) -> Optional[Dict[str, Any]]:
-        async with self._lock:
-            row = self._items.get(item_id)
-            if row is None:
-                return None
-            for key, value in changes.items():
-                if key not in {
-                    "title", "goal", "priority", "status", "mode",
-                    "done_criteria", "cooldown_sec", "metadata",
-                    "next_run_at", "active_task_id", "last_task_status",
-                    "last_task_error", "last_task_summary",
-                }:
-                    continue
-                row[key] = value
-            row["updated_at"] = datetime.now(timezone.utc).isoformat()
-            await self._save_locked()
-            return dict(row)
-
-    async def next_runnable(self) -> Optional[Dict[str, Any]]:
-        async with self._lock:
-            now = datetime.now(timezone.utc).isoformat()
-            candidates = [
-                row for row in self._items.values()
-                if row.get("status") == "active"
-                and not str(row.get("active_task_id", "")).strip()
-                and (not row.get("next_run_at") or str(row.get("next_run_at")) <= now)
-            ]
-            if not candidates:
-                return None
-            candidates.sort(key=lambda row: (-int(row.get("priority", 0)), row.get("updated_at", "")))
-            return dict(candidates[0])
-
-    async def mark_started(self, item_id: str, task_id: str) -> Optional[Dict[str, Any]]:
-        async with self._lock:
-            row = self._items.get(item_id)
-            if row is None:
-                return None
-            row["active_task_id"] = task_id
-            row["last_run_at"] = datetime.now(timezone.utc).isoformat()
-            row["last_task_status"] = "running"
-            row["runs"] = int(row.get("runs", 0)) + 1
-            row["updated_at"] = datetime.now(timezone.utc).isoformat()
-            await self._save_locked()
-            return dict(row)
-
-    async def sync_task_result(self, item_id: str, task: Any) -> Optional[Dict[str, Any]]:
-        async with self._lock:
-            row = self._items.get(item_id)
-            if row is None:
-                return None
-            status = str(getattr(task, "status", "") or "")
-            evidence = str(getattr(task, "done_evidence", "") or getattr(task, "error", "") or "")[:500]
-            row["active_task_id"] = ""
-            row["last_task_status"] = status
-            row["last_task_error"] = str(getattr(task, "error", "") or "")[:500]
-            row["last_task_summary"] = evidence
-            row["updated_at"] = datetime.now(timezone.utc).isoformat()
-            if status == "done":
-                row["successes"] = int(row.get("successes", 0)) + 1
-                if row.get("mode") == "oneshot":
-                    row["status"] = "done"
-                    row["next_run_at"] = ""
-                else:
-                    row["status"] = "active"
-                    next_ts = datetime.now(timezone.utc).timestamp() + int(row.get("cooldown_sec", ORION_AUTONOMY_COOLDOWN_SEC))
-                    row["next_run_at"] = datetime.fromtimestamp(next_ts, timezone.utc).isoformat()
-            elif status in {"failed", "stopped"}:
-                row["failures"] = int(row.get("failures", 0)) + 1
-                row["status"] = "active"
-                next_ts = datetime.now(timezone.utc).timestamp() + max(60, int(row.get("cooldown_sec", ORION_AUTONOMY_COOLDOWN_SEC)))
-                row["next_run_at"] = datetime.fromtimestamp(next_ts, timezone.utc).isoformat()
-            await self._save_locked()
-            return dict(row)
+# OutboxStore → store/outbox.py
+# AutonomousBacklogStore → store/backlog.py
 
 
 def _refresh_names_cache():
@@ -1229,636 +1003,15 @@ MODEL_SPECIALIZATIONS = {
     "lightweight":   "Une phrase maximum.",
 }
 
-DEFAULT_MODELS = {
-    "fast":          {"name": "llama3.2:3b",       "timeout": 30},
-    "general":       {"name": "llama3:latest",      "timeout": 60},
-    "reasoning":     {"name": "llama3:latest",      "timeout": 90},
-    "creative":      {"name": "gemma:7b",           "timeout": 90},
-    "code":          {"name": "codellama:latest",   "timeout": 120},
-    "conversational":{"name": "neural-chat:latest", "timeout": 60},
-    "lightweight":   {"name": "gemma:2b",           "timeout": 30},
-}
+# ModelSpec, RouteRule, OrionConfig, DEFAULT_MODELS → core/config.py
+# RouteResult, QueryRouter, _expand_sms, _normalize → core/router.py
+# Instances créées plus bas avec les dépendances injectées (log_decision, etc.)
+
+# PreferencesStore, PREF_DETECT, PREF_RESET, PREF_LABELS → memory/preferences.py
+# UserProfile, PROFILE_PATTERNS → memory/profile.py
+# _detect_hesitation → memory.preferences.detect_hesitation
+# _COMM_STYLE_ONBOARDING_AT → memory.preferences.COMM_STYLE_ONBOARDING_AT
 
-# ─── Config ───────────────────────────────────────────────────────────────────
-
-@dataclass
-class ModelSpec:
-    name: str
-    timeout: int
-    description: str = ""
-
-@dataclass
-class RouteRule:
-    key: str
-    model: str
-    priority: int
-    keywords: List[str]
-
-class OrionConfig:
-    def __init__(self, path: Path):
-        self._path = path
-        self._models: Dict[str, ModelSpec] = {}
-        self._rules: List[RouteRule] = []
-        self._default: str = "fast"
-        self._profile_triggers: List[str] = []
-        self.load()
-
-    def load(self):
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            self._models = {
-                k: ModelSpec(
-                    name=v["name"],
-                    timeout=v.get("timeout", 60),
-                    description=v.get("description", "")
-                )
-                for k, v in data.get("models", {}).items()
-            }
-            self._rules = sorted([
-                RouteRule(
-                    key=k,
-                    model=v["model"],
-                    priority=v["priority"],
-                    keywords=v["keywords"]
-                )
-                for k, v in data.get("routing", {}).items()
-            ], key=lambda r: r.priority, reverse=True)
-            self._default = data.get("default_model", "fast")
-            self._profile_triggers = data.get("profile_extraction", {}).get("triggers", [])
-        except Exception as e:
-            print(f"[config] erreur chargement: {e} — fallback hardcodé")
-            self._models = {k: ModelSpec(name=v["name"], timeout=v["timeout"])
-                            for k, v in DEFAULT_MODELS.items()}
-            self._rules = []
-            self._default = "fast"
-
-    def reload(self):
-        self.load()
-
-    @property
-    def models(self) -> Dict[str, ModelSpec]:
-        return self._models
-
-    @property
-    def rules(self) -> List[RouteRule]:
-        return self._rules
-
-    @property
-    def default_model(self) -> str:
-        return self._default
-
-    @property
-    def profile_triggers(self) -> List[str]:
-        return self._profile_triggers
-
-    def get_model(self, key: str) -> ModelSpec:
-        return self._models.get(key, self._models.get(self._default,
-               ModelSpec(name="llama3.2:3b", timeout=30)))
-
-    def apply_gpu_profile(self, profile_name: str) -> List[str]:
-        """Applique un profil GPU depuis _gpu_profiles. Retourne les clés modifiées."""
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            profiles = data.get("_gpu_profiles", {})
-            profile = profiles.get(profile_name)
-            if not profile:
-                return []
-            changed = []
-            for role, model_name in profile.items():
-                if role in self._models:
-                    old = self._models[role].name
-                    if old != model_name:
-                        self._models[role] = ModelSpec(
-                            name=model_name,
-                            timeout=self._models[role].timeout,
-                            description=self._models[role].description,
-                        )
-                        changed.append(f"{role}: {old} → {model_name}")
-            return changed
-        except Exception:
-            return []
-
-# ─── Router ───────────────────────────────────────────────────────────────────
-
-@dataclass
-class RouteResult:
-    model_key: str
-    model_name: str
-    reason: str
-    confidence: str
-
-# Abréviations SMS/chat françaises → forme longue (appliquées avant routing)
-_SMS_ABBREVS: Dict[str, str] = {
-    "stp": "s'il te plait",   "svp": "s'il vous plait",
-    "mtn": "maintenant",      "mm": "même",
-    "bcp": "beaucoup",        "tjs": "toujours",
-    "jsp": "je sais pas",     "jpp": "j'en peux plus",
-    "jvp": "j'en veux pas",   "jsuis": "je suis",
-    "pk": "pourquoi",         "pkoi": "pourquoi",
-    "pcq": "parce que",       "psk": "parce que",
-    "koi": "quoi",            "quoi2neuf": "quoi de neuf",
-    "qdn": "quoi de neuf",    "kesako": "c'est quoi",
-    "tt": "tout",             "tkt": "t'inquiète",
-    "tlm": "tout le monde",   "ac": "avec",
-    "ss": "sans",             "pr": "pour",
-    "dc": "donc",             "ms": "mais",
-    "ct": "c'était",          "cé": "c'est",
-    "ke": "que",              "ki": "qui",
-    "g": "j'ai",              "ya": "il y a",
-    "ya pas": "il n'y a pas", "nan": "non",
-    "ouai": "oui",            "ouais": "oui",
-    "wé": "oui",              "nop": "non",
-    "oki": "ok",              "dac": "d'accord",
-    "kan": "quand",           "cmb": "combien",
-    "cmt": "comment",         "kkch": "quelque chose",
-    "qql": "quelques",        "msg": "message",
-    "info": "information",    "pb": "problème",
-    "ptdr": "je rigole",      "lol": "je rigole",
-    "mdr": "je rigole",       "xd": "je rigole",
-    "gg": "bien joué",        "wsh": "salut",
-    "yo": "salut",            "bjr": "bonjour",
-    "bsr": "bonsoir",         "cc": "coucou",
-    "re": "bonjour de retour","bb": "au revoir",
-}
-
-_SMS_RE = re.compile(
-    r'\b(' + '|'.join(re.escape(k) for k in sorted(_SMS_ABBREVS, key=len, reverse=True)) + r')\b',
-    re.IGNORECASE,
-)
-
-
-def _expand_sms(text: str) -> str:
-    """Remplace les abréviations SMS par leur forme longue."""
-    if len(text) > 300:  # les abréviations SMS n'apparaissent pas dans les longs textes
-        return text
-    return _SMS_RE.sub(lambda m: _SMS_ABBREVS[m.group(0).lower()], text)
-
-
-def _normalize(text: str) -> str:
-    """Minuscules + supprime les accents pour une correspondance robuste."""
-    return ''.join(
-        c for c in unicodedata.normalize('NFD', text.lower())
-        if unicodedata.category(c) != 'Mn'
-    )
-
-_SMALLTALK_PATTERNS = [
-    re.compile(r"^(salut|bonjour|bonsoir|hello|hi|yo|coucou|hey)[\s!.?]*$", re.I),
-    re.compile(r"^(merci|thanks|parfait|super|ok|okay|cool|nickel|bonne\s+journee?)[\s!.?]*$", re.I),
-    re.compile(r"^(qui\s+es?\s+tu|tu\s+es\s+qui|who\s+are\s+you|ton\s+nom|tu\s+t.appelles?\s+comment|t.appelles?\s+comment)[\s!.?]*$", re.I),
-    re.compile(r"^(que\s+fais\s+tu|tu\s+fais\s+quoi|what\s+can\s+you\s+do|tu\s+peux\s+faire\s+quoi)[\s!.?]*$", re.I),
-    re.compile(r"^(comment\s+(tu\s+vas|ca\s+va|vous\s+allez)|ca\s+va|t.es\s+la|tu\s+reponds?)[\s!.?]*$", re.I),
-    re.compile(r"^(au\s*revoir|bye|a\s+bientot|bonne\s+nuit|bonne\s+soiree?)[\s!.?]*$", re.I),
-]
-
-_ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]+")
-
-class QueryRouter:
-    def __init__(self, config: OrionConfig):
-        self._config = config
-        self._norm_rules: List[tuple] = []
-        self._dynamic_weights: Dict[str, float] = {}
-        self._rebuild()
-        self._load_dynamic_weights()
-
-    def _rebuild(self):
-        compiled: List[tuple] = []
-        for rule in self._config.rules:
-            norm_kws = [_normalize(kw).strip() for kw in rule.keywords if _normalize(kw).strip()]
-            # Regex combinée : 1 seul search() par règle au lieu de N recherches séparées
-            combined = re.compile(
-                r'(?<!\w)(?:' + '|'.join(re.escape(kw) for kw in norm_kws) + r')(?!\w)'
-            ) if norm_kws else None
-            compiled.append((rule, norm_kws, combined))
-        self._norm_rules = compiled
-        self._sanitize_weights()
-
-    @staticmethod
-    def _clamp_weight(value: float) -> float:
-        return max(0.5, min(1.5, round(float(value), 3)))
-
-    def _allowed_weight_keys(self) -> set:
-        # Les feedbacks utilisent route.model_key; ici la clé est le model key de la règle.
-        return {rule.model for rule in self._config.rules}
-
-    def _sanitize_weights(self):
-        allowed = self._allowed_weight_keys()
-        self._dynamic_weights = {
-            k: self._clamp_weight(v)
-            for k, v in self._dynamic_weights.items()
-            if k in allowed
-        }
-
-    def _load_dynamic_weights(self):
-        try:
-            if not ROUTING_WEIGHTS_FILE.exists():
-                self._dynamic_weights = {}
-                return
-            raw = json.loads(ROUTING_WEIGHTS_FILE.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and isinstance(raw.get("weights"), dict):
-                weights = raw.get("weights", {})
-            elif isinstance(raw, dict):
-                weights = raw
-            else:
-                weights = {}
-            self._dynamic_weights = {
-                str(k): self._clamp_weight(v)
-                for k, v in weights.items()
-                if isinstance(k, str)
-            }
-            self._sanitize_weights()
-        except Exception:
-            self._dynamic_weights = {}
-
-    def _save_dynamic_weights(self):
-        try:
-            payload = {
-                "version": 1,
-                "updated": datetime.now(timezone.utc).isoformat(),
-                "weights": self._dynamic_weights,
-            }
-            tmp = ROUTING_WEIGHTS_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(ROUTING_WEIGHTS_FILE)
-        except Exception as e:
-            log_error("save_dynamic_weights", f"{type(e).__name__}: {e}")
-
-    def reload(self):
-        self._rebuild()
-        self._load_dynamic_weights()
-
-    def dynamic_weight_for(self, route_key: str) -> float:
-        key = route_key.strip()
-        if not key:
-            return 1.0
-        return self._dynamic_weights.get(key, 1.0)
-
-    def all_dynamic_weights(self) -> Dict[str, float]:
-        self._sanitize_weights()
-        return dict(sorted(self._dynamic_weights.items()))
-
-    def apply_feedback_score(self, route_key: str, score_avg: float) -> float:
-        key = route_key.strip()
-        if not key or key not in self._allowed_weight_keys():
-            return 1.0
-        current = self.dynamic_weight_for(key)
-        if score_avg < -0.3:
-            updated = self._clamp_weight(current - 0.05)
-        elif score_avg > 0.7:
-            updated = self._clamp_weight(current + 0.03)
-        else:
-            updated = current
-        if updated != current:
-            self._dynamic_weights[key] = updated
-            self._save_dynamic_weights()
-            log_decision(
-                {
-                    "type": "routing_weight_update",
-                    "route_key": key,
-                    "score_avg": round(float(score_avg), 3),
-                    "from": current,
-                    "to": updated,
-                }
-            )
-        return updated
-
-    @staticmethod
-    def _fuzzy_match_token(token: str, keyword: str) -> bool:
-        if len(token) < 4 or len(keyword) < 4:
-            return False
-        if token[0] != keyword[0]:
-            return False
-        if abs(len(token) - len(keyword)) > 2:
-            return False
-        return SequenceMatcher(a=token, b=keyword).ratio() >= 0.82
-
-    def _classify_fuzzy(self, norm_prompt: str) -> Optional[RouteResult]:
-        tokens = _ALNUM_TOKEN_RE.findall(norm_prompt)
-        if not tokens:
-            return None
-
-        best_score = 0
-        best_rule: Optional[RouteRule] = None
-        best_hits: List[str] = []
-
-        for rule, norm_kws, _ in self._norm_rules:
-            fuzzy_hits: List[str] = []
-            for kw in norm_kws:
-                if " " in kw:
-                    continue
-                for tok in tokens:
-                    if self._fuzzy_match_token(tok, kw):
-                        fuzzy_hits.append(f"{tok}~{kw}")
-                        break
-            score = len(fuzzy_hits) * rule.priority * self.dynamic_weight_for(rule.model)
-            if score > best_score:
-                best_score = score
-                best_rule = rule
-                best_hits = fuzzy_hits
-
-        if best_rule is None or best_score == 0:
-            return None
-
-        spec = self._config.get_model(best_rule.model)
-        return RouteResult(best_rule.model, spec.name, f"fuzzy: {', '.join(best_hits[:4])}", "low")
-
-    def classify(self, prompt: str) -> RouteResult:
-        raw = prompt.strip()
-        expanded = _expand_sms(raw)
-        norm = _normalize(expanded)
-
-        best_score = 0
-        best_rule: Optional[RouteRule] = None
-        best_hits: List[str] = []
-
-        for rule, norm_kws, combined in self._norm_rules:
-            if combined is None:
-                continue
-            # 1 seul passage regex pour tous les keywords de la règle
-            hits = combined.findall(norm)
-            if not hits:
-                continue
-            score = len(hits) * rule.priority * self.dynamic_weight_for(rule.model)
-            if score > best_score:
-                best_score = score
-                best_rule = rule
-                best_hits = hits
-
-        if best_rule is None or best_score == 0:
-            adaptive_key = _runtime_route_override(raw)
-            if adaptive_key and any(p.search(raw) for p in _SMALLTALK_PATTERNS):
-                spec = self._config.get_model(adaptive_key)
-                return RouteResult(adaptive_key, spec.name, "adaptive_high_load", "medium")
-            fuzzy = self._classify_fuzzy(norm)
-            if fuzzy is not None:
-                return fuzzy
-            # Petite conversation / identité: accélération uniquement si rien n'a matché.
-            if raw and any(p.search(raw) for p in _SMALLTALK_PATTERNS):
-                if "lightweight" in self._config.models:
-                    key = "lightweight"
-                elif "conversational" in self._config.models:
-                    key = "conversational"
-                else:
-                    key = self._config.default_model
-                spec = self._config.get_model(key)
-                return RouteResult(key, spec.name, "smalltalk", "medium")
-            # Messages courts non reconnus → conversational (meilleur en français naturel)
-            if len(raw.strip()) < 80:
-                if "lightweight" in self._config.models:
-                    spec = self._config.get_model("lightweight")
-                    return RouteResult("lightweight", spec.name, "fallback_short", "low")
-                if "conversational" in self._config.models:
-                    spec = self._config.get_model("conversational")
-                    return RouteResult("conversational", spec.name, "fallback_short", "low")
-            key = self._config.default_model
-            spec = self._config.get_model(key)
-            return RouteResult(key, spec.name, "fallback", "low")
-
-        spec = self._config.get_model(best_rule.model)
-        hits_str = ", ".join(best_hits[:4])
-        if best_score >= best_rule.priority * 2:
-            confidence = "high"
-        else:
-            confidence = "medium"
-
-        return RouteResult(best_rule.model, spec.name, f"keywords: {hits_str}", confidence)
-
-# ─── User Profile ─────────────────────────────────────────────────────────────
-
-# ─── Preferences Store ────────────────────────────────────────────────────────
-
-PREF_DETECT = [
-    (re.compile(r'\b(court|bref|concis|brièvement)\b', re.I),                          "style", "court"),
-    (re.compile(r'\b(détaillé|complet|exhaustif|développe|approfondi|plus\s+long)\b', re.I), "style", "long"),
-    (re.compile(r'(pas\s+poli|sans\s+politesse|sans\s+formule|sois\s+direct|direct)', re.I), "ton",   "direct"),
-    (re.compile(r'\b(formel|soutenu|professionnel)\b', re.I),                           "ton",   "formel"),
-    (re.compile(r'\b(chaleureux|sympa|amical|bienveillant|doux)\b', re.I),              "ton",   "chaleureux"),
-    (re.compile(r'\b(d[eé]contract[eé]|casual|relax|cool)\b', re.I),                   "ton",   "decontracte"),
-    (re.compile(r'\b(humour|blague|drôle|fun)\b', re.I),                               "ton",   "humour"),
-    (re.compile(r'\b(emoji|émoticône)\b', re.I),                                        "style", "emoji"),
-    (re.compile(r'(sans\s+emoji|pas\s+d.emoji)', re.I),                                "style", "noemoji"),
-    (re.compile(r'\bréponds?\s+en\s+anglais\b', re.I),                                 "langue","en"),
-    (re.compile(r'\bréponds?\s+en\s+fran[cç]ais\b', re.I),                            "langue","fr"),
-]
-
-PREF_RESET = re.compile(
-    r'\b(normal|réinitialis|reset\s+prefs?|par\s+défaut|oublie\s+mes\s+pr[eé]f[eé]rences)\b', re.I
-)
-
-PREF_LABELS = {
-    ("style", "court"):       "Réponses courtes (2-3 phrases max).",
-    ("style", "long"):        "Réponses complètes et détaillées.",
-    ("style", "emoji"):       "Utilise des emojis pour rendre les réponses vivantes.",
-    ("style", "noemoji"):     "Pas d'emojis.",
-    ("ton",   "direct"):      "Ton direct, sans politesse superflue.",
-    ("ton",   "formel"):      "Ton formel et professionnel.",
-    ("ton",   "chaleureux"):  "Ton chaleureux et bienveillant.",
-    ("ton",   "decontracte"): "Ton décontracté et naturel.",
-    ("ton",   "humour"):      "Humour bienvenu dans les réponses.",
-    ("langue","en"):          "Réponds en anglais.",
-    ("langue","fr"):          "Réponds en français.",
-}
-
-# Nombre d'échanges avant de proposer un réglage du style de communication
-_COMM_STYLE_ONBOARDING_AT = 3
-
-HESITATION_RE = re.compile(
-    r'\b(sais?\s*pas|h[eé]sit|pas\s+s[uû]r|peut[- ]?[eê]tre|ou\s+bien|ou\s+alors|'
-    r'quel(?:le)?\s+(?:est\s+le\s+)?mieux|comment\s+choisir|lequel|laquelle)\b',
-    re.I
-)
-
-class PreferencesStore:
-    def __init__(self, path: Path):
-        self._path = path
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._data: Dict[str, Dict[str, str]] = {}
-        self._load()
-
-    def _load(self):
-        if not self._path.exists():
-            return
-        try:
-            self._data = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            self._data = {}
-
-    async def _save(self):
-        async with _PREFS_LOCK:
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._data, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._path)
-
-    def get(self, session_id: str) -> Dict[str, str]:
-        return self._data.get(session_id, {})
-
-    async def detect_and_update(self, session_id: str, text: str) -> List[str]:
-        if len(text) < 8:  # trop court pour contenir une préférence
-            return []
-        if PREF_RESET.search(text):
-            if session_id in self._data:
-                del self._data[session_id]
-                await self._save()
-            return ["reset"]
-        updated = []
-        for pattern, key, val in PREF_DETECT:
-            if pattern.search(text):
-                sess = self._data.setdefault(session_id, {})
-                if sess.get(key) != val:
-                    sess[key] = val
-                    updated.append(key)
-        if updated:
-            await self._save()
-        return updated
-
-    def reset(self, session_id: str):
-        """Méthode publique — supprime les préférences d'une session."""
-        self._data.pop(session_id, None)
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(self._save())
-        except RuntimeError:
-            # Hors contexte async (tests, CLI) : écriture synchrone
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._data, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._path)
-
-    def get_context_block(self, session_id: str) -> str:
-        prefs = self.get(session_id)
-        if not prefs:
-            return ""  # Rien à injecter → zéro token gaspillé
-        lines = [PREF_LABELS.get((k, v), f"{k}={v}") for k, v in prefs.items()]
-        return "\n".join(f"- {l}" for l in lines)
-
-    def count(self, session_id: str) -> int:
-        return len(self.get(session_id))
-
-def _detect_hesitation(text: str) -> bool:
-    if len(text) < 12:  # trop court pour hésiter
-        return False
-    return bool(HESITATION_RE.search(text))
-
-# ─── User Profile ─────────────────────────────────────────────────────────────
-
-PROFILE_PATTERNS = [
-    (re.compile("je\\s+m['\u2019]appelle\\s+(\\w+)", re.I), "name"),
-    (re.compile(r"appelle.moi\s+(\w+)", re.I), "name"),
-    (re.compile("mon\\s+(?:pr\u00e9nom|nom)\\s+(?:est\\s+)?(\\w+)", re.I), "name"),
-    (re.compile("mon\\s+projet\\s+(?:est|s['\u2019]appelle|c['\u2019]est)?\\s*(.+?)(?:\\.|,|$)", re.I), "project"),
-    (re.compile("j['\u2019]utilise\\s+(.+?)(?:\\.|,|$)", re.I), "stack"),
-    (re.compile(r"ma\s+stack\s+(?:est\s+)?(.+?)(?:\.|,|$)", re.I), "stack"),
-    (re.compile("je\\s+pr\u00e9f[e\u00e8]re\\s+(.+?)(?:\\.|,|$)", re.I), "preference"),
-    (re.compile(r"je\s+vis\s+[à a]\s+(.+?)(?:\.|,|$)", re.I), "location"),
-    (re.compile("j['\u2019]habite\\s+[\u00e0 a]?\\s*(.+?)(?:\\.|,|$)", re.I), "location"),
-]
-
-
-def _default_delivery_address() -> Dict[str, str]:
-    return {
-        "first_name": "",
-        "last_name": "",
-        "street": "",
-        "city": "",
-        "postal_code": "",
-        "country": "France",
-    }
-
-
-def _sanitize_delivery_address(data: Optional[Dict[str, Any]]) -> Dict[str, str]:
-    base = _default_delivery_address()
-    if not isinstance(data, dict):
-        return base
-    for k in base.keys():
-        v = data.get(k)
-        if v is not None:
-            base[k] = str(v).strip()
-    if not base.get("country"):
-        base["country"] = "France"
-    return base
-
-
-class UserProfile:
-    def __init__(self, path: Path):
-        self._path = path
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._facts: Dict[str, str] = {}
-        self._delivery_address: Dict[str, str] = _default_delivery_address()
-        self.load()
-
-    def load(self):
-        if not self._path.exists():
-            self._facts = {}
-            self._delivery_address = _default_delivery_address()
-            return
-        try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
-            raw = data.get("facts", {})
-            self._facts = {k: v["value"] if isinstance(v, dict) else v
-                           for k, v in raw.items()}
-            self._delivery_address = _sanitize_delivery_address(data.get("delivery_address"))
-        except Exception:
-            self._facts = {}
-            self._delivery_address = _default_delivery_address()
-
-    async def save(self):
-        async with _PROFILE_LOCK:
-            # Préserver les clés gérées par le module cognition (recurring_topics, etc.)
-            existing: Dict = {}
-            try:
-                existing = json.loads(self._path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
-            existing.update({
-                "version": "1",
-                "updated": datetime.now(timezone.utc).isoformat(),
-                "facts": {k: {"value": v} for k, v in self._facts.items()},
-                "delivery_address": self._delivery_address,
-            })
-            tmp = self._path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(self._path)
-
-    def get_context_block(self) -> str:
-        parts = []
-        if self._facts:
-            parts.append(", ".join(f"{k}={v}" for k, v in self._facts.items()))
-        # Inclure les sujets récurrents appris par le module cognition
-        try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-            topics = raw.get("recurring_topics", {})
-            if topics:
-                top5 = sorted(topics.items(), key=lambda x: x[1], reverse=True)[:5]
-                parts.append("intérêts: " + ", ".join(w for w, _ in top5))
-            peak = max(raw.get("interaction_history", {}).items(),
-                       key=lambda x: x[1], default=(None, 0))[0]
-            if peak:
-                parts.append(f"actif: {peak}")
-        except Exception:
-            pass
-        return ", ".join(parts) if parts else "[Aucun profil enregistré]"
-
-    def count(self) -> int:
-        return len(self._facts)
-
-    def get_delivery_address(self) -> Dict[str, str]:
-        return dict(self._delivery_address)
-
-    async def set_delivery_address(self, data: Dict[str, Any]) -> Dict[str, str]:
-        self._delivery_address = _sanitize_delivery_address(data)
-        await self.save()
-        return dict(self._delivery_address)
-
-    async def extract_and_store(self, text: str) -> List[str]:
-        updated = []
-        for pattern, key in PROFILE_PATTERNS:
-            m = pattern.search(text)
-            if m:
-                val = m.group(1).strip().rstrip(".,;")
-                if val and len(val) <= 200 and self._facts.get(key) != val:
-                    self._facts[key] = val
-                    updated.append(key)
-        if updated:
-            await self.save()
-        return updated
 
 # ─── Context compression ──────────────────────────────────────────────────────
 
@@ -1873,11 +1026,10 @@ ORION_MIN_CONTEXT_FOR_SHORT = _env_bool("ORION_MIN_CONTEXT_FOR_SHORT", True)
 _SUMMARIES_DIR = ROOT / "data" / "memory" / "summaries"
 _SUMMARIES_DIR.mkdir(parents=True, exist_ok=True)
 
-
 _WORD_RE = re.compile(r'\w+')
 
 def _estimate_tokens(text: str) -> int:
-    """Estimation tokens plus précise : ~1.3 tokens/mot, meilleur pour le français et l'Unicode."""
+    """Estimation tokens : ~1.3 tokens/mot, meilleur pour le français et l'Unicode."""
     return max(1, int(len(_WORD_RE.findall(text)) * 1.3))
 
 
@@ -2130,380 +1282,18 @@ class OrionResponseCache:
 response_cache = OrionResponseCache(ORION_CACHE_MAX_ENTRIES, ORION_CACHE_TTL_SEC)
 
 
-class _OllamaCircuitBreaker:
-    """Fail-fast quand Ollama/tunnel est down — évite d'attendre le timeout complet."""
-    FAIL_THRESHOLD = 3    # échecs consécutifs avant ouverture
-    RESET_SEC      = 30   # cooldown avant de retenter (half-open)
+# ─── Instances LLM (circuit breakers + clients depuis llm/) ──────────────────
 
-    def __init__(self):
-        self._failures  = 0
-        self._opened_at: Optional[float] = None
-
-    @property
-    def is_open(self) -> bool:
-        if self._opened_at is None:
-            return False
-        return (time.monotonic() - self._opened_at) < self.RESET_SEC
-
-    def record_success(self):
-        self._failures  = 0
-        self._opened_at = None
-
-    def record_failure(self):
-        self._failures += 1
-        if self._failures >= self.FAIL_THRESHOLD and self._opened_at is None:
-            self._opened_at = time.monotonic()
-
-    def state(self) -> str:
-        if self._opened_at is None:
-            return "closed"
-        remaining = self.RESET_SEC - (time.monotonic() - self._opened_at)
-        return f"open({remaining:.0f}s)" if remaining > 0 else "half-open"
-
-
-_ollama_breaker = _OllamaCircuitBreaker()
-
-
-class _GroqCloudCircuitBreaker:
-    """Fail-fast pour l'API GitHub Models — évite de retenter une API externe en panne."""
-    FAIL_THRESHOLD = 5    # plus tolérant qu'Ollama (API externe, latences variables)
-    RESET_SEC      = 300  # cooldown 5 min
-
-    def __init__(self):
-        self._failures  = 0
-        self._opened_at: Optional[float] = None
-
-    @property
-    def is_open(self) -> bool:
-        if self._opened_at is None:
-            return False
-        return (time.monotonic() - self._opened_at) < self.RESET_SEC
-
-    def record_success(self):
-        self._failures  = 0
-        self._opened_at = None
-
-    def record_failure(self):
-        self._failures += 1
-        if self._failures >= self.FAIL_THRESHOLD and self._opened_at is None:
-            self._opened_at = time.monotonic()
-
-    def state(self) -> str:
-        if self._opened_at is None:
-            return "closed"
-        remaining = self.RESET_SEC - (time.monotonic() - self._opened_at)
-        return f"open({remaining:.0f}s)" if remaining > 0 else "half-open"
-
-
-_groq_cloud_breaker = _GroqCloudCircuitBreaker()
-
-
-class OllamaClient:
-    BASE = ORION_OLLAMA_BASE
-
-    def __init__(self):
-        self._model_cache: List[str] = []
-        self._cache_ts: float = 0.0
-        self._http: Optional[httpx.AsyncClient] = None
-
-    def _http_client(self) -> httpx.AsyncClient:
-        if self._http is None or self._http.is_closed:
-            self._http = httpx.AsyncClient(
-                base_url=self.BASE,
-                timeout=httpx.Timeout(
-                    ORION_OLLAMA_READ_TIMEOUT,
-                    connect=ORION_OLLAMA_CONNECT_TIMEOUT,
-                ),
-                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-            )
-        return self._http
-
-    async def aclose(self):
-        if self._http is not None and not self._http.is_closed:
-            await self._http.aclose()
-
-    def build_prompt(self, model_key: str, model_name: str,
-                     history: str, profile: str, prefs: str, user_prompt: str,
-                     extra: str = "") -> str:
-        def _fit_block(text: str, budget: int, *, preserve_tail: bool = False) -> str:
-            block = text.strip()
-            if not block or budget <= 0:
-                return ""
-            if len(block) <= budget:
-                return block
-            marker = "[...]"
-            if budget <= len(marker):
-                return block[:budget]
-            keep = budget - len(marker) - 1
-            if keep <= 0:
-                return marker[:budget]
-            if preserve_tail:
-                return f"{marker}\n{block[-keep:]}"
-            return f"{block[:keep]}\n{marker}"
-
-        specialization = MODEL_SPECIALIZATIONS.get(model_key, "")
-        owner_name = _owner_display_name()
-        assistant_name = _assistant_display_name()
-        parts = [_identity_prompt_block()]
-        if specialization:
-            parts.append(specialization)
-        # Conscience de soi : Orion sait ce qu'il est et ce qu'il maîtrise
-        try:
-            from agent.cognition import get_self_model_for_chat
-            self_line = get_self_model_for_chat()
-            if self_line:
-                parts.append(self_line)
-        except Exception:
-            pass
-        profile_s = profile.strip() if profile else ""
-        if profile_s:
-            parts.append(f"Contexte {owner_name} :\n{profile_s}")
-        prefs_s = prefs.strip() if prefs else ""
-        if prefs_s:
-            parts.append(f"Preferences :\n{prefs_s}")
-        if "relational_memory" in globals() and relational_memory is not None:
-            try:
-                rel_ctx = relational_memory.get_context_block(limit=ORION_RELATIONAL_CONTEXT_MAX_ITEMS)
-                if rel_ctx:
-                    parts.append(rel_ctx)
-            except Exception:
-                pass
-        extra_s = extra.strip() if extra else ""
-        # Historique : tronqué si le prompt total est trop grand (évite overflow 4096 tokens)
-        if history and history.strip():
-            history_prefix = "Echanges precedents :\n"
-            fixed_chars = sum(len(p) for p in parts) + len(history_prefix) + len(extra_s) + len(user_prompt) + 200
-            history_budget = ORION_MAX_PROMPT_CHARS - fixed_chars
-            hist = _fit_block(history, history_budget, preserve_tail=True)
-            if hist:
-                parts.append(f"{history_prefix}{hist}")
-        if extra_s:
-            fixed_chars = sum(len(p) for p in parts) + len(user_prompt) + 200
-            extra_budget = ORION_MAX_PROMPT_CHARS - fixed_chars
-            extra_block = _fit_block(extra_s, extra_budget)
-            if extra_block:
-                parts.append(extra_block)
-        parts.append(f"{owner_name} : {user_prompt}")
-        parts.append(f"{assistant_name} :")
-        return "\n\n".join(parts)
-
-    async def generate(
-        self,
-        model: str,
-        prompt: str,
-        timeout: int = 60,
-        options: Optional[Dict[str, Any]] = None,
-    ) -> str:
-        if _ollama_breaker.is_open:
-            raise httpx.ConnectError(f"Circuit ouvert — Ollama inaccessible ({_ollama_breaker.state()})")
-        use_cache = options is None
-        if use_cache:
-            cached = await response_cache.get(model, prompt)
-            if cached is not None:
-                return cached
-        http = self._http_client()
-        payload: Dict[str, Any] = {"model": model, "prompt": prompt, "stream": False}
-        if options:
-            payload["options"] = options
-        try:
-            async with _OLLAMA_SEM:
-                r = await http.post(
-                    "/api/generate",
-                    timeout=timeout,
-                    json=payload,
-                )
-                r.raise_for_status()
-                result = (r.json().get("response") or "").strip() or "Erreur"
-            _ollama_breaker.record_success()
-        except (httpx.ConnectError, httpx.TimeoutException):
-            _ollama_breaker.record_failure()
-            raise
-        except Exception:
-            raise
-        if use_cache:
-            await response_cache.set(model, prompt, result)
-        return result
-
-    async def chat_with_tools(
-        self,
-        model: str,
-        messages: List[Dict[str, Any]],
-        tools: List[Dict[str, Any]],
-        timeout: int = 60,
-        options: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Appel /api/chat avec tool-calling natif Ollama (streaming interne).
-
-        Ollama ≤0.14 retourne un body vide en mode stream:false avec tool-calls.
-        On utilise stream:true et on agrège les chunks pour contourner ce bug.
-        """
-        http = self._http_client()
-        payload: Dict[str, Any] = {
-            "model": model,
-            "messages": messages,
-            "tools": tools,
-            "stream": True,
-        }
-        if options:
-            payload["options"] = options
-
-        if _ollama_breaker.is_open:
-            raise httpx.ConnectError(f"Circuit ouvert — Ollama inaccessible ({_ollama_breaker.state()})")
-
-        content_parts: List[str] = []
-        tool_calls: List[Any] = []
-
-        try:
-            async with _OLLAMA_SEM:
-                async with http.stream("POST", "/api/chat", timeout=timeout, json=payload) as resp:
-                    resp.raise_for_status()
-                    async for raw_line in resp.aiter_lines():
-                        if not raw_line:
-                            continue
-                        try:
-                            chunk = json.loads(raw_line)
-                        except Exception:
-                            continue
-                        msg = chunk.get("message") or {}
-                        c = msg.get("content") or ""
-                        if c:
-                            content_parts.append(c)
-                        tc = msg.get("tool_calls")
-                        if tc:
-                            tool_calls.extend(tc)
-            _ollama_breaker.record_success()
-        except (httpx.ConnectError, httpx.TimeoutException):
-            _ollama_breaker.record_failure()
-            raise
-
-        return {
-            "content": "".join(content_parts),
-            "tool_calls": tool_calls,
-        }
-
-    async def generate_stream(self, model: str, prompt: str,
-                               timeout: int = 120,
-                               options: Optional[Dict[str, Any]] = None) -> AsyncGenerator[str, None]:
-        if _ollama_breaker.is_open:
-            raise httpx.ConnectError(f"Circuit ouvert — Ollama inaccessible ({_ollama_breaker.state()})")
-        http = self._http_client()
-        payload: Dict[str, Any] = {"model": model, "prompt": prompt, "stream": True}
-        if options:
-            payload["options"] = options
-        try:
-            async with _OLLAMA_SEM:
-                async with http.stream(
-                    "POST",
-                    "/api/generate",
-                    timeout=timeout,
-                    json=payload,
-                ) as resp:
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line:
-                            continue
-                        try:
-                            data = json.loads(line)
-                        except Exception:
-                            continue
-                        token = data.get("response", "")
-                        if token:
-                            yield token
-                        if data.get("done"):
-                            break
-            _ollama_breaker.record_success()
-        except (httpx.ConnectError, httpx.TimeoutException):
-            _ollama_breaker.record_failure()
-            raise
-
-    async def list_models(self, force_refresh: bool = False) -> List[str]:
-        now = time.monotonic()
-        if not force_refresh and now - self._cache_ts < 300 and self._model_cache:
-            return self._model_cache
-        try:
-            http = self._http_client()
-            r = await http.get("/api/tags", timeout=3)
-            r.raise_for_status()
-            names = [m["name"] for m in r.json().get("models", [])]
-            self._model_cache = names
-            self._cache_ts = now
-            return names
-        except Exception:
-            return []
-
-# ─── Groq Cloud client (délégation cloud — llama-3.3-70b via GROQ_API_KEY) ─────
+# Sémaphores créés ici car ils dépendent de constantes locales
+# (instanciés avant les premières utilisations dans les handlers)
+# Note: _OLLAMA_SEM et _CHAT_REQ_SEM sont créés plus bas avec les autres asyncio.*
+#       Les clients sont instanciés après _OLLAMA_SEM (cf. section "Asyncio objects")
 
 _GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 
-_GROQ_OLLAMA_ONLY = {"fast", "lightweight"}  # seuls ces routes restent sur Ollama local
-
-class GroqCloudClient:
-    """Client Groq Cloud API (OpenAI-compatible) — llama-3.3-70b-versatile, gratuit avec GROQ_API_KEY."""
-    BASE_URL = "https://api.groq.com/openai/v1/chat/completions"
-    MODEL    = "llama-3.3-70b-versatile"
-
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-
-    @staticmethod
-    def _build_messages(prompt: str, system: str, history_pairs: Optional[List[Dict]] = None) -> List[Dict[str, str]]:
-        messages: List[Dict[str, str]] = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        for pair in (history_pairs or []):
-            if pair.get("user"):
-                messages.append({"role": "user", "content": pair["user"]})
-            if pair.get("assistant"):
-                messages.append({"role": "assistant", "content": pair["assistant"]})
-        messages.append({"role": "user", "content": prompt})
-        return messages
-
-    async def generate(self, prompt: str, system: str = "",
-                       history_pairs: Optional[List[Dict]] = None, timeout: float = 30.0) -> str:
-        messages = self._build_messages(prompt, system, history_pairs)
-        async with httpx.AsyncClient(timeout=timeout) as c:
-            r = await c.post(
-                self.BASE_URL,
-                headers={"Authorization": f"Bearer {self.api_key}",
-                         "Content-Type": "application/json"},
-                json={"model": self.MODEL,
-                      "messages": messages,
-                      "max_tokens": 2048,
-                      "temperature": 0.7},
-            )
-            r.raise_for_status()
-            return r.json()["choices"][0]["message"]["content"].strip()
-
-    async def generate_stream(self, prompt: str, system: str = "",
-                              history_pairs: Optional[List[Dict]] = None, timeout: float = 30.0) -> AsyncGenerator[str, None]:
-        messages = self._build_messages(prompt, system, history_pairs)
-        async with httpx.AsyncClient(timeout=timeout) as c:
-            async with c.stream(
-                "POST", self.BASE_URL,
-                headers={"Authorization": f"Bearer {self.api_key}",
-                         "Content-Type": "application/json"},
-                json={"model": self.MODEL,
-                      "messages": messages,
-                      "max_tokens": 2048,
-                      "temperature": 0.7,
-                      "stream": True},
-            ) as r:
-                r.raise_for_status()
-                async for line in r.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data)
-                        token = chunk["choices"][0]["delta"].get("content", "")
-                        if token:
-                            yield token
-                    except Exception:
-                        continue
-
-groq_cloud_client: Optional["GroqCloudClient"] = GroqCloudClient(_GROQ_API_KEY) if _GROQ_API_KEY else None
+# Alias publics pour compatibilité dans orion.py (utilisés par Orion.process, etc.)
+OllamaClient = _OllamaClientCls
+GroqCloudClient = _GroqCloudClientCls
 
 # ─── Orchestrator ─────────────────────────────────────────────────────────────
 
@@ -2628,6 +1418,76 @@ class Orion:
         cap_ctx = self._capability_prompt_extra(trace)
         if cap_ctx:
             parts.append(cap_ctx)
+        return "\n\n".join(parts)
+
+    def build_prompt(
+        self,
+        model_key: str,
+        model_name: str,
+        history: str,
+        profile: str,
+        prefs: str,
+        user_prompt: str,
+        extra: str = "",
+    ) -> str:
+        def _fit_block(text: str, budget: int, *, preserve_tail: bool = False) -> str:
+            block = text.strip()
+            if not block or budget <= 0:
+                return ""
+            if len(block) <= budget:
+                return block
+            marker = "[...]"
+            if budget <= len(marker):
+                return block[:budget]
+            keep = budget - len(marker) - 1
+            if keep <= 0:
+                return marker[:budget]
+            if preserve_tail:
+                return f"{marker}\n{block[-keep:]}"
+            return f"{block[:keep]}\n{marker}"
+
+        specialization = MODEL_SPECIALIZATIONS.get(model_key, "")
+        owner_name = _owner_display_name()
+        assistant_name = _assistant_display_name()
+        parts = [_identity_prompt_block()]
+        if specialization:
+            parts.append(specialization)
+        try:
+            from agent.cognition import get_self_model_for_chat
+            self_line = get_self_model_for_chat()
+            if self_line:
+                parts.append(self_line)
+        except Exception:
+            pass
+        profile_s = profile.strip() if profile else ""
+        if profile_s:
+            parts.append(f"Contexte {owner_name} :\n{profile_s}")
+        prefs_s = prefs.strip() if prefs else ""
+        if prefs_s:
+            parts.append(f"Preferences :\n{prefs_s}")
+        if "relational_memory" in globals() and relational_memory is not None:
+            try:
+                rel_ctx = relational_memory.get_context_block(limit=ORION_RELATIONAL_CONTEXT_MAX_ITEMS)
+                if rel_ctx:
+                    parts.append(rel_ctx)
+            except Exception:
+                pass
+        extra_s = extra.strip() if extra else ""
+        if history and history.strip():
+            history_prefix = "Echanges precedents :\n"
+            fixed_chars = sum(len(p) for p in parts) + len(history_prefix) + len(extra_s) + len(user_prompt) + 200
+            history_budget = ORION_MAX_PROMPT_CHARS - fixed_chars
+            hist = _fit_block(history, history_budget, preserve_tail=True)
+            if hist:
+                parts.append(f"{history_prefix}{hist}")
+        if extra_s:
+            fixed_chars = sum(len(p) for p in parts) + len(user_prompt) + 200
+            extra_budget = ORION_MAX_PROMPT_CHARS - fixed_chars
+            extra_block = _fit_block(extra_s, extra_budget)
+            if extra_block:
+                parts.append(extra_block)
+        parts.append(f"{owner_name} : {user_prompt}")
+        parts.append(f"{assistant_name} :")
         return "\n\n".join(parts)
 
     async def process_vision(
@@ -2805,7 +1665,7 @@ class Orion:
             )
         )
         extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
-        full = self.client.build_prompt(effective_model_key, spec.name, history, prof_ctx, prefs_ctx, prompt, extra)
+        full = self.build_prompt(effective_model_key, spec.name, history, prof_ctx, prefs_ctx, prompt, extra)
         model_timeout = self._effective_timeout(effective_model_key, spec.timeout, prompt, high_load)
         gen_options = self._generation_options(effective_model_key, prompt, high_load)
 
@@ -3245,7 +2105,7 @@ class Orion:
             rescue_key = original_model_key
         rescue_spec = self.config.get_model(rescue_key)
         # Prompt compact: réduit le coût token CPU quand le système est sous pression.
-        compact_prompt = self.client.build_prompt(
+        compact_prompt = self.build_prompt(
             rescue_key, rescue_spec.name, "", "", "", prompt,
             "Réponds de façon directe, courte et concrète.",
         )
@@ -3276,11 +2136,11 @@ class Orion:
         _session_last_seen[session_id] = time.monotonic()
         if KILL_SWITCH.exists():
             raise HTTPException(503, "Kill switch actif")
-        if _ollama_breaker.is_open:
+        if client._breaker.is_open:
             owner = _owner_display_name()
             assistant = _assistant_display_name()
-            remaining = max(0, int(_OllamaCircuitBreaker.RESET_SEC - (
-                time.monotonic() - (_ollama_breaker._opened_at or time.monotonic())
+            remaining = max(0, int(client._breaker.reset_sec - (
+                time.monotonic() - (client._breaker._opened_at or time.monotonic())
             )))
             reply = (
                 f"Je suis temporairement indisponible — le moteur IA ne répond pas "
@@ -3397,7 +2257,7 @@ class Orion:
         if cap_ctx:
             extra_parts.append(cap_ctx)
         extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
-        full      = self.client.build_prompt(effective_model_key, spec.name,
+        full      = self.build_prompt(effective_model_key, spec.name,
                                              history, prof_ctx, prefs_ctx, prompt, extra)
         model_timeout = self._effective_timeout(effective_model_key, spec.timeout, prompt, high_load)
         gen_options = self._generation_options(effective_model_key, prompt, high_load)
@@ -3480,7 +2340,7 @@ class Orion:
         if _is_degraded_reply(reply) and spec.name != self.config.get_model(fb_key).name:
             try:
                 fb_spec = self.config.get_model(fb_key)
-                fb_prompt = self.client.build_prompt(fb_key, fb_spec.name,
+                fb_prompt = self.build_prompt(fb_key, fb_spec.name,
                                                      history, prof_ctx, prefs_ctx, prompt, "")
                 fb_timeout = self._effective_timeout(fb_key, fb_spec.timeout, prompt, high_load)
                 fb_options = self._generation_options(fb_key, prompt, high_load)
@@ -3730,7 +2590,7 @@ class Orion:
         if cap_ctx:
             extra_parts.append(cap_ctx)
         extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
-        full      = self.client.build_prompt(effective_model_key, spec.name,
+        full      = self.build_prompt(effective_model_key, spec.name,
                                              history, prof_ctx, prefs_ctx, prompt, extra)
         model_timeout = self._effective_timeout(effective_model_key, spec.timeout, prompt, high_load)
         gen_options = self._generation_options(effective_model_key, prompt, high_load)
@@ -3741,7 +2601,9 @@ class Orion:
         # Déléguer vers GitHub Models si disponible, route non-triviale, et circuit fermé
         gh_client = (
             groq_cloud_client
-            if (effective_model_key not in _GROQ_OLLAMA_ONLY and not _groq_cloud_breaker.is_open)
+            if (effective_model_key not in _GROQ_OLLAMA_ONLY
+                and groq_cloud_client is not None
+                and not groq_cloud_client._breaker.is_open)
             else None
         )
         use_github = gh_client is not None
@@ -3773,10 +2635,12 @@ class Orion:
                     ):
                         full_reply_parts.append(token)
                         yield json.dumps({"type": "token", "content": token})
-                    _groq_cloud_breaker.record_success()
+                    if groq_cloud_client is not None:
+                        groq_cloud_client._breaker.record_success()
                 except Exception as e:
-                    # GitHub Models est un accélérateur opportuniste: en cas d'échec, replie sur Ollama.
-                    _groq_cloud_breaker.record_failure()
+                    # Groq est un accélérateur opportuniste: en cas d'échec, replie sur Ollama.
+                    if groq_cloud_client is not None:
+                        groq_cloud_client._breaker.record_failure()
                     log_error("groq_stream_primary", f"{type(e).__name__}: {e}", spec.name)
                     spec = ollama_spec
                     effective_model_key = ollama_model_key
@@ -4601,9 +3465,9 @@ async def _sensor_values_snapshot() -> Dict[str, float]:
         "chat_avg_latency_ms": chat_avg,
         "ollama_reachable": 1.0 if available_models else 0.0,
         "ollama_model_catalog_size": float(len(available_models)),
-        "ollama_circuit_open": 1.0 if _ollama_breaker.is_open else 0.0,
+        "ollama_circuit_open": 1.0 if client._breaker.is_open else 0.0,
         "groq_cloud_enabled": 1.0 if groq_cloud_client is not None else 0.0,
-        "groq_cloud_circuit_state": _groq_cloud_breaker.state(),
+        "groq_cloud_circuit_state": (groq_cloud_client._breaker.state() if groq_cloud_client else "disabled"),
         "configured_models_missing": missing_models,
         "memory_sessions_in_ram": float(len(memory.sessions)),
         "memory_total_exchanges_ram": float(sum(len(v) for v in memory.sessions.values())),
@@ -4904,6 +3768,54 @@ async def _metric_inc(path: str, status_code: int, elapsed_ms: int):
             _RUNTIME_METRICS["errors_total"] += 1
             _RUNTIME_METRICS["last_error_ts"] = now_iso()
 
+# ─── Security headers & IP allowlist ─────────────────────────────────────────
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "X-XSS-Protection": "1; mode=block",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+# ORION_IP_ALLOWLIST=127.0.0.1,192.168.1.0/24  (vide = désactivé)
+_raw_allowlist = os.environ.get("ORION_IP_ALLOWLIST", "").strip()
+_IP_ALLOWLIST: list = [x.strip() for x in _raw_allowlist.split(",") if x.strip()] if _raw_allowlist else []
+
+def _ip_in_allowlist(client_ip: str) -> bool:
+    """Vérifie si l'IP est dans la allowlist (exact ou CIDR via ipaddress)."""
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(client_ip)
+        for entry in _IP_ALLOWLIST:
+            try:
+                if "/" in entry:
+                    if addr in ipaddress.ip_network(entry, strict=False):
+                        return True
+                else:
+                    if addr == ipaddress.ip_address(entry):
+                        return True
+            except ValueError:
+                continue
+    except ValueError:
+        pass
+    return False
+
+_IP_ALLOWLIST_EXEMPT = {"/health", "/live", "/ready"}
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    # IP allowlist (si activé)
+    if _IP_ALLOWLIST:
+        client_ip = (request.client.host if request.client else "") or ""
+        if request.url.path not in _IP_ALLOWLIST_EXEMPT and not _ip_in_allowlist(client_ip):
+            log_security("ip_blocked", request, f"ip={client_ip} not in allowlist")
+            return JSONResponse({"detail": "Accès refusé"}, status_code=403)
+    resp = await call_next(request)
+    for header, value in _SECURITY_HEADERS.items():
+        resp.headers[header] = value
+    return resp
+
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     start = time.monotonic()
@@ -5144,122 +4056,8 @@ async def _enforce_sensitive_budget(request: Request):
         )
 
 
-class ApprovalStore:
-    """File d'approbation persistante pour actions sensibles."""
 
-    def __init__(self, path: Path):
-        self._path = path
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._records: Dict[str, dict] = {}
-        self._load()
-
-    def _load(self):
-        if not self._path.exists():
-            self._records = {}
-            return
-        try:
-            raw = json.loads(self._path.read_text(encoding="utf-8"))
-            self._records = raw if isinstance(raw, dict) else {}
-        except Exception:
-            self._records = {}
-
-    def _save(self):
-        tmp = self._path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._records, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self._path)
-
-    def _expire_records(self, now_ts: Optional[float] = None):
-        now_ts = now_ts or time.time()
-        changed = False
-        for rec in self._records.values():
-            status = rec.get("status")
-            exp_ts = float(rec.get("expires_ts") or 0.0)
-            if status == "approved" and exp_ts and now_ts >= exp_ts:
-                rec["status"] = "expired"
-                rec["updated_at"] = now_iso()
-                changed = True
-        if changed:
-            self._save()
-
-    def create_or_get_pending(self, action: str, fingerprint: str, summary: str, requested_by: str) -> dict:
-        self._expire_records()
-        for rec in self._records.values():
-            if (
-                rec.get("status") == "pending"
-                and rec.get("action") == action
-                and rec.get("fingerprint") == fingerprint
-            ):
-                return rec
-        approval_id = f"appr_{secrets.token_hex(6)}"
-        rec = {
-            "id": approval_id,
-            "action": action,
-            "fingerprint": fingerprint,
-            "summary": summary[:500],
-            "status": "pending",
-            "requested_by": requested_by,
-            "created_at": now_iso(),
-            "updated_at": now_iso(),
-            "expires_ts": 0,
-            "expires_at": "",
-        }
-        self._records[approval_id] = rec
-        self._save()
-        return rec
-
-    def decide(self, approval_id: str, status: str, reviewer: str, note: str = "") -> Optional[dict]:
-        self._expire_records()
-        rec = self._records.get(approval_id)
-        if not rec or rec.get("status") != "pending":
-            return None
-        if status not in {"approved", "denied"}:
-            return None
-        rec["status"] = status
-        rec["updated_at"] = now_iso()
-        rec["reviewed_by"] = reviewer
-        rec["decision_note"] = note[:1000]
-        if status == "approved":
-            exp_ts = time.time() + ORION_APPROVAL_TTL_SEC
-            rec["expires_ts"] = exp_ts
-            rec["expires_at"] = datetime.fromtimestamp(exp_ts, timezone.utc).isoformat()
-        self._save()
-        return rec
-
-    def consume(self, approval_id: str, action: str, fingerprint: str, consumer: str) -> tuple:
-        self._expire_records()
-        rec = self._records.get(approval_id)
-        if not rec:
-            return False, "not_found", None
-        status = rec.get("status")
-        if status != "approved":
-            return False, status or "invalid_status", rec
-        if rec.get("action") != action or rec.get("fingerprint") != fingerprint:
-            return False, "mismatch", rec
-        rec["status"] = "consumed"
-        rec["consumed_by"] = consumer
-        rec["consumed_at"] = now_iso()
-        rec["updated_at"] = now_iso()
-        self._save()
-        return True, "ok", rec
-
-    def list(self, status: str = "", limit: int = 50) -> List[dict]:
-        self._expire_records()
-        rows = sorted(
-            self._records.values(),
-            key=lambda r: r.get("updated_at", ""),
-            reverse=True,
-        )
-        if status:
-            rows = [r for r in rows if r.get("status") == status]
-        return rows[:limit]
-
-    def stats(self) -> dict:
-        self._expire_records()
-        counts: Dict[str, int] = {}
-        for r in self._records.values():
-            st = str(r.get("status", "unknown"))
-            counts[st] = counts.get(st, 0) + 1
-        return {"total": len(self._records), "by_status": counts}
+# ApprovalStore → store/approval.py
 
 
 def _approval_fingerprint(action: str, payload: Dict[str, Any]) -> str:
@@ -5347,18 +4145,36 @@ async def _notify_agent(title: str, body: str, level: str = "info"):
     await n.notify(title, body, level)
 
 config      = OrionConfig(CONFIG_FILE)
-router      = QueryRouter(config)
+router      = QueryRouter(
+    config,
+    weights_file=ROUTING_WEIGHTS_FILE,
+    log_decision_fn=log_decision,
+    log_error_fn=log_error,
+    route_override_fn=_runtime_route_override,
+)
 memory      = ConversationMemory(MEMORY_FILE, max_history=10)
 profile     = UserProfile(PROFILE_FILE)
 prefs_store = PreferencesStore(PREFS_FILE)
-client      = OllamaClient()
+client      = OllamaClient(
+    base_url=ORION_OLLAMA_BASE,
+    read_timeout=ORION_OLLAMA_READ_TIMEOUT,
+    connect_timeout=ORION_OLLAMA_CONNECT_TIMEOUT,
+    cache=response_cache,
+)
+groq_cloud_client: Optional[GroqCloudClient] = (
+    GroqCloudClient(_GROQ_API_KEY) if _GROQ_API_KEY else None
+)
 identity_store = IdentityStore(IDENTITY_FILE)
 capability_cycle = _CapabilityCycleCls() if _CapabilityCycleCls is not None else None
 orion       = Orion(config, router, memory, profile, prefs_store, client, capability_cycle=capability_cycle)
 scheduler   = OrionScheduler(ROOT / "data" / "journal" / "scheduler_state.json")
-approval_store = ApprovalStore(APPROVALS_FILE)
+approval_store = ApprovalStore(APPROVALS_FILE, approval_ttl_sec=ORION_APPROVAL_TTL_SEC)
 outbox_store = OutboxStore(OUTBOX_DIR)
-autonomy_backlog = AutonomousBacklogStore(BACKLOG_FILE)
+autonomy_backlog = AutonomousBacklogStore(
+    BACKLOG_FILE,
+    max_items=ORION_BACKLOG_MAX_ITEMS,
+    default_cooldown_sec=ORION_AUTONOMY_COOLDOWN_SEC,
+)
 relational_memory = _RelationalMemoryCls(RELATIONAL_MEMORY_FILE) if _RelationalMemoryCls is not None else None
 _AUTONOMY_STATE_LOCK = asyncio.Lock()
 _AUTONOMY_STATE: Dict[str, Any] = {
@@ -6038,8 +4854,6 @@ def _append_text_line(path: Path, line: str) -> None:
 # ─── Locks & rate-limiting ────────────────────────────────────────────────────
 # Protège les écritures fichier en cas de requêtes concurrentes
 _CONV_LOCK    = asyncio.Lock()   # conversations.jsonl
-_PREFS_LOCK   = asyncio.Lock()   # preferences.json
-_PROFILE_LOCK = asyncio.Lock()   # user_profile.json
 
 # Timestamp monotonic du dernier accès par session (pour nettoyage RAM)
 _session_last_seen: Dict[str, float] = {}
@@ -6055,6 +4869,8 @@ _DOC_INGEST_LOCK = asyncio.Lock()
 # Limite le nombre d'appels Ollama simultanés (évite l'overload)
 _OLLAMA_SEM   = asyncio.Semaphore(ORION_OLLAMA_MAX_CONCURRENCY)
 _CHAT_REQ_SEM = asyncio.Semaphore(ORION_CHAT_MAX_IN_FLIGHT)
+# Injecter le sémaphore dans le client (créé plus tôt sans lui)
+client.set_semaphore(_OLLAMA_SEM)
 
 _BAD_REPLY_RE = re.compile(
     r'^(erreur|données clés|error|aucune réponse)[.!?\s]*$',
@@ -7020,7 +5836,7 @@ async def metrics():
         "uptime_sec": uptime,
         "requests_total": int(_RUNTIME_METRICS["requests_total"]),
         "errors_total": int(_RUNTIME_METRICS["errors_total"]),
-        "ollama_circuit": _ollama_breaker.state(),
+        "ollama_circuit": client._breaker.state(),
         "by_model": by_model,
     }
 
@@ -7063,7 +5879,7 @@ async def ready(deep: bool = Query(False)):
         "uptime_sec": int(time.monotonic() - _BOOT_TS),
         "ollama_base": ORION_OLLAMA_BASE,
         "ollama_remote": not ORION_OLLAMA_BASE.startswith("http://127.0.0.1"),
-        "ollama_circuit": _ollama_breaker.state(),
+        "ollama_circuit": client._breaker.state(),
         "ollama_models_count": len(models) if deep else None,
     }
 
@@ -7638,7 +6454,7 @@ async def health(session_id: Optional[str] = Query(None)):
         "ollama": ollama_ok,
         "ollama_base": ORION_OLLAMA_BASE,
         "ollama_remote": not ORION_OLLAMA_BASE.startswith("http://127.0.0.1"),
-        "ollama_circuit": _ollama_breaker.state(),
+        "ollama_circuit": client._breaker.state(),
         "auth_misconfigured": auth_misconfigured,
         "kill_switch": KILL_SWITCH.exists(),
         "uptime_sec": int(time.monotonic() - _BOOT_TS),
