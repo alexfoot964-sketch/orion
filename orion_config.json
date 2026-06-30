@@ -1,118 +1,47 @@
 {
-  "version": "4.1",
+  "version": "5.0",
   "models": {
-    "fast":          { "name": "llama3.2:3b",  "timeout": 30,  "description": "Rapide, questions simples" },
-    "general":       { "name": "llama3.2:3b",  "timeout": 60,  "description": "Usage général" },
-    "reasoning":     { "name": "qwen2.5:7b",   "timeout": 90,  "description": "Planification, analyse" },
-    "creative":      { "name": "llama3.2:3b",  "timeout": 60,  "description": "Créativité" },
-    "code":          { "name": "qwen2.5:7b",   "timeout": 90,  "description": "Code, debug" },
-    "conversational":{ "name": "llama3.2:3b",  "timeout": 45,  "description": "Conversation rapide" },
-    "lightweight":   { "name": "llama3.2:3b",  "timeout": 25,  "description": "Ultra-rapide" },
-    "agent":         { "name": "qwen2.5:7b",   "timeout": 120, "description": "Boucle autonome" },
-    "vision":        { "name": "llava:7b",      "timeout": 120, "description": "Vision multimodale" }
+    "fast":           {"name": "orion",        "timeout": 20,  "description": "Orion — réponses courtes"},
+    "general":        {"name": "orion",        "timeout": 30,  "description": "Orion — usage général"},
+    "reasoning":      {"name": "orion",        "timeout": 45,  "description": "Orion — raisonnement"},
+    "creative":       {"name": "orion",        "timeout": 30,  "description": "Orion — créativité"},
+    "code":           {"name": "orion",        "timeout": 45,  "description": "Orion — code, debug, PCB, 3D"},
+    "conversational": {"name": "orion",        "timeout": 25,  "description": "Orion — conversation"},
+    "lightweight":    {"name": "orion",        "timeout": 15,  "description": "Orion — rapide"},
+    "agent":          {"name": "orion",        "timeout": 60,  "description": "Orion — boucle autonome"},
+    "vision":         {"name": "orion-vision", "timeout": 45,  "description": "Orion-vision — analyse image/écran"}
   },
   "default_model": "conversational",
   "_gpu_profiles": {
-    "_note": "Copier le bloc 'models' correspondant à la VRAM du GPU loué sur vast.ai",
-    "4gb": {
-      "fast": "llama3.2:3b", "general": "llama3.2:3b", "reasoning": "llama3.2:3b",
-      "code": "llama3.2:3b", "agent": "llama3.2:3b", "conversational": "llama3.2:3b",
-      "lightweight": "llama3.2:3b", "creative": "llama3.2:3b", "vision": "llava:7b"
-    },
-    "8gb": {
-      "fast": "llama3.2:3b", "general": "llama3.2:3b", "reasoning": "qwen2.5:7b",
-      "code": "qwen2.5:7b", "agent": "qwen2.5:7b", "conversational": "llama3.2:3b",
-      "lightweight": "llama3.2:3b", "creative": "llama3.2:3b", "vision": "llava:7b"
-    },
-    "12gb": {
-      "fast": "llama3.2:3b", "general": "qwen2.5:7b", "reasoning": "qwen2.5:7b",
-      "code": "qwen2.5:7b", "agent": "qwen2.5:7b", "conversational": "llama3.2:3b",
-      "lightweight": "llama3.2:3b", "creative": "qwen2.5:7b", "vision": "llava:7b"
-    },
-    "24gb": {
-      "fast": "llama3.2:3b", "general": "qwen2.5:14b", "reasoning": "qwen2.5:14b",
-      "code": "qwen2.5:14b", "agent": "qwen2.5:14b", "conversational": "llama3.2:3b",
-      "lightweight": "llama3.2:3b", "creative": "qwen2.5:14b", "vision": "llava:7b"
-    }
+    "_note": "Profiles vast.ai GPU — remplacer 'orion' par la version fine-tunée correspondante",
+    "4gb":  {"agent": "orion", "vision": "orion-vision"},
+    "8gb":  {"agent": "orion", "vision": "orion-vision"},
+    "12gb": {"agent": "orion", "vision": "orion-vision"},
+    "24gb": {"agent": "orion", "vision": "orion-vision"}
   },
   "routing": {
     "code": {
       "priority": 10,
       "model": "code",
-      "keywords": [
-        "code", "python", "javascript", "js", "typescript", "ts",
-        "fonction", "function", "bug", "erreur", "error", "script",
-        "programme", "programmer", "debug", "debugger", "class", "classe",
-        "import", "def ", "bash", "shell", "sql", "html", "css",
-        "api", "json", "git", "docker", "linux", "terminal", "commande",
-        "syntaxe", "algorithm", "algorithme", "boucle", "loop", "array",
-        "variable", "string", "integer", "boolean", "module", "library",
-        "pip", "npm", "yarn", "conda", "venv", "framework", "async",
-        "await", "callback", "exception", "stack trace", "traceback",
-        "compiler", "runtime", "syntax", "regex", "expression régulière",
-        "fastapi", "uvicorn", "pydantic", "httpx", "pytest", "ollama"
-      ]
+      "keywords": ["code", "python", "javascript", "typescript", "fonction", "function", "bug", "erreur", "error", "script", "debug", "class", "import", "def ", "bash", "shell", "sql", "html", "css", "api", "json", "git", "docker", "linux", "terminal", "fastapi", "uvicorn", "pydantic", "httpx", "pytest"]
     },
     "reasoning": {
       "priority": 8,
       "model": "reasoning",
-      "keywords": [
-        "analyse", "analyser", "compare", "comparer", "explique", "expliquer",
-        "pourquoi", "comment fonctionne", "différence entre", "difference entre",
-        "avantage", "inconvénient", "stratégie", "plan", "architecture", "conception",
-        "design", "évalue", "évaluer", "risque", "pros", "cons",
-        "décision", "choisir", "recommande", "recommander", "impact",
-        "conséquence", "implication", "raisonnement", "logique", "argument",
-        "démontrer", "prouver", "réfuter", "hypothèse", "conclusion",
-        "synthèse", "critique", "jugement", "évaluation",
-        "en quoi", "quel interet", "quelle difference", "comment choisir",
-        "lequel", "laquelle", "vaut mieux", "meilleur entre", "comparer",
-        "c est quoi la difference", "comment ca marche", "a quoi ca sert",
-        "pk", "pkoi", "kesako"
-      ]
-    },
-    "creative": {
-      "priority": 7,
-      "model": "creative",
-      "keywords": [
-        "écris", "rédige", "histoire", "poème", "poésie", "créatif",
-        "créative", "imagine", "invente", "roman", "conte", "métaphore",
-        "style", "ton", "narratif", "fiction", "personnage", "scénario",
-        "description", "récit", "dialogue", "slogan", "accroche",
-        "brainstorm", "idée", "concept", "inspiration", "créer",
-        "inventer", "composer", "improviser"
-      ]
+      "keywords": ["analyse", "analyser", "compare", "comparer", "explique", "expliquer", "pourquoi", "stratégie", "plan", "architecture", "décision", "recommande", "impact", "raisonnement"]
     },
     "conversational": {
       "priority": 5,
       "model": "conversational",
-      "keywords": [
-        "comment ça va", "quoi de neuf", "raconte", "discute",
-        "parle-moi", "opinion", "avis", "penses-tu", "crois-tu",
-        "ressens", "feeling", "sentiment", "émotion", "humeur",
-        "t'as pas l'air", "tu penses quoi", "c'est quoi ton avis",
-        "ecoute", "aide moi", "j ai besoin", "tu peux m aider",
-        "je veux", "je voudrais", "j aimerais", "dis moi",
-        "t es la", "t es capable", "tu sais"
-      ]
+      "keywords": ["comment ça va", "quoi de neuf", "opinion", "avis", "aide moi", "je veux", "je voudrais", "dis moi"]
     },
     "fast": {
       "priority": 3,
       "model": "fast",
-      "keywords": [
-        "traduis", "traduit", "résume", "résumé", "liste",
-        "c'est quoi", "qu'est-ce que", "définition", "rappelle-moi",
-        "convertis", "calcule", "combien", "quoi", "koi",
-        "quelle est", "quelles sont", "quels sont", "quel est",
-        "donne moi", "dis moi", "montre moi"
-      ]
+      "keywords": ["traduis", "résume", "liste", "c'est quoi", "définition", "calcule", "combien", "donne moi"]
     }
   },
   "profile_extraction": {
-    "triggers": [
-      "je suis", "je travaille", "mon projet", "j'utilise", "j'apprends",
-      "je préfère", "appelle-moi", "mon nom", "je développe", "ma stack",
-      "je code", "je m'appelle", "je vis", "j'habite"
-    ]
+    "triggers": ["je suis", "je travaille", "mon projet", "j'utilise", "j'apprends", "je préfère", "appelle-moi", "mon nom", "je développe", "ma stack", "je code", "je m'appelle", "je vis", "j'habite"]
   }
 }

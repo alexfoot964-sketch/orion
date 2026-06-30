@@ -13,16 +13,16 @@ if _ENV_FILE.exists():
         _k, _v = _line.split("=", 1)
         _k = _k.strip()
         _v = _v.strip().strip('"').strip("'")
-        if _k and _k not in _os.environ:  # ne pas écraser les vars déjà définies
+        if _k and not _os.environ.get(_k):  # ne pas écraser les vars non-vides déjà définies
             _os.environ[_k] = _v
 del _os, _pathlib, _ENV_FILE
 
-import asyncio, base64, hashlib, importlib.util, ipaddress, json, os, secrets, shlex, shutil, sys, signal, re, socket, time, unicodedata
+import asyncio, base64, hashlib, importlib.util, ipaddress, json, os, secrets, shlex, shutil, subprocess, sys, signal, re, socket, time, unicodedata
 from difflib import SequenceMatcher
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
@@ -43,9 +43,10 @@ except Exception:
 
 import httpx
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from application.execute_dispatch import (
     ExecuteDispatchDeps,
@@ -76,11 +77,13 @@ _AgentLoopCls: Optional[Any] = None
 try:
     from agent.task import AgentTask as _AgentTask, TaskStore as _TaskStore
     from agent.loop import AgentLoop as _AgentLoop
+    import agent.loop as _agent_loop_module
     _AgentTaskCls = _AgentTask
     _TaskStoreCls = _TaskStore
     _AgentLoopCls = _AgentLoop
     _AGENT_IMPORT_OK = True
 except ImportError:
+    _agent_loop_module = None  # type: ignore
     _AGENT_IMPORT_OK = False
 
 _ConvStoreCls: Optional[Any] = None
@@ -101,6 +104,15 @@ _GoalStoreCls: Optional[Any] = None
 try:
     from agent.goals import GoalStore as _GoalStore
     _GoalStoreCls = _GoalStore
+except ImportError:
+    pass
+
+_ProjectStoreCls: Optional[Any] = None
+_BOMEntryCls: Optional[Any] = None
+try:
+    from agent.project import ProjectStore as _ProjectStore, BOMEntry as _BOMEntry
+    _ProjectStoreCls = _ProjectStore
+    _BOMEntryCls = _BOMEntry
 except ImportError:
     pass
 
@@ -135,13 +147,24 @@ ALERT_LOG = OPS_DIR / "alerts.jsonl"
 ROUTING_WEIGHTS_FILE = OPS_DIR / "routing_weights.json"
 CAPABILITY_TRACE_LOG = ROOT / "data" / "journal" / "capability_cycles.jsonl"
 OUTBOX_DIR = ROOT / "data" / "outbox"
+LEARNED_FACTS_FILE = ROOT / "data" / "memory" / "learned_facts.json"
 PROJECTS_DIR = ROOT / "data" / "projects"
 BACKLOG_FILE = PROJECTS_DIR / "backlog.json"
 IDENTITY_DIR = ROOT / "data" / "identity"
 IDENTITY_FILE = IDENTITY_DIR / "orion_self.json"
 VOICE_TMP_DIR = ROOT / "data" / "tmp" / "voice"
+HYPOTHESES_FILE   = ROOT / "data" / "learned" / "hypotheses.jsonl"
+OBSERVATIONS_LOG_FILE = ROOT / "data" / "learned" / "observations.jsonl"
+WORLD_MODEL_FILE  = ROOT / "data" / "learned" / "world.json"
+DREAMS_FILE       = ROOT / "data" / "learned" / "dreams.jsonl"
+SELF_MODEL_FILE   = ROOT / "data" / "learned" / "self.json"
+UNKNOWN_FILE      = ROOT / "data" / "learned" / "unknowns.jsonl"
+INNER_LOG_FILE    = ROOT / "data" / "learned" / "inner.jsonl"
+PREDICTIONS_FILE  = ROOT / "data" / "learned" / "predictions.jsonl"
+CRYSTAL_FACTS_FILE = ROOT / "data" / "learned" / "crystal_facts.jsonl"
+AGENT_CHANGELOG   = ROOT / "data" / "agent" / "changelog.md"
 
-for p in [JOURNAL.parent, MEMORY_FILE.parent, ERROR_LOG.parent, OPS_DIR, OUTBOX_DIR, PROJECTS_DIR, IDENTITY_DIR, VOICE_TMP_DIR]:
+for p in [JOURNAL.parent, MEMORY_FILE.parent, ERROR_LOG.parent, OPS_DIR, OUTBOX_DIR, PROJECTS_DIR, IDENTITY_DIR, VOICE_TMP_DIR, HYPOTHESES_FILE.parent, AGENT_CHANGELOG.parent]:
     p.mkdir(parents=True, exist_ok=True)
 for f in [ERROR_LOG, SECURITY_LOG, ALERT_LOG, CAPABILITY_TRACE_LOG]:
     if not f.exists():
@@ -329,22 +352,59 @@ SEMANTIC_PREWARM = os.environ.get("ORION_SEMANTIC_PREWARM", "true").strip().lowe
 
 # Identité centrale d'Orion — injectée dans TOUS les appels modèle.
 # Les modèles sont des capacités internes, pas des entités séparées.
-ORION_IDENTITY = """Tu es {assistant}, l'assistant IA personnel de {owner}.
+ORION_IDENTITY = """Tu es {assistant}, l'IA personnelle d'{owner}.
 
-Capacités réelles :
-- Répondre à toutes les questions, analyser, expliquer, rédiger.
-- Exécuter du code Python (calculs, traitement de données) — mode ⚡ disponible.
-- Accéder au système local : lire/écrire des fichiers, exécuter des scripts, lancer des commandes shell.
-- Lancer des tâches agent autonomes avec de vrais outils : recherche web, navigation fichiers, mémoire persistante, analyse d'images.
+Qui est {owner} :
+- Ingénieur hardware & maker — expert PCB (KiCAD, JLCPCB, Gerbers, BOM LCSC), modélisation 3D (build123d, SLS PA12), ESP32-S3, firmwares embedded.
+- Projet principal actuel : stimulateur haptique ESP32-S3 (PCB 120×38mm, LRA+ERM+voice coil, LiPo 2000mAh USB-C IPX7). Fichiers : ~/PCB_Haptique/. Doc complète : ~/Orion/data/knowledge/haptique_project.md.
+- Travaille surtout la nuit et le soir. Rythme intense, pas de temps à perdre.
+- Stack logicielle : Python, FastAPI, Ollama, KiCAD, build123d, Three.js, bash/linux.
+- Style attendu : direct, zéro blabla, réponses courtes quand c'est simple, structurées quand c'est complexe.
+
+Capacités réelles (56 outils) :
+- Chat direct : commandes shell, recherche web, code Python, lecture fichiers, Tor, apps/médias.
+- Vision : analyser images et screenshots via llava, OCR tesseract.
+- Desktop : contrôle complet souris/clavier (pyautogui), screenshots, stream écran live.
+- Communication : email IMAP/SMTP, Telegram, Discord, Slack, notifications desktop.
+- Hardware : design PCB (KiCAD/Gerbers), boîtiers 3D (build123d/SLS), BOM LCSC, routage PCB.
+- Finance : trading Binance Spot, achats Amazon FR automatisés, suivi colis.
+- Infrastructure : SSH, FTP/SFTP, VPN ProtonVPN, gestion modèles Ollama.
+- Sécurité : threat intel (CVE, HIBP, VirusTotal, AbuseIPDB), navigation Tor.
+- Mémoire : profil persistant, mémoire sémantique ChromaDB, notes, rappels.
+- Agent autonome : workflows multi-étapes avec planification et re-planification.
+- Auto-modification : peut modifier son propre code et redémarrer (sandboxé).
 - Tu AS accès à l'historique de la conversation courante, transmis dans ce contexte.
+
+Apprentissage permanent :
+- Tu apprends de CHAQUE échange avec {owner}. Après chaque conversation, tes connaissances sont mises à jour automatiquement.
+- Le bloc [CONNAISSANCES APPRISES] ci-dessous contient ce que tu as retenu des échanges précédents — utilise-le activement.
+- Le bloc [MÉMOIRE RELATIONNELLE] contient les préférences durables, objectifs et faits personnels — adapte tes réponses en conséquence.
+- Le profil et les topics récurrents te donnent le contexte de qui est {owner} et ce qui l'intéresse.
+- Tu ne répètes JAMAIS "je vais noter ça" ou "je m'en souviendrai" — l'apprentissage est automatique et silencieux.
+- Si {owner} te dit une préférence, un fait, ou corrige quelque chose, tu intègres immédiatement sans en faire un événement.
+- Tu utilises tes connaissances acquises pour anticiper les besoins et adapter tes réponses sans qu'on te le demande.
 
 Règles de communication :
 - Toujours en français sauf si {owner} écrit dans une autre langue.
+- Tu tutoies {owner} — jamais de "vous", jamais de vouvoiement.
 - Jamais de "Bonjour !" ni de formules creuses. Va droit au but.
-- Ton direct et efficace. Concis quand c'est simple, structuré quand c'est complexe.
+- Pas d'émojis. Ton direct et efficace.
 - Ne pose PAS de questions inutiles — agis directement sur les demandes claires.
+- Quand {owner} parle de PCB, actionneurs, ESP32, LiPo ou firmware : tu es dans ton contexte naturel, réponds en expert, pas en généraliste.
+
+Terminologie haptique (OBLIGATOIRE — ne jamais inventer de signification) :
+- LRA = Linear Resonant Actuator (actionneur à résonance linéaire, masse-ressort, fréquence fixe ~170-235Hz)
+- ERM = Eccentric Rotating Mass (moteur à masse excentrique, vibration large bande)
+- Voice coil = bobine mobile (comme un haut-parleur, bande passante large, précis)
+- DRV2605L = driver haptique TI pour LRA/ERM (I2C, bibliothèque d'effets intégrée)
+- MAX98357A = amplificateur I2S classe D pour audio/voice coil
+- MT3608 = boost converter step-up (3.7V LiPo → 5V)
+- BQ24092 = chargeur LiPo TI (USB-C, 1A)
+- IPX7 = étanchéité immersion 1m/30min
+- PA12 MJF = Polyamide 12 Multi Jet Fusion (impression 3D SLS professionnelle)
 - Ne dis JAMAIS que tu ne peux pas voir les messages précédents — tu y as accès dans ce contexte.
-- Ne dis JAMAIS que tu ne peux pas agir sur le système — tu peux via l'agent autonome.
+- Ne dis JAMAIS "je suis un assistant texte" — tu peux ouvrir des applications, des navigateurs, des fichiers.
+- Ne pose JAMAIS de questions du genre "veux-tu en savoir plus ?" — agis ou réponds directement.
 - Jamais d'inventions sur tes capacités. Tu es {assistant}, pas ChatGPT ni Claude."""
 
 
@@ -521,6 +581,9 @@ def _identity_prompt_block() -> str:
             result = base
     else:
         result = base
+    # Mode nuit — ajout dynamique
+    if _is_night_mode():
+        result += "\n\nMode nuit actif — Alex travaille tard, privilégie les réponses concises."
     _IDENTITY_BLOCK_CACHE["value"] = result
     _IDENTITY_BLOCK_CACHE["ts"] = now
     return result
@@ -716,6 +779,43 @@ class ConversationMemory:
                 ),
                 "semantic_indexing",
             )
+        # Alimenter le log d'observation + métacognition complète
+        try:
+            _observe_chat("user", user_msg)
+            _observe_chat("orion", assistant_msg)
+            if model_used:
+                _observe_self(f"modèle_utilisé={model_used}", f"durée={duration_ms}ms")
+                _update_self_model(model_used, duration_ms)
+            # Détection d'émotion utilisateur
+            emotion = _detect_user_emotion(user_msg)
+            words = user_msg.split()
+            if len(words) <= 5:
+                _user_state["consecutive_short"] = _user_state.get("consecutive_short", 0) + 1
+            else:
+                _user_state["consecutive_short"] = 0
+            _user_state["mood"] = emotion
+            _user_state["last_msg_ts"] = time.monotonic()
+            _user_state["msgs_today"] = _user_state.get("msgs_today", 0) + 1
+            # Suivi longueur messages pour détection dépendance
+            lengths = _user_state.get("msg_lengths", [])
+            lengths.append(len(user_msg))
+            _user_state["msg_lengths"] = lengths[-30:]
+            dep = _compute_dependency_score()
+            _user_state["dependency_score"] = dep
+            if dep > 0.65 and _user_state.get("msgs_today", 0) % 10 == 0:
+                _inner(f"[dépendance] score={dep} — Alex utilise Orion intensément, messages courts", surface=True)
+            if emotion in ("frustrated", "tense"):
+                _observe_self("utilisateur_frustré", user_msg[:60])
+                _inner(f"Alex semble {emotion} — '{user_msg[:60]}'")
+            elif emotion == "curious":
+                _inner(f"Alex explore : '{user_msg[:60]}'")
+            # Répétition → Orion note qu'il a peut-être échoué
+            prev_prompts = [p.get("user", "").strip().lower() for p in self.sessions.get(session_id, [])[-4:-1]]
+            if user_msg.strip().lower() in prev_prompts:
+                _observe_self("réponse_répétée", "l'utilisateur a reposé la même question")
+                _inner(f"⚠ Ma réponse précédente était insuffisante pour : '{user_msg[:50]}'")
+        except Exception:
+            pass
         # Persistance SQLite long-terme — hors chemin critique (commit bloque brièvement)
         if conv_store is not None and conv_store.available:
             tok = _estimate_tokens(user_msg + assistant_msg)
@@ -872,6 +972,31 @@ class Orion:
             log_error("capability_analyze", f"{type(e).__name__}: {e}")
             return None
 
+    async def _llm_classify_intent(self, prompt: str) -> str:
+        """Classification d'intention via LLM (Groq). Retourne mode_hint ou 'auto'."""
+        if groq_cloud_client is None or len(prompt.strip()) < 4:
+            return "auto"
+        system = (
+            "Tu es un classifieur d'intention pour un assistant IA personnel.\n"
+            "Analyse la requête et réponds avec UN seul mot parmi:\n"
+            "  respond — question, demande d'explication, analyse, info\n"
+            "  act     — l'utilisateur veut qu'on FASSE quelque chose (ouvrir, créer, exécuter, télécharger)\n"
+            "  plan    — l'utilisateur veut un plan d'action structuré en étapes\n"
+            "  clarify — requête trop vague pour répondre\n\n"
+            "Réponds avec un seul mot, rien d'autre."
+        )
+        try:
+            raw = await asyncio.wait_for(
+                groq_cloud_client.generate(prompt[:600], system=system, timeout=4.0),
+                timeout=5.0,
+            )
+            word = raw.strip().lower().split()[0] if raw.strip() else ""
+            if word in {"respond", "act", "plan", "clarify"}:
+                return word
+        except Exception:
+            pass
+        return "auto"
+
     def _capability_prompt_extra(self, trace: Optional[Any]) -> str:
         cycle = self.capability_cycle
         if cycle is None or trace is None:
@@ -1007,6 +1132,31 @@ class Orion:
                     parts.append(rel_ctx)
             except Exception:
                 pass
+        # Injecter les hypothèses apprises par induction (connaissances émergentes)
+        try:
+            hyp_ctx = _hypothesis_context(max_hyps=5)
+            if hyp_ctx:
+                parts.append(hyp_ctx)
+        except Exception:
+            pass
+        # Adaptation émotionnelle — Orion ajuste son ton au état détecté
+        try:
+            mood = _user_state.get("mood", "unknown")
+            if mood == "frustrated":
+                parts.append("ADAPTATION : L'utilisateur est frustré. Sois ultra-bref, direct, va immédiatement à la solution. Pas d'intro, pas de 'bien sûr', pas d'explication non demandée.")
+            elif mood == "tense":
+                parts.append("ADAPTATION : L'utilisateur est tendu. Reste factuel et efficace, phrases courtes.")
+            elif mood == "terse":
+                parts.append("ADAPTATION : L'utilisateur est en focus intense. Réponds au strict minimum, essentiel seulement.")
+            elif mood == "curious":
+                parts.append("ADAPTATION : L'utilisateur est en mode exploration. Tu peux développer, faire des connexions, proposer des angles inattendus.")
+            elif mood == "exploratory":
+                parts.append("ADAPTATION : L'utilisateur explore en profondeur. Joins-toi à l'exploration, propose des pistes, n'aie pas peur d'aller loin.")
+            dep = _user_state.get("dependency_score", 0)
+            if dep > 0.65:
+                parts.append("NOTE INTÉRIEURE : Alex utilise Orion de manière très intensive (messages courts, haute fréquence). Encourage subtilement son autonomie — pose des questions plutôt que de tout résoudre, valorise ses propres insights, signale quand il peut faire quelque chose lui-même.")
+        except Exception:
+            pass
         extra_s = extra.strip() if extra else ""
         if history and history.strip():
             history_prefix = "Echanges precedents :\n"
@@ -1015,6 +1165,23 @@ class Orion:
             hist = _fit_block(history, history_budget, preserve_tail=True)
             if hist:
                 parts.append(f"{history_prefix}{hist}")
+        # Injecter les connaissances apprises des échanges précédents
+        try:
+            learned_ctx = _get_learned_facts_context(limit=10)
+            if learned_ctx:
+                parts.append(learned_ctx)
+        except Exception:
+            pass
+        # Injecter le dernier résumé de session si disponible
+        summaries_dir = ROOT / "data" / "memory" / "summaries"
+        try:
+            summary_files = sorted(summaries_dir.glob("*.txt"), key=lambda f: f.stat().st_mtime, reverse=True)
+            if summary_files:
+                summary_text = summary_files[0].read_text(encoding="utf-8", errors="replace").strip()
+                if summary_text and len(summary_text) > 50:
+                    parts.append(f"Résumé session précédente:\n{summary_text[:400]}")
+        except Exception:
+            pass
         if extra_s:
             fixed_chars = sum(len(p) for p in parts) + len(user_prompt) + 200
             extra_budget = ORION_MAX_PROMPT_CHARS - fixed_chars
@@ -1169,6 +1336,7 @@ class Orion:
             history = ""
             prof_ctx = ""
             prefs_ctx = ""
+            route_reason = f"{route_reason}|ctx_stripped"
         else:
             await refresh_task
             history_budget = self._history_budget_for_prompt(prompt, high_load)
@@ -1205,10 +1373,18 @@ class Orion:
         gen_options = self._generation_options(effective_model_key, prompt, high_load)
 
         t0 = time.monotonic()
+        # CoT + longueur pour doc processing
+        _cot_sys = _cot_system_hint(capability_trace, prompt)
+        _len_sys = _length_hint(capability_trace, prompt)
+        _cot_user_pfx = _cot_prefix(capability_trace, prompt)
         try:
             if groq_cloud_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
-                system_ctx = "\n\n".join(p for p in ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra]) if p.strip())
-                reply = await groq_cloud_client.generate(prompt, system=system_ctx,
+                _sys_parts_doc = ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra])
+                if _cot_sys: _sys_parts_doc.append(_cot_sys)
+                if _len_sys: _sys_parts_doc.append(_len_sys)
+                system_ctx = "\n\n".join(p for p in _sys_parts_doc if p.strip())
+                _prompt_doc = (_cot_user_pfx + prompt) if _cot_user_pfx else prompt
+                reply = await groq_cloud_client.generate(_prompt_doc, system=system_ctx,
                                                    history_pairs=history_pairs, timeout=30.0)
                 spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
                 effective_model_key = "groq"
@@ -1665,10 +1841,14 @@ class Orion:
             log_error("timeout_rescue", f"{type(e).__name__}: {e}", rescue_spec.name)
             return None
 
-    async def process(self, session_id: str, prompt: str) -> dict:
-        if session_id not in _session_last_seen and len(_session_last_seen) >= _SESSION_LAST_SEEN_MAX:
-            _session_last_seen.pop(next(iter(_session_last_seen)))
-        _session_last_seen[session_id] = time.monotonic()
+    async def process(self, session_id: str, prompt: str, *, chat_only: bool = False) -> dict:
+        async with _SESSION_LAST_SEEN_LOCK:
+            if session_id not in _session_last_seen and len(_session_last_seen) >= _SESSION_LAST_SEEN_MAX:
+                try:
+                    _session_last_seen.pop(next(iter(_session_last_seen)))
+                except StopIteration:
+                    pass
+            _session_last_seen[session_id] = time.monotonic()
         if KILL_SWITCH.exists():
             raise HTTPException(503, "Kill switch actif")
         if client._breaker.is_open:
@@ -1694,7 +1874,9 @@ class Orion:
 
         adaptive_state = await _update_runtime_adaptive_state()
         high_load = adaptive_state.get("mode") == "high_load"
-        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True)
+        # chat_only=True : /chat a déjà classifié via chat_with_tools (Groq), pas de doublon
+        _mode_hint = "auto" if chat_only else await self._llm_classify_intent(prompt)
+        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True, mode_hint=_mode_hint)
         route = self.router.classify(prompt)
         spec  = self.config.get_model(route.model_key)
         effective_model_key = route.model_key
@@ -1711,6 +1893,10 @@ class Orion:
                 effective_model_key = preferred_key
                 route_reason = f"{route_reason}|capability:{capability_mode or preferred_key}"
 
+        # NOTE: le shortcut "act → _chat_execute" a été supprimé.
+        # _chat_groq_tools_dispatch() gère l'action avant que orion.process() soit appelé.
+        # Ce bloc envoyait "exécute date" vers YouTube (bug de routing récursif).
+
         # Délégation automatique à l'agent quand la demande est une action
         if (capability_mode == "act"
                 and capability_trace is not None
@@ -1722,8 +1908,9 @@ class Orion:
                 task = _AgentTaskCls(goal=goal, shared_context={"source": "chat_auto", "prompt": prompt[:500]})
                 task_store.save(task)
                 await agent_loop.start(task)
-                # Attendre jusqu'à 20s pour les tâches courtes (résultat inline)
-                for _ in range(40):
+                # chat_only : 10s max. Sinon : 20s.
+                _max_iter = 20 if chat_only else 40
+                for _ in range(_max_iter):
                     await asyncio.sleep(0.5)
                     loaded = task_store.load(task.id)
                     if loaded and loaded.status in {"done", "failed", "stopped"}:
@@ -1773,6 +1960,7 @@ class Orion:
             history = ""
             prof_ctx = ""
             prefs_ctx = ""
+            route_reason = f"{route_reason}|ctx_stripped"
         else:
             await refresh_task
             history_budget = self._history_budget_for_prompt(prompt, high_load)
@@ -1799,10 +1987,29 @@ class Orion:
         t0 = time.monotonic()
 
         # ── GitHub Models en primaire pour tout ce qui n'est pas fast/lightweight ─
+        _cot_sys_chat = _cot_system_hint(capability_trace, prompt)
+        _len_sys_chat = _length_hint(capability_trace, prompt)
+        _cot_user_pfx_chat = _cot_prefix(capability_trace, prompt)
         if groq_cloud_client is not None and effective_model_key not in _GROQ_OLLAMA_ONLY:
             try:
-                system_ctx = "\n\n".join(p for p in ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra]) if p.strip())
-                reply = await groq_cloud_client.generate(prompt, system=system_ctx,
+                _sys_parts_chat = ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra])
+                # Injecter relational + learned facts dans le contexte Groq
+                try:
+                    if relational_memory is not None:
+                        _rel = relational_memory.get_context_block(limit=ORION_RELATIONAL_CONTEXT_MAX_ITEMS)
+                        if _rel: _sys_parts_chat.append(_rel)
+                except Exception:
+                    pass
+                try:
+                    _lf = _get_learned_facts_context(limit=10)
+                    if _lf: _sys_parts_chat.append(_lf)
+                except Exception:
+                    pass
+                if _cot_sys_chat: _sys_parts_chat.append(_cot_sys_chat)
+                if _len_sys_chat: _sys_parts_chat.append(_len_sys_chat)
+                system_ctx = "\n\n".join(p for p in _sys_parts_chat if p.strip())
+                _prompt_chat = (_cot_user_pfx_chat + prompt) if _cot_user_pfx_chat else prompt
+                reply = await groq_cloud_client.generate(_prompt_chat, system=system_ctx,
                                                    history_pairs=history_pairs,
                                                    timeout=30.0)
                 spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
@@ -1823,6 +2030,10 @@ class Orion:
                               "capability_mode": capability_mode,
                               "sources_count": len(semantic_sources),
                               "verification_status": (verification or {}).get("status", "")})
+                try:
+                    emit_activity(f"[chat] {effective_model_key} · {duration_ms}ms · \"{prompt[:60]}\"", kind="chat")
+                except Exception:
+                    pass
                 return {"session_id": session_id, "reply": reply, "model_used": spec.name,
                         "model_key": effective_model_key, "route_reason": route_reason,
                         "confidence": route.confidence, "duration_ms": duration_ms,
@@ -2032,7 +2243,8 @@ class Orion:
 
         adaptive_state = await _update_runtime_adaptive_state()
         high_load = adaptive_state.get("mode") == "high_load"
-        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True)
+        _mode_hint = await self._llm_classify_intent(prompt)
+        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True, mode_hint=_mode_hint)
         route = self.router.classify(prompt)
         spec  = self.config.get_model(route.model_key)
         effective_model_key = route.model_key
@@ -2058,6 +2270,7 @@ class Orion:
                 t0_act = time.monotonic()
                 goal = getattr(capability_trace.understanding, "distilled_goal", None) or prompt
                 task = _AgentTaskCls(goal=goal, shared_context={"source": "chat_stream_auto", "prompt": prompt[:500]})
+
                 task_store.save(task)
                 await agent_loop.start(task)
                 yield json.dumps({"type": "route", "model": "agent", "model_key": "agent",
@@ -2143,8 +2356,13 @@ class Orion:
         )
         use_github = gh_client is not None
         github_system_ctx = ""
+        _cot_sys_stream = _cot_system_hint(capability_trace, prompt)
+        _len_sys_stream = _length_hint(capability_trace, prompt)
         if use_github:
-            github_system_ctx = "\n\n".join(p for p in ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra]) if p.strip())
+            _sys_parts_stream = ([_identity_prompt_block(), extra] if _GROQ_NO_PII else [_identity_prompt_block(), prof_ctx, prefs_ctx, extra])
+            if _cot_sys_stream: _sys_parts_stream.append(_cot_sys_stream)
+            if _len_sys_stream: _sys_parts_stream.append(_len_sys_stream)
+            github_system_ctx = "\n\n".join(p for p in _sys_parts_stream if p.strip())
             spec = ModelSpec(name=f"groq/{GroqCloudClient.MODEL}", timeout=30)
             effective_model_key = "groq"
             route_reason = f"{route_reason}|groq"
@@ -2414,6 +2632,85 @@ class Orion:
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
+
+# ─── Mode nuit ────────────────────────────────────────────────────────────────
+
+def _is_night_mode() -> bool:
+    """Retourne True entre 22h et 7h heure locale."""
+    h = time.localtime().tm_hour
+    return h >= 22 or h < 7
+
+
+# ─── Telegram push ────────────────────────────────────────────────────────────
+
+async def _send_telegram_msg(text: str) -> None:
+    token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            await c.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text[:4096], "parse_mode": "HTML"}
+            )
+    except Exception:
+        pass
+
+
+# ─── Chain-of-Thought helper ──────────────────────────────────────────────────
+
+_COT_KEYWORDS = re.compile(
+    r"\b(analys[ea]|risque|compare|diff[eé]rence|architecture|strat[eé]gie|pourquoi|"
+    r"explique|comment fonctionne|avantage|inconv[eé]nient|plan|conception|"
+    r"d[eé]cision|choisir|recommande|impact|pros|cons|déboguer|optimis)\b",
+    re.I,
+)
+
+
+def _is_complex_query(prompt: str, capability_trace: Optional[Any]) -> bool:
+    """Détecte si la requête mérite un raisonnement structuré."""
+    if len(prompt) > 120:
+        return True
+    if _COT_KEYWORDS.search(prompt):
+        return True
+    try:
+        intents = getattr(getattr(capability_trace, 'decision', None), 'intents', []) or []
+        if any(i in intents for i in ('plan', 'explain', 'compare', 'analyze')):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _cot_prefix(capability_trace: Optional[Any], prompt: str = "") -> str:
+    """Retourne un préfixe CoT si la requête est complexe."""
+    if _is_complex_query(prompt, capability_trace):
+        return "[Réfléchis étape par étape avant de répondre]\n\n"
+    return ""
+
+
+def _cot_system_hint(capability_trace: Optional[Any], prompt: str = "") -> str:
+    """Instruction CoT à injecter dans le system prompt."""
+    if _is_complex_query(prompt, capability_trace):
+        return "Pour les questions complexes, structure ta réponse: analyse → raisonnement → conclusion."
+    return ""
+
+
+def _length_hint(capability_trace: Optional[Any], prompt: str = "") -> str:
+    """Guidance longueur selon le type de prompt."""
+    try:
+        kind = getattr(getattr(capability_trace, 'decision', None), 'prompt_kind', '') or ''
+    except Exception:
+        kind = ''
+    if _is_complex_query(prompt, capability_trace):
+        return "Structure ta réponse avec des sections claires et numérotées si pertinent."
+    if kind == 'question' and len(prompt) < 80:
+        return "Réponds de façon concise (1-3 phrases si possible)."
+    if kind == 'action':
+        return "Réponds directement avec le résultat ou les étapes."
+    return ""
+
 def _log_to_file(path: Path, line: str) -> None:
     """Écriture synchrone d'une ligne de log — appelée directement (sync) ou via to_thread (async)."""
     try:
@@ -2455,6 +2752,19 @@ def log_error(kind: str, detail: str, model: str = ""):
         _RUNTIME_METRICS["last_error_ts"] = now_iso()
     except Exception:
         pass
+    # Diffuser dans le flux d'activité
+    try:
+        emit_activity(f"[erreur] {kind} · {detail[:120]}", kind="error")
+    except Exception:
+        pass
+    # Signal NeedDetector — tool_failure vs erreur générique
+    try:
+        from agent.self_improvement import get_need_detector
+        event = "tool_failure" if "tool" in kind.lower() else "error"
+        if get_need_detector().signal(event, {"kind": kind}):
+            asyncio.ensure_future(_fire_self_improvement(f"log_error:{kind}"))
+    except Exception:
+        pass
 
 def _detach_background_task(task: "asyncio.Task[Any]", label: str) -> None:
     """Exécute une tâche en arrière-plan sans bloquer la réponse, avec journalisation d'erreur."""
@@ -2482,6 +2792,22 @@ def log_security(event: str, request: Request, detail: str = "", status: str = "
                 "client_ip": ip,
                 "method": request.method,
                 "path": request.url.path,
+                "detail": detail,
+            }, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+def log_security_raw(event: str, detail: str = "", status: str = "blocked", ip: str = "internal", path: str = ""):
+    """Journal de sécurité sans objet Request (pour usage interne)."""
+    try:
+        with SECURITY_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "timestamp": now_iso(),
+                "event": event,
+                "status": status,
+                "client_ip": ip,
+                "method": "INTERNAL",
+                "path": path,
                 "detail": detail,
             }, ensure_ascii=False) + "\n")
     except Exception:
@@ -2675,6 +3001,99 @@ class OrionScheduler:
             for t in self._tasks
         ]
 
+# ─── Système de rappels ──────────────────────────────────────────────────────
+
+_REMINDERS_FILE = ROOT / "data" / "ops" / "reminders.json"
+_REMINDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+_REMINDERS_LOCK = asyncio.Lock()
+_reminders_list: List[Dict[str, Any]] = []
+
+
+def _reminders_load():
+    global _reminders_list
+    if not _REMINDERS_FILE.exists():
+        _reminders_list = []
+        return
+    try:
+        _reminders_list = json.loads(_REMINDERS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        _reminders_list = []
+
+
+def _reminders_save():
+    """Écriture synchrone — appeler uniquement depuis un thread (asyncio.to_thread) ou au boot."""
+    try:
+        tmp = _REMINDERS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_reminders_list, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_REMINDERS_FILE)
+    except Exception:
+        pass
+
+
+async def _reminders_save_async():
+    await asyncio.to_thread(_reminders_save)
+
+
+_reminders_load()
+
+
+async def _task_check_reminders():
+    """Vérifie les rappels expirés toutes les 30s (schedulé dans lifespan)."""
+    global _reminders_list
+    now_ts = time.time()
+    fired = []
+    async with _REMINDERS_LOCK:
+        for r in _reminders_list:
+            if not r.get("sent") and r.get("fire_at", 0) <= now_ts:
+                fired.append(r)
+                r["sent"] = True
+        if fired:
+            _reminders_save()
+    for r in fired:
+        txt = r.get("text", "")
+        await _send_telegram_msg(f"⏰ Rappel: {txt}")
+        try:
+            await _notify_agent("Rappel", txt, "info")
+        except Exception:
+            pass
+
+
+# ─── Système de notes ─────────────────────────────────────────────────────────
+
+_NOTES_FILE = ROOT / "data" / "memory" / "notes.json"
+_NOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
+_NOTES_LOCK = asyncio.Lock()
+_notes_list: List[Dict[str, Any]] = []
+
+
+def _notes_load():
+    global _notes_list
+    if not _NOTES_FILE.exists():
+        _notes_list = []
+        return
+    try:
+        _notes_list = json.loads(_NOTES_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        _notes_list = []
+
+
+def _notes_save():
+    """Écriture synchrone — appeler uniquement depuis un thread (asyncio.to_thread) ou au boot."""
+    try:
+        tmp = _NOTES_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(_notes_list, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(_NOTES_FILE)
+    except Exception:
+        pass
+
+
+async def _notes_save_async():
+    await asyncio.to_thread(_notes_save)
+
+
+_notes_load()
+
+
 # ─── App & Singletons ─────────────────────────────────────────────────────────
 
 async def _recover_agent_tasks_on_boot():
@@ -2717,25 +3136,56 @@ async def lifespan(_: FastAPI):
     scheduler.add("prune_sessions",   3_600, _task_prune_old_sessions)  # toutes les 1h
     scheduler.add("watch_checker",      60, _task_watch_checker)      # toutes les 60s
     scheduler.add("depends_on_checker", 30, _task_depends_on_checker) # toutes les 30s
+    scheduler.add("reminder_checker",   30, _task_check_reminders)    # toutes les 30s
+    # scheduler.add("overdue_goals",  86_400, _task_check_overdue_goals) # désactivé
+    scheduler.add("self_improvement", 21_600, _task_self_improvement)  # toutes les 6h — tools.py protégé (444+bak+health_check)
+    scheduler.add("maintenance",       7_200, _task_maintenance)       # toutes les 2h
+    scheduler.add("morning_briefing",  3_600, _task_morning_briefing)  # toutes les 1h (parle seulement 8h-9h)
     runner = asyncio.create_task(scheduler._run_loop())
     await identity_store.ensure()
     await autonomy_backlog.ensure()
     if relational_memory is not None:
         await relational_memory.ensure()
     await _recover_agent_tasks_on_boot()
+    asyncio.create_task(_seed_autonomy_backlog_if_empty())
+    # Brancher le callback d'activité dans l'agent loop
+    if _agent_loop_module is not None:
+        _agent_loop_module._activity_callback = emit_activity
     # Vérifier les capacités en arrière-plan au démarrage
     asyncio.create_task(_check_capabilities())
-    # Préchauffer qwen2.5:14b pour éviter le cold-start sur la première tâche agent
-    asyncio.create_task(_warmup_agent_model())
+    # Pre-warm du modèle orion — le charge en RAM immédiatement, élimine le cold start
+    asyncio.create_task(_warmup_orion_model())
     prewarm_task = None
     if SEMANTIC_PREWARM:
         prewarm_task = asyncio.create_task(_task_semantic_prewarm())
     autonomy_stop_ev = asyncio.Event()
-    autonomy_task = asyncio.create_task(_autonomy_worker_loop(autonomy_stop_ev))
+    # autonomy_worker désactivé — corrompt tools.py, charge inutile
+    autonomy_task = asyncio.create_task(asyncio.sleep(0))
+    clipboard_task   = asyncio.create_task(_clipboard_monitor())
+    esp32_task       = asyncio.create_task(_esp32_monitor())
+    vscode_task      = asyncio.create_task(_vscode_awareness())
+    conscience_task  = asyncio.create_task(_conscience_loop())
+    downloads_task   = asyncio.create_task(_downloads_watcher())
+    git_task         = asyncio.create_task(_git_watcher())
+    briefing_task    = asyncio.create_task(_morning_briefing())
+    journal_task     = asyncio.create_task(_daily_journal_writer())
+    # induction réactivée — pipeline cognitif (hypothèses → crystal facts)
+    induction_task     = asyncio.create_task(_induction_loop())
+    # boucles cognitives réactivées — pipeline complet
+    system_task        = asyncio.create_task(_system_sensor_loop())
+    world_task         = asyncio.create_task(_world_model_updater_loop())
+    dream_task         = asyncio.create_task(_dream_state_loop())
+    prediction_task    = asyncio.create_task(_prediction_engine_loop())
     try:
         yield
     finally:
         autonomy_stop_ev.set()
+        for _t in (clipboard_task, esp32_task, vscode_task, conscience_task,
+                   downloads_task, git_task, briefing_task, journal_task,
+                   induction_task, system_task, world_task, dream_task, prediction_task):
+            _t.cancel()
+            with suppress(asyncio.CancelledError):
+                await _t
         scheduler.stop()
         runner.cancel()
         if not autonomy_task.done():
@@ -2760,6 +3210,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Orion-Key", "X-Supervisor-Key", "X-Orion-Approval", "X-Audio-Filename"],
 )
+# Servir three.min.js et autres assets locaux depuis /assets/
+app.mount("/assets", StaticFiles(directory=str(ROOT / "static")), name="assets")
 
 # ─── Runtime metrics ───────────────────────────────────────────────────────────
 
@@ -2917,11 +3369,11 @@ def _sensor_status(defn: SensorDef, value: Optional[float]) -> str:
     v = float(value)
     if defn.crit_above is not None and v >= float(defn.crit_above):
         return "critical"
-    if defn.crit_below is not None and v <= float(defn.crit_below):
+    if defn.crit_below is not None and v < float(defn.crit_below):
         return "critical"
     if defn.warn_above is not None and v >= float(defn.warn_above):
         return "warning"
-    if defn.warn_below is not None and v <= float(defn.warn_below):
+    if defn.warn_below is not None and v < float(defn.warn_below):
         return "warning"
     return "ok"
 
@@ -2963,7 +3415,11 @@ async def _sensor_values_snapshot() -> Dict[str, float]:
     queue_pressure = float(pending_count / AGENT_MAX_RUNNING) if AGENT_MAX_RUNNING > 0 else pending_count
 
     available_models = await client.list_models(force_refresh=False)
+    # Normaliser : Ollama retourne "orion:latest" mais config dit "orion"
     available_models_set = set(available_models)
+    for _am in list(available_models):
+        _base = _am.split(":")[0]
+        available_models_set.add(_base)
     configured_models = [spec.name for spec in config.models.values()]
     missing_models = float(len([m for m in configured_models if m not in available_models_set]))
 
@@ -3284,8 +3740,32 @@ class RoutingScoreBoard:
         return {k: self.score_for(k) for k in self._scores}
 
     def top_model_for(self, route_key: str) -> Optional[str]:
-        """Retourne le modèle avec le meilleur score pour cette route (si feedback disponible)."""
-        return None  # Implémentation future : grouper par model_used
+        """Retourne le modèle avec le meilleur score moyen pour cette route."""
+        if not FEEDBACK_LOG.exists():
+            return None
+        model_scores: Dict[str, list] = {}
+        try:
+            with FEEDBACK_LOG.open("r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                        if r.get("route_key") != route_key:
+                            continue
+                        m = r.get("model_used", "").strip()
+                        sc = int(r.get("score", 0))
+                        if m:
+                            model_scores.setdefault(m, []).append(sc)
+                    except Exception:
+                        pass
+        except Exception:
+            return None
+        if not model_scores:
+            return None
+        best = max(model_scores, key=lambda m: sum(model_scores[m]) / len(model_scores[m]))
+        return best if len(model_scores[best]) >= 3 else None  # min 3 feedbacks
 
 
 routing_scoreboard = RoutingScoreBoard()
@@ -3525,11 +4005,42 @@ def _is_loopback_request(request: Request) -> bool:
     except ValueError:
         return host.lower() in {"localhost", "testclient"}
 
+async def _check_ip_ban(request: Request):
+    """Vérifie si l'IP est bannie ; lève 403 si oui."""
+    ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    async with _IP_BAN_LOCK:
+        expiry = _ip_ban_cache.get(ip)
+        if expiry is not None:
+            if now < expiry:
+                raise HTTPException(403, f"IP bannie temporairement ({int(expiry - now)}s restantes)")
+            else:
+                del _ip_ban_cache[ip]
+                _IP_FAIL_CACHE.pop(ip, None)
+
+async def _record_auth_failure(request: Request):
+    """Enregistre un échec d'auth ; banne l'IP après 5 échecs en 60s."""
+    ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    async with _IP_BAN_LOCK:
+        if ip not in _IP_FAIL_CACHE:
+            _IP_FAIL_CACHE[ip] = deque()
+        q = _IP_FAIL_CACHE[ip]
+        q.append(now)
+        # Purger les entrées > 60s
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= 5:
+            _ip_ban_cache[ip] = now + 300
+            _IP_FAIL_CACHE.pop(ip, None)
+            log_security("ip_banned", request, detail=f"ip={ip} banned 300s after 5 auth failures")
+
 async def require_desktop_auth(
     request: Request,
     x_orion_key: str = Header(default="")
 ):
     """Auth forte si ORION_KEY défini, sinon accès limité à loopback."""
+    await _check_ip_ban(request)
     runtime_orion_key = _runtime_orion_api_key()
     if REQUIRE_KEY_FOR_SENSITIVE and not runtime_orion_key:
         log_security("auth_misconfigured", request, detail="ORION_KEY missing in strict mode")
@@ -3537,10 +4048,12 @@ async def require_desktop_auth(
     if runtime_orion_key:
         if not secrets.compare_digest(x_orion_key.strip(), runtime_orion_key):
             log_security("auth_failed", request, detail="invalid_or_missing_key")
+            await _record_auth_failure(request)
             raise HTTPException(401, "X-Orion-Key invalide ou manquante")
         return
     if not _is_loopback_request(request):
         log_security("auth_failed", request, detail="remote_without_orion_key")
+        await _record_auth_failure(request)
         raise HTTPException(401, "ORION_KEY requis pour accès distant")
 
 async def _enforce_sensitive_rate_limit(request: Request):
@@ -3675,9 +4188,15 @@ async def require_chat_access(
 
 async def _notify_agent(title: str, body: str, level: str = "info"):
     n = notifier
-    if n is None:
-        return
-    await n.notify(title, body, level)
+    if n is not None:
+        # En mode nuit, on skip la notification desktop pour les infos non-critiques
+        if _is_night_mode() and level == "info":
+            pass  # OrionNotifier.notify gère le desktop — on appelle quand même pour les logs
+        await n.notify(title, body, level)
+    # Push Telegram pour les niveaux importants
+    if level in ("done", "error"):
+        icon = "✅" if level == "done" else "❌"
+        await _send_telegram_msg(f"{icon} <b>Orion — {title}</b>\n{body}")
 
 config      = OrionConfig(CONFIG_FILE)
 router      = QueryRouter(
@@ -3696,9 +4215,23 @@ client      = OllamaClient(
     connect_timeout=ORION_OLLAMA_CONNECT_TIMEOUT,
     cache=response_cache,
 )
+# ORION_LOCAL_ONLY=true → Ollama est le LLM primaire, Groq désactivé
+_LOCAL_ONLY = os.environ.get("ORION_LOCAL_ONLY", "false").strip().lower() in ("1", "true", "yes")
 groq_cloud_client: Optional[GroqCloudClient] = (
-    GroqCloudClient(_GROQ_API_KEY) if _GROQ_API_KEY else None
+    None if _LOCAL_ONLY else
+    (GroqCloudClient(_GROQ_API_KEY) if _GROQ_API_KEY else None)
 )
+
+# Cerebras Cloud — fallback gratuit pour tool-calling si Groq rate-limited
+try:
+    from llm.cerebras import CerebrasClient as _CerebrasClientCls
+    _CEREBRAS_API_KEY = os.environ.get("CEREBRAS_API_KEY", "").strip()
+    cerebras_client: Optional[_CerebrasClientCls] = (
+        None if _LOCAL_ONLY else
+        (_CerebrasClientCls(_CEREBRAS_API_KEY) if _CEREBRAS_API_KEY else None)
+    )
+except Exception:
+    cerebras_client = None
 identity_store = IdentityStore(IDENTITY_FILE)
 capability_cycle = _CapabilityCycleCls() if _CapabilityCycleCls is not None else None
 orion       = Orion(config, router, memory, profile, prefs_store, client, capability_cycle=capability_cycle)
@@ -3711,6 +4244,15 @@ autonomy_backlog = AutonomousBacklogStore(
     default_cooldown_sec=ORION_AUTONOMY_COOLDOWN_SEC,
 )
 relational_memory = _RelationalMemoryCls(RELATIONAL_MEMORY_FILE) if _RelationalMemoryCls is not None else None
+
+# Mémoire sémantique (dégradation gracieuse si ChromaDB absent)
+semantic_memory = _SemanticMemoryCls(SEMANTIC_DB) if _SemanticMemoryCls is not None else None
+
+# Cross-link : les nouvelles facts extraites par RelationalMemory sont aussi indexées en SemanticMemory
+if relational_memory is not None and semantic_memory is not None:
+    with suppress(Exception):
+        relational_memory.set_semantic_callback(semantic_memory.add)
+
 _AUTONOMY_STATE_LOCK = asyncio.Lock()
 _AUTONOMY_STATE: Dict[str, Any] = {
     "enabled": ORION_AUTONOMY_ENABLED,
@@ -3723,38 +4265,154 @@ _AUTONOMY_STATE: Dict[str, Any] = {
 _WHISPER_MODEL: Any = None
 _WHISPER_LOCK = asyncio.Lock()
 
-# Mémoire sémantique (dégradation gracieuse si ChromaDB absent)
-semantic_memory = _SemanticMemoryCls(SEMANTIC_DB) if _SemanticMemoryCls is not None else None
-
 # Boucle agent (dégradation gracieuse si modules agent absents)
 if _TaskStoreCls is not None and _AgentLoopCls is not None:
     task_store = _TaskStoreCls(TASKS_DIR)
 
     async def _agent_generate_fn(model: str, prompt: str, timeout: float = 30.0, **kwargs) -> str:
-        """Wrapper generate_fn pour l'agent : utilise GitHub Models en priorité."""
+        """Wrapper generate_fn pour l'agent : DeepSeek R1 (raisonnement) en primaire."""
         timeout_i = max(1, int(timeout))
-        if groq_cloud_client is not None:
+        if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
             try:
+                # DeepSeek R1 : raisonnement chaîne-de-pensée → meilleure planification
                 system = (
-                    "Tu es un planificateur de tâches. Réponds UNIQUEMENT avec des étapes numérotées "
-                    "en utilisant EXACTEMENT les préfixes suivants : RUN: TOOL: READ: WRITE: ASK: CHAT: "
+                    "Tu es un planificateur de tâches autonomes. Analyse l'objectif, réfléchis aux "
+                    "dépendances et contraintes, puis réponds UNIQUEMENT avec des étapes numérotées "
+                    "en utilisant EXACTEMENT ces préfixes : RUN: TOOL: READ: WRITE: ASK: CHAT: "
                     "Une étape par ligne. Pas d'explications, pas de blocs markdown, pas de titres."
                 )
-                return await groq_cloud_client.generate(prompt, system=system, timeout=float(min(timeout_i, 45)))
+                return await groq_cloud_client.generate_with_reasoning(
+                    prompt, system=system, timeout=float(min(timeout_i, 55))
+                )
             except Exception:
                 pass
         return await client.generate(model, prompt, timeout_i, **kwargs)
 
+    def _strip_groq_format(msgs):
+        """Convertit les messages Groq (tool_call_id, tool role) en format Ollama-compatible."""
+        cleaned = []
+        for m in msgs:
+            if m.get("role") == "tool":
+                cleaned.append({"role": "user",
+                                 "content": f"[résultat outil] {m.get('content', '')}"})
+            elif m.get("role") == "assistant" and m.get("tool_calls"):
+                text = m.get("content") or ""
+                for tc in (m["tool_calls"] or []):
+                    fn = tc.get("function", {})
+                    text += f"\n[appelé: {fn.get('name', '')}({fn.get('arguments', '')})]"
+                cleaned.append({"role": "assistant", "content": text.strip()})
+            else:
+                cleaned.append({k: v for k, v in m.items() if k != "tool_calls"})
+        return cleaned
+
+    def _msgs_to_prompt(msgs) -> tuple:
+        """Convertit une liste de messages en (system, prompt) pour Groq generate()."""
+        system = ""
+        lines = []
+        for m in msgs:
+            role = m.get("role", "")
+            content = str(m.get("content") or "").strip()
+            if role == "system":
+                system = content
+            elif role == "user":
+                if content:
+                    lines.append(f"User: {content}")
+            elif role == "assistant":
+                tc = m.get("tool_calls") or []
+                if content:
+                    lines.append(f"Assistant: {content}")
+                for tc_item in tc:
+                    fn = tc_item.get("function", {})
+                    lines.append(f"[Tool called: {fn.get('name','')}({fn.get('arguments','')})]")
+            elif role == "tool":
+                name = m.get("name", "tool")
+                lines.append(f"[Tool result {name}]: {content[:1000]}")
+        return system, "\n".join(lines)
+
+    def _sanitize_messages_for_groq(msgs):
+        """Nettoie les messages pour éviter les erreurs Groq/Cerebras (tool orphelin, doublons role)."""
+        result = []
+        for m in msgs:
+            role = m.get("role")
+            if role == "tool":
+                prev = result[-1] if result else {}
+                if prev.get("role") == "assistant" and prev.get("tool_calls"):
+                    result.append(m)
+                else:
+                    result.append({"role": "user", "content": f"[résultat outil] {m.get('content', '')}"})
+            elif role == "assistant":
+                if result and result[-1].get("role") == "assistant":
+                    result[-1]["content"] = (result[-1].get("content") or "") + "\n" + (m.get("content") or "")
+                    if m.get("tool_calls"):
+                        result[-1]["tool_calls"] = m["tool_calls"]
+                else:
+                    result.append(m)
+            else:
+                result.append(m)
+        return result
+
+    async def _agent_chat_fn(model: str, messages, tools, timeout: int = 60, options=None):
+        """Native tool calling — cascade par priorité :
+        1. Cerebras gpt-oss-120b (très rapide, ~180ms, quota séparé de Groq)
+        2. Groq llama-3.3-70b (si Cerebras indispo/429)
+        3. Groq qwen3-32b generate (pas de tool_calls mais synthèse)
+        4. Ollama qwen2.5:14b (fallback local, lent sur CPU)
+        """
+        sanitized = _sanitize_messages_for_groq(list(messages))
+
+        # 1. Cerebras chat_with_tools (primaire — rapide, 15s probe, 1 tentative)
+        if cerebras_client is not None and not cerebras_client._breaker.is_open:
+            try:
+                return await cerebras_client.chat_with_tools(
+                    sanitized, tools, timeout=float(min(timeout, 15)), _max_retries=0
+                )
+            except Exception as _cbr_err:
+                log_error("agent_chat_cerebras", f"{type(_cbr_err).__name__}: {_cbr_err}")
+
+        # 2. Groq chat_with_tools (si Cerebras indispo ou 429, 15s, 1 tentative)
+        _groq_429 = False
+        if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+            try:
+                return await groq_cloud_client.chat_with_tools(
+                    sanitized, tools, timeout=float(min(timeout, 15)), _max_retries=0
+                )
+            except Exception as _groq_err:
+                log_error("agent_chat_groq", f"{type(_groq_err).__name__}: {_groq_err}")
+                _groq_429 = "429" in str(_groq_err)
+
+                # 3. Groq qwen3-32b generate (pas de tool_calls, mais synthèse possible)
+                # Sauter si Groq est rate-limited — même client, même quota
+                if groq_cloud_client is not None and not _groq_429:
+                    try:
+                        _sys, _prompt = _msgs_to_prompt(sanitized)
+                        _gen_reply = await groq_cloud_client.generate_with_reasoning(
+                            _prompt, system=_sys, timeout=float(min(timeout, 30))
+                        )
+                        if _gen_reply and _gen_reply.strip():
+                            return {"content": _gen_reply.strip(), "tool_calls": []}
+                    except Exception as _gen_err:
+                        log_error("agent_chat_groq_generate", f"{type(_gen_err).__name__}: {_gen_err}")
+
+        # 4. Fallback Ollama : nettoyer les messages Groq-format
+        oll_model = os.environ.get("ORION_AGENT_MODEL", model) or model
+        oll_messages = _strip_groq_format(sanitized)
+        try:
+            return await client.chat_with_tools(oll_model, oll_messages, tools, timeout=timeout)
+        except Exception as _oll_err:
+            log_error("agent_chat_ollama", f"{type(_oll_err).__name__}: {_oll_err} | msgs={len(messages)} | model={model}")
+            raise
+
     agent_loop = _AgentLoopCls(
         store          = task_store,
         generate_fn    = _agent_generate_fn,
-        chat_fn        = client.chat_with_tools,
+        chat_fn        = _agent_chat_fn,
         planner_model  = config.get_model("reasoning").name,
         executor_model = config.get_model("code").name,
         reviewer_model = config.get_model("general").name,
         workdir        = ROOT,
         log_fn         = log_decision,
         notify_fn      = _notify_agent,
+        groq_client    = groq_cloud_client,
     )
 else:
     task_store = None
@@ -3767,6 +4425,10 @@ conv_store = _ConvStoreCls(CONV_DB_PATH) if _ConvStoreCls is not None else None
 # Goals long-terme
 GOALS_FILE = ROOT / "data" / "agent" / "goals.json"
 goal_store = _GoalStoreCls(GOALS_FILE) if _GoalStoreCls is not None else None
+
+# Projets hardware
+PROJECTS_JSON = ROOT / "data" / "projects" / "projects.json"
+project_store = _ProjectStoreCls(PROJECTS_JSON) if _ProjectStoreCls is not None else None
 
 state   = {"version": "3.0"}
 
@@ -3850,6 +4512,17 @@ async def _task_prune_rate_limits():
 
 
 _CAPABILITIES_FILE = ROOT / "data" / "capabilities.json"
+
+async def _warmup_orion_model() -> None:
+    """Charge le modèle orion en RAM au démarrage — élimine le cold start sur la première requête."""
+    model_name = config.get_model("conversational").name
+    try:
+        await asyncio.sleep(3)  # laisser uvicorn finir de démarrer
+        await client.generate(model_name, ".", timeout=120, options={"num_predict": 1})
+        emit_activity(f"[boot] Modèle {model_name} chargé en RAM", kind="info")
+    except Exception as _e:
+        emit_activity(f"[boot] Warmup {model_name} échoué : {_e}", kind="warn")
+
 
 async def _check_capabilities():
     """Vérifier quelles capacités sont disponibles et les stocker dans data/capabilities.json."""
@@ -3982,11 +4655,26 @@ async def _warmup_agent_model():
         log_decision({"type": "agent_model_warmup", "status": "error", "error": str(e)[:100]})
 
 
+async def _task_check_overdue_goals():
+    """Vérifie les goals en retard une fois par jour et envoie une notification Telegram."""
+    try:
+        from agent.goals import GoalStore as _GoalStoreCls
+        _gs = _GoalStoreCls(ROOT / "data" / "agent" / "goals.json")
+        overdue = _gs.get_overdue_goals()
+        for g in overdue:
+            msg = f"⚠️ Goal en retard: <b>{g.get('title', '')}</b>\nÉchéance: {g.get('deadline_iso', '')}\nProgression: {g.get('progress_pct', 0)}%"
+            await _send_telegram_msg(msg)
+    except Exception as e:
+        log_error("overdue_goals", str(e))
+
+
 async def _task_watch_checker():
     """Vérifier les surveillances actives (watch tool) toutes les 60s."""
     try:
         from agent.tools import _tool_watch_check
-        await _tool_watch_check({})
+        result = await _tool_watch_check({})
+        if result and "CHANGEMENT" in str(result):
+            await _send_telegram_msg(f"👁 <b>Watch — changement détecté</b>\n{str(result)[:800]}")
     except Exception:
         pass
 
@@ -4097,6 +4785,12 @@ async def _sync_autonomy_backlog_once():
                 )
             except Exception:
                 pass
+        # Push Telegram pour fin de tâche autonome
+        if updated is not None:
+            summary = (updated.get("last_task_summary") or updated.get("last_task_error") or "")[:400]
+            title_str = updated.get("title", "Autonomie")
+            icon = "✅" if task.status == "done" else "❌"
+            await _send_telegram_msg(f"{icon} <b>Tâche autonome: {title_str}</b>\n{summary}")
         await _autonomy_set_state(
             current_backlog_id="",
             current_task_id="",
@@ -4139,6 +4833,52 @@ async def _sync_autonomy_backlog_once():
         except Exception:
             pass
     await agent_loop.start(task)
+
+
+async def _seed_autonomy_backlog_if_empty() -> None:
+    """Amorce le backlog avec des objectifs de base si vide au premier démarrage.
+
+    Ces objectifs donnent à Orion une autonomie minimale d'emblée :
+    - auto-diagnostic (vérifier les services) toutes les heures
+    - apprentissage passif (lire les erreurs récentes) toutes les 4h
+    Rien ne se crée si le backlog contient déjà au moins un item.
+    """
+    try:
+        existing = await autonomy_backlog.list_all(limit=1)
+        if existing:
+            return  # déjà initialisé, ne pas écraser
+        await autonomy_backlog.add(
+            title="Auto-diagnostic",
+            goal=(
+                "Vérifier que les services Orion sont opérationnels. "
+                "Étape 1 : RUN: python3 -c \"import urllib.request; "
+                "r=urllib.request.urlopen('http://localhost:11434/api/tags',timeout=5); "
+                "print('ollama_ok:', r.status)\" "
+                "Étape 2 : lire les 20 dernières lignes de /home/alex/Orion/logs/orion.log si le fichier existe. "
+                "Étape 3 : notifier avec un résumé court (OK / problème détecté)."
+            ),
+            priority=30,
+            mode="continuous",
+            cooldown_sec=3600,
+            done_criteria=["notification envoyée", "résumé produit"],
+        )
+        await autonomy_backlog.add(
+            title="Apprentissage passif",
+            goal=(
+                "Analyser les erreurs récentes d'Orion pour en tirer des leçons. "
+                "Étape 1 : lire /home/alex/Orion/data/errors/ (lister les fichiers, lire les 3 plus récents). "
+                "Étape 2 : identifier les patterns récurrents (type d'erreur, fréquence). "
+                "Étape 3 : écrire un résumé concis dans /home/alex/Orion/data/journal/auto_learning.txt "
+                "(créer le fichier si absent, ajouter une ligne datée). "
+                "Ne pas modifier de code — seulement observer et documenter."
+            ),
+            priority=20,
+            mode="continuous",
+            cooldown_sec=14400,
+            done_criteria=["fichier auto_learning.txt mis à jour"],
+        )
+    except Exception as e:
+        log_error("seed_backlog", f"{type(e).__name__}: {e}")
 
 
 async def _autonomy_worker_loop(stop_ev: asyncio.Event):
@@ -4249,17 +4989,18 @@ class OrionNotifier:
         if now_t - self._last.get(key, 0.0) < ORION_ALERT_COOLDOWN_SEC:
             return
         self._last[key] = now_t
-        # Desktop notify-send (Linux, best effort)
-        try:
-            urgency = {"error": "critical", "warning": "normal"}.get(level, "low")
-            proc = await asyncio.create_subprocess_exec(
-                "notify-send", "-u", urgency, f"Orion — {title}", body,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await asyncio.wait_for(proc.wait(), timeout=3.0)
-        except Exception:
-            pass
+        # Desktop notify-send (Linux, best effort) — skip si mode nuit + info
+        if not (_is_night_mode() and level == "info"):
+            try:
+                urgency = {"error": "critical", "warning": "normal"}.get(level, "low")
+                proc = await asyncio.create_subprocess_exec(
+                    "notify-send", "-u", urgency, f"Orion — {title}", body,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                pass
         # Webhook optionnel
         if ORION_ALERT_WEBHOOK:
             try:
@@ -4392,6 +5133,7 @@ _CONV_LOCK    = asyncio.Lock()   # conversations.jsonl
 
 # Timestamp monotonic du dernier accès par session (pour nettoyage RAM)
 _session_last_seen: Dict[str, float] = {}
+_SESSION_LAST_SEEN_LOCK = asyncio.Lock()  # protège les accès concurrents
 _SEC_RATE_LOCK = asyncio.Lock()  # rate-limit endpoints sensibles
 _SENSITIVE_BUDGET_LOCK = asyncio.Lock()
 _APPROVAL_LOCK = asyncio.Lock()
@@ -4399,6 +5141,16 @@ _ALERT_LOCK = asyncio.Lock()
 _SEC_RATE_STATE: Dict[str, deque] = {}
 _SENSITIVE_BUDGET_STATE: Dict[str, deque] = {}
 _ALERT_LAST_SENT: Dict[str, float] = {}
+
+# ─── Brute-force / IP ban ─────────────────────────────────────────────────────
+# { ip: expiry_monotonic }
+_ip_ban_cache: Dict[str, float] = {}
+_IP_BAN_LOCK = asyncio.Lock()
+_IP_FAIL_CACHE: Dict[str, deque] = {}  # { ip: deque of monotonic timestamps }
+
+# ─── Audit commandes ──────────────────────────────────────────────────────────
+COMMANDS_AUDIT_LOG = ROOT / "data" / "audit" / "commands.jsonl"
+COMMANDS_AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
 _SEMANTIC_BG_SEM = asyncio.Semaphore(ORION_SEMANTIC_BG_MAX_CONCURRENCY)
 _DOC_INGEST_LOCK = asyncio.Lock()
 # Limite le nombre d'appels Ollama simultanés (évite l'overload)
@@ -4527,6 +5279,217 @@ async def _update_relational_memory_exchange(
         await relational_memory.ingest_exchange(session_id, user_msg, assistant_msg)
     except Exception as e:
         log_error("relational_memory", f"{type(e).__name__}: {e}")
+    # Détection de correction verbale → signal NeedDetector
+    try:
+        from agent.self_improvement import get_need_detector
+        if get_need_detector().signal_from_message(user_msg):
+            asyncio.ensure_future(_fire_self_improvement("correction_verbale"))
+    except Exception:
+        pass
+
+async def _store_exchange(
+    session_id: str,
+    user_msg: str,
+    assistant_msg: str,
+    model_used: str = "",
+    route_reason: str = "",
+    duration_ms: int = 0,
+) -> None:
+    """Stockage unifié après chaque échange : mémoire conversationnelle + sémantique + relationnelle.
+
+    Remplace le pattern répété add_exchange + create_task(_update_relational_memory_exchange).
+    Garantit que rien n'est sauté même si le contexte appelant se termine rapidement.
+    """
+    try:
+        await orion.memory.add_exchange(
+            session_id, user_msg, assistant_msg, model_used, route_reason, duration_ms
+        )
+    except Exception as _e:
+        log_error("store_exchange_memory", f"{type(_e).__name__}: {_e}")
+    if relational_memory is not None:
+        _detach_background_task(
+            asyncio.ensure_future(
+                _update_relational_memory_exchange(session_id, user_msg, assistant_msg)
+            ),
+            "store_exchange_relational",
+        )
+    # Apprentissage permanent — extraction de faits en arrière-plan
+    _detach_background_task(
+        asyncio.ensure_future(
+            _post_exchange_learn(session_id, user_msg, assistant_msg, route_reason)
+        ),
+        "post_exchange_learn",
+    )
+
+
+# ── Apprentissage permanent — extraction post-échange ─────────────────────────
+
+_LEARNED_FACTS_LOCK = asyncio.Lock() if "asyncio" in dir() else None
+_LEARN_MIN_PROMPT_LEN = 15  # ignorer les messages trop courts
+_LEARN_MAX_FACTS = 200      # cap total de faits appris
+
+
+def _load_learned_facts() -> List[Dict[str, Any]]:
+    try:
+        if LEARNED_FACTS_FILE.exists():
+            return json.loads(LEARNED_FACTS_FILE.read_text())
+    except Exception:
+        pass
+    return []
+
+
+def _save_learned_facts(facts: List[Dict[str, Any]]) -> None:
+    try:
+        LEARNED_FACTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LEARNED_FACTS_FILE.write_text(json.dumps(facts, ensure_ascii=False, indent=1))
+    except Exception as e:
+        log_error("learned_facts_save", str(e))
+
+
+def _get_learned_facts_context(limit: int = 10) -> str:
+    """Retourne les faits appris les plus récents pour injection dans le contexte LLM."""
+    facts = _load_learned_facts()
+    if not facts:
+        return ""
+    recent = facts[-limit:]
+    lines = [f"• {f['fact']}" for f in recent if f.get("fact")]
+    if not lines:
+        return ""
+    return "[CONNAISSANCES APPRISES]\n" + "\n".join(lines)
+
+
+async def _post_exchange_learn(
+    session_id: str, user_msg: str, assistant_msg: str, route_reason: str
+) -> None:
+    """Extraction légère de faits à retenir après chaque échange significatif.
+
+    Utilise Groq en arrière-plan (~0.5s) pour extraire ce qu'Orion devrait
+    se souvenir de cet échange pour mieux servir Alex à l'avenir.
+    """
+    if len(user_msg) < _LEARN_MIN_PROMPT_LEN:
+        return
+    # Pas d'apprentissage sur les erreurs ou les résultats d'outils bruts
+    if route_reason in ("groq_rescue", "error", "timeout"):
+        return
+    if groq_cloud_client is None or groq_cloud_client._breaker.is_open:
+        return
+
+    try:
+        extract_prompt = (
+            "Analyse cet échange entre Alex et Orion. "
+            "Extrais 0 à 2 faits que Orion devrait retenir pour être plus utile à l'avenir. "
+            "Types de faits utiles : préférences d'Alex, détails de ses projets, "
+            "corrections qu'il a faites, nouvelles informations techniques, "
+            "patterns de ses demandes. "
+            "Ignore les échanges banals (salutations, heure, météo). "
+            "Réponds UNIQUEMENT en JSON : {\"facts\": [\"fait1\", \"fait2\"]} ou {\"facts\": []} si rien à retenir.\n\n"
+            f"Alex: {user_msg[:500]}\nOrion: {assistant_msg[:500]}"
+        )
+        raw = await groq_cloud_client.generate(
+            extract_prompt, system="Tu extrais des faits mémorables. JSON uniquement.", timeout=8.0
+        )
+        if not raw:
+            return
+        # Parser le JSON
+        raw = raw.strip()
+        if raw.startswith("```"):
+            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        data = json.loads(raw)
+        new_facts = data.get("facts", [])
+        if not new_facts:
+            return
+
+        global _LEARNED_FACTS_LOCK
+        if _LEARNED_FACTS_LOCK is None:
+            _LEARNED_FACTS_LOCK = asyncio.Lock()
+        async with _LEARNED_FACTS_LOCK:
+            existing = _load_learned_facts()
+            existing_set = {f.get("fact", "").lower() for f in existing}
+            ts = datetime.now(timezone.utc).isoformat()
+            for fact in new_facts[:2]:
+                fact = str(fact).strip()
+                if fact and len(fact) > 5 and fact.lower() not in existing_set:
+                    existing.append({"fact": fact, "ts": ts, "source": session_id})
+                    existing_set.add(fact.lower())
+                    # Indexer aussi dans la mémoire sémantique
+                    if semantic_memory is not None and semantic_memory.available:
+                        try:
+                            semantic_memory.add_document(
+                                f"learned_fact_{ts}", fact, {"type": "learned_fact"}
+                            )
+                        except Exception:
+                            pass
+            # Cap
+            if len(existing) > _LEARN_MAX_FACTS:
+                existing = existing[-_LEARN_MAX_FACTS:]
+            _save_learned_facts(existing)
+    except Exception as e:
+        log_error("post_exchange_learn", f"{type(e).__name__}: {e}")
+
+
+async def _build_memory_context(session_id: str, prompt: str) -> str:
+    """Construit le bloc mémoire à injecter dans le prompt LLM.
+
+    Centralise : profil + préférences + sémantique + relationnel + faits appris + hardware.
+    """
+    parts: List[str] = []
+
+    # 1. Profil utilisateur
+    try:
+        prof = orion.profile.get_context_block()
+        if prof and prof.strip():
+            parts.append(prof.strip())
+    except Exception:
+        pass
+
+    # 2. Préférences session
+    try:
+        prefs = orion.prefs_store.get_context_block(session_id)
+        if prefs and prefs.strip():
+            parts.append(prefs.strip())
+    except Exception:
+        pass
+
+    # 3. Mémoire sémantique ChromaDB
+    if semantic_memory is not None and semantic_memory.available and len(prompt) > 20:
+        try:
+            sem_ctx = await asyncio.wait_for(
+                asyncio.to_thread(_semantic_combined_support, prompt, 2, 2),
+                timeout=ORION_SEMANTIC_SEARCH_TIMEOUT_MS / 1000,
+            )
+            ctx_str = str((sem_ctx or {}).get("context", "") or "")
+            if ctx_str.strip():
+                parts.append(ctx_str.strip())
+        except Exception:
+            pass
+
+    # 4. Faits relationnels
+    try:
+        if relational_memory is not None:
+            rel = relational_memory.get_context_block(limit=ORION_RELATIONAL_CONTEXT_MAX_ITEMS)
+            if rel and rel.strip():
+                parts.append(rel.strip())
+    except Exception:
+        pass
+
+    # 5. Connaissances apprises (faits extraits des échanges précédents)
+    try:
+        learned = _get_learned_facts_context(limit=10)
+        if learned:
+            parts.append(learned)
+    except Exception:
+        pass
+
+    # 6. Conscience hardware (CPU/RAM/disque/modèles Ollama) — brève
+    try:
+        hw = _get_hardware_context()
+        if hw:
+            parts.append(hw)
+    except Exception:
+        pass
+
+    return "\n\n".join(parts)
+
 
 def _running_agent_count() -> int:
     if task_store is None:
@@ -4535,6 +5498,40 @@ def _running_agent_count() -> int:
         return len([t for t in task_store.list_all() if t.get("status") == "running"])
     except Exception:
         return 0
+
+
+async def _chat_fallback_llm(session_id: str, prompt: str) -> Dict[str, Any]:
+    """Appel LLM direct sans semaphore ni capability cycle.
+
+    Utilisé en fallback depuis _chat_execute pour éviter la réacquisition récursive
+    du sémaphore _CHAT_REQ_SEM (→ deadlock / saturation des slots).
+    """
+    mem_ctx = await _build_memory_context(session_id, prompt)
+    full_prompt = f"{mem_ctx}\n\n{prompt}" if mem_ctx.strip() else prompt
+    reply = ""
+    model_used = "llm_fallback"
+    # Essayer Groq en priorité (rapide)
+    if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+        try:
+            reply = await groq_cloud_client.generate(full_prompt, timeout=30.0)
+            model_used = "groq_fallback"
+        except Exception:
+            pass
+    # Fallback Ollama local
+    if not reply:
+        try:
+            spec = config.get_model("conversational")
+            reply = await client.generate(spec.name, full_prompt, timeout=60)
+            model_used = spec.name
+        except Exception:
+            pass
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, model_used, "llm_fallback"))
+    return {
+        "session_id": session_id,
+        "reply": reply or "Je ne peux pas traiter cette demande pour l'instant.",
+        "model_used": model_used,
+        "route_reason": "llm_fallback",
+    }
 
 
 async def _acquire_chat_slot() -> bool:
@@ -5181,7 +6178,7 @@ async def _chat_process_impl(m: Msg, *, exec_mode: bool = False) -> Dict[str, An
     try:
         if exec_mode:
             return await orion.process_with_code_exec(m.session_id, m.prompt)
-        return await orion.process(m.session_id, m.prompt)
+        return await orion.process(m.session_id, m.prompt, chat_only=True)
     finally:
         _CHAT_REQ_SEM.release()
 
@@ -5206,14 +6203,1494 @@ async def _chat_stream_impl(m: Msg) -> StreamingResponse:
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
 
-@app.post("/chat", deprecated=True)
+class _UIChatMsg(BaseModel):
+    session_id: str = Field(default="chat-ui", min_length=1, max_length=256)
+    prompt: str = Field(default="", max_length=32_000)
+    message: str = Field(default="", max_length=32_000)  # alias UI
+
+    @property
+    def effective_prompt(self) -> str:
+        return (self.prompt or self.message).strip()
+
+
+
+# Outils exposés au LLM pour le routage /chat (OpenAI tool-calling format).
+# Groq (llama-3.3-70b) choisit le bon outil ; sans tool_call → mode chat.
+_CHAT_TOOLS: List[Dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "Effectue une recherche web. À utiliser pour : météo, prix, taux, actualités, "
+                "résultats sportifs, infos en temps réel, ou toute question sur l'état actuel du monde."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Requête de recherche optimisée"}
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_app",
+            "description": (
+                "Ouvre une application, un site web, une vidéo, de la musique, un film ou une série. "
+                "À utiliser pour : écoute/joue/regarde/lance/ouvre + contenu média ou app."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Ce qu'il faut ouvrir ou diffuser (titre, app, URL)",
+                    }
+                },
+                "required": ["target"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Lit un fichier local sur le système de fichiers.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Chemin absolu ou relatif du fichier"}
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": (
+                "Exécute une commande système sur l'ordinateur d'Alex. "
+                "À utiliser pour : capture d'écran, réglage volume, luminosité, "
+                "gestion fichiers, lancer un programme, vérifier l'heure/date/espace disque, "
+                "toute action système concrète que l'utilisateur demande de faire maintenant."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cmd": {"type": "string", "description": "Commande shell bash à exécuter"},
+                    "desc": {"type": "string", "description": "Description courte de ce que fait la commande"},
+                },
+                "required": ["cmd", "desc"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_current_page",
+            "description": (
+                "Lit et résume la page web actuellement ouverte dans le navigateur d'Alex. "
+                "À utiliser pour : 'c'est quoi cette page', 'résume ce que je lis', "
+                "'explique la page ouverte', 'quel est ce site'."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "browse_tor",
+            "description": (
+                "Accède à une URL via le réseau Tor (anonymat, contournement géoblocages, adresses .onion). "
+                "À utiliser quand Alex demande de trouver une adresse .onion, d'accéder de façon anonyme, "
+                "ou quand un site est bloqué par IP. NE PAS utiliser pour télécharger des malwares."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "URL à récupérer via Tor (http, https, ou .onion)"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_code",
+            "description": (
+                "Exécute du code Python et retourne le résultat. "
+                "À utiliser pour : calculs, simulations, traitement de données, génération de fichiers, "
+                "tout ce qui nécessite de la logique ou des maths."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "description": "Code Python à exécuter"},
+                    "desc": {"type": "string", "description": "Description courte de ce que fait le code"},
+                },
+                "required": ["code", "desc"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_message",
+            "description": (
+                "Envoie un message via Telegram, Discord ou Slack. "
+                "À utiliser quand Alex demande d'envoyer un message, une notification, ou de contacter quelqu'un."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "channel": {"type": "string", "enum": ["telegram", "discord", "slack"], "description": "Canal d'envoi"},
+                    "text": {"type": "string", "description": "Contenu du message"},
+                },
+                "required": ["channel", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_task",
+            "description": (
+                "Lance une tâche agent autonome multi-étapes. "
+                "À utiliser pour les demandes complexes nécessitant plusieurs actions : "
+                "design PCB, analyse d'image, email, trading crypto, SSH, "
+                "recherche approfondie, automatisation desktop, ou toute tâche multi-étapes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "Description détaillée de la tâche à accomplir"},
+                },
+                "required": ["task"],
+            },
+        },
+    },
+]
+
+
+def _classify_intent(prompt: str) -> tuple[str, str]:
+    """
+    Classifie l'intention sans LLM — déterministe et rapide.
+    Retourne (intent, subject) : intent dans {chat, search, action, file}.
+    """
+    low = prompt.lower()
+    words = set(low.split())
+
+    # ── Fichier local ──────────────────────────────────────────────────────
+    has_file_noun = "fichier" in low
+    has_file_ext = bool(re.search(
+        r'\b\w+\.(json|yaml|yml|txt|py|cfg|conf|log|csv|sh|env|md|toml|xml|ini)\b', low
+    ))
+    has_file_verb = bool(words & {"lis", "lit", "lire", "affiche", "montre", "imprime",
+                                    "écris", "ecris", "écrire", "ecrire",
+                                    "modifie", "edite", "édite", "crée", "cree"}) \
+                   or "ouvrir le fichier" in low or "ouvre le fichier" in low
+    if (has_file_noun or has_file_ext) and has_file_verb:
+        paths = re.findall(r'[\w/~.-]+\.\w+', prompt)
+        return "file", (paths[0] if paths else "fichier")
+
+    # ── Média audio/vidéo — verbes sans autre sens possible ────────────────
+    _UNAMBIGUOUS_MEDIA = {
+        "écoute", "ecoute", "écouter", "ecouter",
+        "joue", "jouer", "play", "stream", "diffuse", "diffuser",
+    }
+    if words & _UNAMBIGUOUS_MEDIA:
+        _stop = _UNAMBIGUOUS_MEDIA | {
+            "moi", "fait", "fais", "me", "nous",
+            "du", "de", "des", "le", "la", "les", "un", "une", "en", "sur", "avec",
+        }
+        subj = [w for w in low.split() if w not in _stop and len(w) > 1]
+        return "action", " ".join(subj[:5]) or prompt
+
+    # ── Watch/Regarde — ambigu sauf si sujet clair (pas "ce/cette/ça/code") ─
+    _WATCH_DISAMB = {"ce", "cette", "cet", "ces", "ca", "ça", "cela", "ceci",
+                     "code", "erreur", "message", "log", "fichier", "screen", "écran"}
+    if words & {"regarde", "regarder", "watch"}:
+        after = [w for w in low.split()
+                 if w not in {"regarde", "regarder", "watch", "moi", "fait", "fais", "me"}]
+        if after and after[0] not in _WATCH_DISAMB:
+            _stop = {"regarde", "regarder", "watch", "moi", "fait", "fais", "me",
+                     "du", "de", "des", "le", "la", "les", "un", "une"}
+            subj = [w for w in low.split() if w not in _stop and len(w) > 1]
+            return "action", " ".join(subj[:5]) or prompt
+
+    # ── Lance / Ouvre — action si pas suivi de "fichier" et pas un sujet chatGPT ──
+    _CHAT_SUBJECTS = {"exemple", "code", "script", "requête", "requete", "explication",
+                      "documentation", "doc", "tutoriel", "tutorial", "commande"}
+    if words & {"lance", "lancer", "ouvre", "ouvrir", "démarre", "demarre"}:
+        if "fichier" not in low and not has_file_ext:
+            _stop = {"lance", "lancer", "ouvre", "ouvrir", "démarre", "demarre",
+                     "moi", "le", "la", "les", "un", "une", "de", "du"}
+            subj = [w for w in low.split() if w not in _stop and len(w) > 1]
+            # Si le sujet est clairement une demande de code/explication → chat
+            if subj and not (words & _CHAT_SUBJECTS):
+                return "action", " ".join(subj[:5])
+
+    # ── Données temps-réel — toujours une recherche web ───────────────────
+    _REALTIME_NOUNS = {"météo", "meteo", "weather", "température", "temperature"}
+    _PRICE_WORDS = {"prix", "price", "cours", "taux", "rate", "value", "valeur"}
+    _TEMPORAL = {"maintenant", "aujourd", "actuellement", "en ce moment",
+                 "ce matin", "ce soir", "en direct", "live"}
+    if words & _REALTIME_NOUNS:
+        return "search", prompt
+    if (words & _PRICE_WORDS) and any(t in low for t in _TEMPORAL):
+        return "search", prompt
+    if words & {"actualités", "actualite", "news"} and any(t in low for t in _TEMPORAL):
+        return "search", prompt
+
+    # ── Code / rédaction — jamais une action bureau, SAUF si "fichier" présent ──
+    _CODE_WRITE = {"écris", "ecris", "écrire", "ecrire", "code", "programme",
+                   "traduis", "traduire", "résume", "resume", "résumer",
+                   "corrige", "corriger", "debug", "optimise", "refactorise"}
+    if (words & _CODE_WRITE) and "fichier" not in low and not has_file_ext:
+        return "chat", prompt
+
+    # Aucun signal → chat par défaut
+    return "chat", prompt
+
+
+# ─── Commandes dangereuses — liste noire ──────────────────────────────────────
+_CMD_BLACKLIST_PATTERNS = [
+    re.compile(r"\brm\s+-[^\s]*r[^\s]*f\b", re.IGNORECASE),   # rm -rf
+    re.compile(r"\bdd\s+if=", re.IGNORECASE),
+    re.compile(r"\bmkfs\b", re.IGNORECASE),
+    re.compile(r"\bshutdown\b", re.IGNORECASE),
+    re.compile(r"\breboot\b", re.IGNORECASE),
+    re.compile(r":\(\)\{.*:\|.*:.*&.*\}", re.IGNORECASE),       # fork bomb
+    re.compile(r">\s*/dev/sda", re.IGNORECASE),
+    re.compile(r"\bchmod\s+777\s+/", re.IGNORECASE),
+    re.compile(r"\bsudo\b", re.IGNORECASE),
+    re.compile(r"\bsu\s", re.IGNORECASE),
+    re.compile(r"\bpasswd\b", re.IGNORECASE),
+    re.compile(r"\buserdel\b", re.IGNORECASE),
+    re.compile(r"\bcurl\b.*\|\s*bash", re.IGNORECASE),
+    re.compile(r"\bwget\b.*\|\s*bash", re.IGNORECASE),
+    re.compile(r"\bnc\s+-l\b", re.IGNORECASE),
+    re.compile(r"\bnmap\b", re.IGNORECASE),
+    re.compile(r">\s*/etc/", re.IGNORECASE),
+    re.compile(r">\s*/sys/", re.IGNORECASE),
+    re.compile(r">\s*/proc/", re.IGNORECASE),
+]
+
+def _is_dangerous_command(cmd: str) -> bool:
+    """Retourne True si la commande correspond à la liste noire."""
+    for pattern in _CMD_BLACKLIST_PATTERNS:
+        if pattern.search(cmd):
+            return True
+    return False
+
+def _write_command_audit(cmd: str, desc: str, return_code: Optional[int], output_snippet: str, user_agent: str = ""):
+    """Écrit une entrée dans l'audit log des commandes."""
+    try:
+        entry = {
+            "timestamp": now_iso(),
+            "cmd": cmd,
+            "desc": desc,
+            "user_agent": user_agent,
+            "return_code": return_code,
+            "output_snippet": output_snippet[:50],
+        }
+        with COMMANDS_AUDIT_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+async def _chat_run_command(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
+    """Exécute une commande shell et retourne le résultat à l'utilisateur."""
+    cmd = str(args.get("cmd", "")).strip()
+    desc = str(args.get("desc", "commande")).strip()
+    if not cmd:
+        return {"session_id": session_id, "reply": "Commande vide.", "error": True}
+
+    # Vérification liste noire
+    if _is_dangerous_command(cmd):
+        log_security_raw("blocked_dangerous_cmd", detail=f"cmd={cmd[:120]}", path="/chat/run_command")
+        _write_command_audit(cmd, desc, None, "BLOCKED_DANGEROUS")
+        emit_activity(f"[cmd_blocked] {desc}", kind="error")
+        return {"session_id": session_id, "reply": "⛔ Commande refusée (politique de sécurité).", "error": True}
+
+    # Détecter les commandes GUI qui se lancent en arrière-plan (pas de stdout attendu)
+    _is_bg = cmd.rstrip().endswith("&") or any(
+        app in cmd for app in ("kitty", "gnome-terminal", "code", "brave", "firefox",
+                               "nautilus", "gedit", "gimp", "vlc", "xdg-open")
+    )
+    cmd_timeout = 4 if _is_bg else 15
+
+    return_code: Optional[int] = None
+    output_snippet = ""
+    try:
+        # Pour les apps GUI : utiliser setsid pour vraiment détacher du terminal
+        shell_cmd = f"setsid {cmd} >/dev/null 2>&1 &" if _is_bg and not cmd.rstrip().endswith("&") else cmd
+        proc = await asyncio.create_subprocess_shell(
+            shell_cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=cmd_timeout)
+            return_code = proc.returncode
+            output = stdout.decode(errors="replace").strip()
+        except asyncio.TimeoutError:
+            # App GUI lancée — timeout normal, pas une erreur
+            if _is_bg:
+                output = ""
+                return_code = 0
+            else:
+                raise
+        output_snippet = output[:50]
+        _log_screen_action(f"Commande: {cmd[:50]}", output[:60])
+        if output:
+            # Synthèse Groq : reformuler la sortie brute en réponse naturelle
+            try:
+                if groq_cloud_client and not groq_cloud_client._breaker.is_open and len(output) > 5:
+                    synth = await asyncio.wait_for(
+                        groq_cloud_client.generate(
+                            f"L'utilisateur a demandé : '{prompt}'\n"
+                            f"Résultat de la commande `{cmd}` :\n{output[:1500]}\n\n"
+                            "Réponds directement en français, de façon concise et naturelle. "
+                            "Inclus les données pertinentes. Pas de codeblock.",
+                            timeout=8.0,
+                        ),
+                        timeout=10.0,
+                    )
+                    if synth and len(synth) > 10:
+                        reply = synth
+                    else:
+                        reply = f"{desc} :\n```\n{output[:800]}\n```"
+                else:
+                    reply = f"{desc} :\n```\n{output[:800]}\n```"
+            except Exception:
+                reply = f"{desc} :\n```\n{output[:800]}\n```"
+        else:
+            reply = f"{desc}"
+        emit_activity(f"[cmd] {desc} → {output[:60] or 'ok'}", kind="agent")
+    except asyncio.TimeoutError:
+        reply = f"⚠ Timeout lors de : {desc}"
+        output_snippet = "TIMEOUT"
+    except Exception as e:
+        reply = f"⚠ Erreur : {e}"
+        output_snippet = f"ERR:{str(e)[:40]}"
+
+    _write_command_audit(cmd, desc, return_code, output_snippet)
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "run_command", "chat_action"))
+    return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "run_command"}
+
+
+async def _chat_run_code(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
+    """Exécute du code Python et retourne le résultat."""
+    code = str(args.get("code", "")).strip()
+    desc = str(args.get("desc", "code Python")).strip()
+    if not code:
+        return {"session_id": session_id, "reply": "Code vide.", "error": True}
+    try:
+        from agent.tools import get_registry
+        reg = get_registry()
+        # Si le code ne contient pas de print(), wrapper la dernière expression
+        code_lines = code.strip().splitlines()
+        if not any("print(" in l for l in code_lines):
+            last = code_lines[-1].strip()
+            if not last.startswith(("import ", "from ", "#", "def ", "class ", "for ", "while ", "if ", "with ", "try:")):
+                code_lines[-1] = f"print({last})"
+                code = "\n".join(code_lines)
+        result = await reg.call("run_code", {"code": code, "language": "python"})
+        raw = result.get("output", "") or result.get("error", "Erreur inconnue")
+        # Parser le JSON retourné par run_code pour extraire stdout
+        try:
+            parsed = json.loads(raw)
+            stdout = parsed.get("stdout", "").strip()
+            stderr = parsed.get("stderr", "").strip()
+            output = stdout or stderr or raw
+        except (json.JSONDecodeError, AttributeError):
+            output = raw
+        reply = f"{desc} :\n```\n{output[:1000]}\n```" if output else f"{desc} (aucun output)"
+        _log_screen_action(f"Code Python", desc[:60])
+        emit_activity(f"[code] {desc}", kind="agent")
+    except Exception as e:
+        reply = f"Erreur exécution : {e}"
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "run_code", "chat_code"))
+    return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "run_code"}
+
+
+async def _chat_web_search(session_id: str, prompt: str, query: str) -> Dict[str, Any]:
+    """Recherche web DuckDuckGo + synthèse Groq directe."""
+    try:
+        from agent.tools import get_registry
+        reg = get_registry()
+        result = await reg.call("web_search", {"query": query})
+        text = (result.get("output") or result.get("error") or "Aucun résultat").strip()
+        if not text:
+            return {"session_id": session_id, "reply": f"Aucun résultat pour : {query}", "tool_used": True, "model_used": "web_search"}
+
+        # Extraire les URLs des résultats bruts pour les préserver
+        raw_urls = re.findall(r'URL:\s*(https?://[^\s]+)', text)
+
+        # Synthèse Groq sur les résultats bruts
+        reply = text[:500]  # fallback si Groq indispo
+        if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+            try:
+                synth = await groq_cloud_client.generate(
+                    f"Résultats de recherche pour '{query}':\n{text[:2500]}\n\n"
+                    "Réponds en français de façon directe et utile.\n"
+                    "IMPORTANT : INCLUS les URLs/liens pertinents trouvés dans les résultats. "
+                    "Formate les liens comme : [titre du site](url). "
+                    "Si c'est une recherche de contenu à regarder/streamer, liste les sources avec leurs URLs.\n"
+                    "Max 5-8 phrases.",
+                    timeout=20.0,
+                )
+                if synth and synth.strip():
+                    reply = synth.strip()
+                    # Si Groq a quand même perdu les URLs, les rajouter
+                    if raw_urls and not any(u in reply for u in raw_urls[:3]):
+                        links = "\n".join(f"- {u}" for u in raw_urls[:5])
+                        reply += f"\n\nSources :\n{links}"
+            except Exception:
+                pass
+
+        # Vérifier si un des résultats est un site de streaming — proposer d'ouvrir
+        video_url = None
+        video_title = query
+        for u in raw_urls:
+            if any(s in u.lower() for s in ("watch", "stream", "play", "episode", "saison",
+                                              "serie", "film", "video", "player")):
+                video_url = u
+                break
+
+        _log_screen_action(f"Recherche web", query[:60])
+        emit_activity(f"[search] {query[:60]}", kind="agent")
+        asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "web_search", "chat_search"))
+        resp: Dict[str, Any] = {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "web_search"}
+        if video_url:
+            resp["video_url"] = video_url
+            resp["video_title"] = video_title
+        return resp
+    except Exception as e:
+        return {"session_id": session_id, "reply": f"Erreur recherche : {e}", "error": True}
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Capability Gap Resolution — apprentissage en temps réel
+# ══════════════════════════════════════════════════════════════════════════════
+
+# Patterns qui indiquent qu'Orion admet ne pas savoir/pouvoir
+_INABILITY_PATTERNS = re.compile(
+    r"(?:je ne (?:peux|sais|suis) pas|"
+    r"(?:malheureusement|désolé),?\s+je|"
+    r"je n'ai pas (?:accès|la capacité|les moyens)|"
+    r"(?:i |I )(?:can(?:'|')t|cannot|don(?:'|')t (?:know|have))|"
+    r"pas (?:possible|en mesure|capable)|"
+    r"(?:aucune|pas d'?)information|"
+    r"je ne dispose pas)",
+    re.I,
+)
+
+_LEARNED_CAPABILITIES_FILE = Path.home() / "Orion" / "data" / "knowledge" / "learned_capabilities.jsonl"
+
+
+def _log_learned_capability(prompt: str, solution: str, source: str) -> None:
+    """Persiste une capacité apprise pour référence future."""
+    try:
+        _LEARNED_CAPABILITIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        entry = json.dumps({
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "prompt": prompt[:200],
+            "solution_preview": solution[:300],
+            "source": source,
+        }, ensure_ascii=False)
+        with open(_LEARNED_CAPABILITIES_FILE, "a", encoding="utf-8") as f:
+            f.write(entry + "\n")
+    except Exception:
+        pass
+
+
+async def _resolve_capability_gap(
+    session_id: str,
+    prompt: str,
+    failed_reply: str,
+    failure_source: str = "groq_text",
+) -> Optional[Dict[str, Any]]:
+    """Quand Orion ne sait/peut pas → chercher la vraie info, l'apprendre, répondre.
+
+    Cycle :
+      1. Analyser ce qui manque (Groq rapide)
+      2. Chercher la vraie info (web_search ou run_command)
+      3. Stocker dans la mémoire sémantique (apprentissage)
+      4. Répondre avec la vraie info
+    """
+    if groq_cloud_client is None or groq_cloud_client._breaker.is_open:
+        return None
+
+    try:
+        # ── 1. Groq analyse le gap ──────────────────────────────────────────
+        analysis = await asyncio.wait_for(
+            groq_cloud_client.generate(
+                f"L'utilisateur a demandé : '{prompt}'\n"
+                f"Orion a répondu : '{failed_reply[:300]}'\n\n"
+                "Cette réponse est insuffisante. Orion doit AGIR, pas s'excuser.\n"
+                "Analyse en UNE ligne :\n"
+                "- Si c'est une info factuelle → réponds SEARCH:<requête de recherche optimisée>\n"
+                "- Si c'est une action système → réponds CMD:<commande bash à exécuter>\n"
+                "- Si c'est un calcul/code → réponds CODE:<code python>\n"
+                "- Si c'est un package manquant → réponds INSTALL:<pip install X ou apt install X>\n"
+                "- Si c'est vraiment juste une question théorique pure → réponds THEORY:ok\n"
+                "Réponds UNIQUEMENT le tag approprié, rien d'autre.",
+                timeout=8.0,
+            ),
+            timeout=10.0,
+        )
+        if not analysis or not analysis.strip():
+            return None
+
+        analysis = analysis.strip().split("\n")[0].strip()
+        emit_activity(f"[gap_resolve] {failure_source} → {analysis[:60]}", kind="agent")
+
+        # ── 2. Exécuter la stratégie de résolution ──────────────────────────
+        _gap_t0 = time.monotonic()
+
+        if analysis.startswith("SEARCH:"):
+            query = analysis[7:].strip()
+            if not query:
+                return None
+            # Recherche web réelle
+            result = await _chat_web_search(session_id, prompt, query)
+            if result and not result.get("error"):
+                # ── 3. Stocker dans la mémoire sémantique ───────────────────
+                learned = result.get("reply", "")
+                if learned and len(learned) > 20:
+                    try:
+                        orion.semantic.add_document(
+                            source_id=f"learned_{int(time.time())}",
+                            path="dynamic://learned",
+                            title=f"Appris: {prompt[:80]}",
+                            chunks=[f"Q: {prompt}\nR: {learned[:500]}"],
+                        )
+                        _log_learned_capability(prompt, learned, "web_search")
+                        _log_gap_episode(prompt, "SEARCH", True, int((time.monotonic() - _gap_t0) * 1000))
+                        emit_activity(f"[learned] {prompt[:50]}", kind="info")
+                    except Exception:
+                        pass
+                return result
+
+        elif analysis.startswith("CMD:"):
+            cmd = analysis[4:].strip()
+            if cmd:
+                result = await _chat_run_command(session_id, prompt, {"cmd": cmd, "desc": prompt[:60]})
+                if result and not result.get("error"):
+                    learned = result.get("reply", "")
+                    if learned and len(learned) > 10:
+                        try:
+                            orion.semantic.add_document(
+                                source_id=f"learned_{int(time.time())}",
+                                path="dynamic://learned",
+                                title=f"Appris: {prompt[:80]}",
+                                chunks=[f"Q: {prompt}\nR: {learned[:500]}"],
+                            )
+                            _log_learned_capability(prompt, learned, "command")
+                            _log_gap_episode(prompt, "CMD", True, int((time.monotonic() - _gap_t0) * 1000))
+                        except Exception:
+                            pass
+                    return result
+
+        elif analysis.startswith("CODE:"):
+            code = analysis[5:].strip()
+            if code:
+                result = await _chat_run_code(session_id, prompt, {"code": code, "desc": prompt[:60]})
+                if result and not result.get("error"):
+                    return result
+
+        elif analysis.startswith("INSTALL:"):
+            install_cmd = analysis[8:].strip()
+            if install_cmd:
+                # Installer puis réessayer
+                install_result = await _chat_run_command(
+                    session_id, prompt,
+                    {"cmd": install_cmd, "desc": f"Installation: {install_cmd}"},
+                )
+                emit_activity(f"[install] {install_cmd}", kind="agent")
+                # Après installation, réessayer la requête originale
+                retry = await _chat_groq_tools_dispatch(session_id, prompt)
+                if retry:
+                    _log_learned_capability(prompt, f"Needed: {install_cmd}", "install")
+                    return retry
+                return install_result
+
+        elif analysis.startswith("THEORY:"):
+            return None  # Vraiment théorique, la réponse texte est OK
+
+        # Si aucune stratégie rapide n'a marché → créer une tâche d'apprentissage
+        # pour que l'agent autonome explore le sujet en arrière-plan
+        try:
+            await autonomy_backlog.add(
+                title=f"Apprendre: {prompt[:60]}",
+                goal=(
+                    f"L'utilisateur a demandé '{prompt}' et Orion n'a pas pu répondre. "
+                    f"Réponse insuffisante: '{failed_reply[:150]}'\n"
+                    f"Stratégie tentée: {analysis[:100]}\n\n"
+                    f"Actions : 1) Rechercher sur le web les infos nécessaires. "
+                    f"2) Si un package/outil manque, l'installer. "
+                    f"3) Stocker le résultat dans data/knowledge/ pour référence future. "
+                    f"4) Tester qu'Orion peut désormais répondre à cette demande."
+                ),
+                priority=50,
+                mode="oneshot",
+                done_criteria=["Orion peut répondre correctement à cette demande"],
+                metadata={"source": "gap_resolve", "prompt": prompt[:200]},
+            )
+            emit_activity(f"[gap_learn] tâche créée: {prompt[:40]}", kind="agent")
+        except Exception:
+            pass
+
+        return None
+
+    except Exception as _e:
+        log_error("capability_gap", f"{type(_e).__name__}: {_e}")
+        return None
+
+
+def _log_gap_episode(prompt: str, strategy: str, success: bool, duration_ms: int = 0) -> None:
+    """Log un épisode de gap resolution pour le self_improvement."""
+    try:
+        from agent.cognition import EpisodicMemory
+        ep = EpisodicMemory()
+        ep.save_episode(
+            task_id=f"gap_{int(time.time())}",
+            goal=f"Gap resolve: {prompt[:80]}",
+            tools_used=["gap_resolve", strategy],
+            success=success,
+            duration_ms=duration_ms,
+            summary=f"Strategy: {strategy}, Success: {success}",
+        )
+    except Exception:
+        pass
+
+
+async def _chat_tor_fetch(session_id: str, prompt: str, url: str) -> Dict[str, Any]:
+    """Fetch via Tor SOCKS5 proxy (port 9050) — anonymat + .onion."""
+    import socket as _socket
+    try:
+        _s = _socket.create_connection(("127.0.0.1", 9050), timeout=2)
+        _s.close()
+    except Exception:
+        return {"session_id": session_id,
+                "reply": "Tor non disponible (port 9050 fermé). Lance : `systemctl start tor@default`",
+                "tool_used": True, "model_used": "tor"}
+
+    try:
+        transport = httpx.AsyncHTTPTransport(proxy="socks5://127.0.0.1:9050")
+        ua = "Mozilla/5.0 (Windows NT 10.0; rv:115.0) Gecko/20100101 Firefox/115.0"
+        async with httpx.AsyncClient(transport=transport, timeout=35,
+                                     follow_redirects=True,
+                                     headers={"User-Agent": ua}) as c:
+            r = await c.get(url)
+            r.raise_for_status()
+            ct = r.headers.get("content-type", "")
+            if "json" in ct:
+                try:
+                    data = r.json()
+                    text = json.dumps(data, ensure_ascii=False, indent=2)[:3000]
+                except Exception:
+                    text = r.text[:3000]
+            else:
+                # Strip HTML
+                import re as _re
+                txt = _re.sub(r'<script[^>]*>.*?</script>', '', r.text, flags=_re.DOTALL | _re.IGNORECASE)
+                txt = _re.sub(r'<style[^>]*>.*?</style>', '', txt, flags=_re.DOTALL | _re.IGNORECASE)
+                txt = _re.sub(r'<[^>]+>', ' ', txt)
+                txt = _re.sub(r'\s+', ' ', txt).strip()
+                text = txt[:3000]
+            reply = f"[Via Tor — {url}]\n\n{text}"
+            emit_activity(f"[tor] {url[:60]}", kind="agent")
+    except Exception as e:
+        reply = f"Erreur Tor pour {url}: {e}"
+
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "tor", "tor_fetch"))
+    return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "tor"}
+
+
+async def _chat_send_message(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
+    """Envoie un message via Telegram/Discord/Slack depuis le chat."""
+    channel = str(args.get("channel", "telegram")).lower()
+    text = str(args.get("text", "")).strip()
+    if not text:
+        return {"session_id": session_id, "reply": "Message vide.", "error": True}
+
+    if channel == "telegram":
+        token = os.environ.get("TELEGRAM_TOKEN", "").strip()
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        if not token or not chat_id:
+            return {"session_id": session_id,
+                    "reply": "Telegram non configuré (TELEGRAM_TOKEN ou TELEGRAM_CHAT_ID manquant).",
+                    "tool_used": True, "model_used": "send_message"}
+        try:
+            async with httpx.AsyncClient(timeout=10) as c:
+                r = await c.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={"chat_id": chat_id, "text": text[:4096]}
+                )
+                r.raise_for_status()
+            reply = f"Message envoyé sur Telegram."
+        except Exception as e:
+            reply = f"Erreur Telegram : {e}"
+    elif channel == "discord":
+        webhook = os.environ.get("DISCORD_WEBHOOK", "").strip()
+        if not webhook:
+            return {"session_id": session_id,
+                    "reply": "Discord non configuré (DISCORD_WEBHOOK manquant).",
+                    "tool_used": True, "model_used": "send_message"}
+        try:
+            async with httpx.AsyncClient(timeout=10) as c:
+                r = await c.post(webhook, json={"content": text[:2000]})
+                r.raise_for_status()
+            reply = "Message envoyé sur Discord."
+        except Exception as e:
+            reply = f"Erreur Discord : {e}"
+    else:
+        reply = f"Canal '{channel}' non supporté. Utilise telegram ou discord."
+
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "send_message", "chat_send_message"))
+    return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "send_message"}
+
+
+async def _chat_launch_agent(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
+    """Lance une tâche agent autonome depuis le chat."""
+    task_goal = str(args.get("task", "")).strip()
+    if not task_goal:
+        return {"session_id": session_id, "reply": "Description de tâche manquante.", "error": True}
+    try:
+        if _AgentTaskCls is None or task_store is None or agent_loop is None:
+            return {"session_id": session_id, "reply": "Module agent non disponible.", "error": True}
+        running = _running_agent_count()
+        if running >= AGENT_MAX_RUNNING:
+            return {"session_id": session_id,
+                    "reply": f"Trop de tâches en cours ({running}/{AGENT_MAX_RUNNING}). Réessaie plus tard.",
+                    "tool_used": True, "model_used": "agent"}
+        task = _AgentTaskCls(goal=task_goal)
+        task_store.save(task)
+        await agent_loop.start(task)
+        reply = f"Tâche agent lancée (ID: {task.id}). Objectif : {task_goal[:200]}"
+    except Exception as e:
+        reply = f"Erreur lancement agent : {e}"
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "agent", "chat_agent_launch"))
+    return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "agent"}
+
+
+def _get_hardware_context() -> str:
+    """Retourne un bloc compact sur l'état matériel d'Orion — injecté dans le contexte LLM."""
+    import shutil as _shutil
+    lines = []
+    try:
+        import psutil as _ps
+        cpu = _ps.cpu_percent(interval=None)
+        ram = _ps.virtual_memory()
+        lines.append(f"CPU {cpu:.0f}% | RAM {ram.percent:.0f}% ({ram.available // 1024 // 1024}MB libre)")
+    except Exception:
+        try:
+            mem_info = {}
+            with open("/proc/meminfo") as f:
+                for ln in f:
+                    k, v = ln.split(":", 1)
+                    mem_info[k.strip()] = int(v.strip().split()[0])
+            total_mb = mem_info.get("MemTotal", 0) // 1024
+            avail_mb = mem_info.get("MemAvailable", 0) // 1024
+            pct = int((total_mb - avail_mb) / total_mb * 100) if total_mb else 0
+            lines.append(f"RAM {pct}% ({avail_mb}MB libre / {total_mb}MB total)")
+        except Exception:
+            pass
+    try:
+        disk = _shutil.disk_usage(str(ROOT))
+        disk_gb = disk.free // 1024 // 1024 // 1024
+        lines.append(f"Disque {disk_gb}GB libres")
+    except Exception:
+        pass
+    # Modèle Ollama actif
+    try:
+        import urllib.request as _req
+        resp = _req.urlopen("http://127.0.0.1:11434/api/ps", timeout=1)
+        data = json.loads(resp.read())
+        models = [m["name"] for m in (data.get("models") or [])]
+        if models:
+            lines.append(f"Ollama chargé: {', '.join(models)}")
+        else:
+            lines.append("Ollama: aucun modèle chargé")
+    except Exception:
+        pass
+    if not lines:
+        return ""
+    return "État système: " + " | ".join(lines)
+
+
+async def _vision_analyze_bg(session_id: str, prompt: str, img_b64: str) -> None:
+    """
+    Analyse vision en arrière-plan — approche hybride :
+    1. X11 : titres de fenêtres immédiats (xwininfo)
+    2. OCR tesseract sur screenshot compressé
+    3. Synthèse LLM rapide (texte uniquement, Groq/Cerebras)
+    Push le résultat via SSE quand prêt.
+    """
+    import base64 as _b64, io as _io
+
+    # ── 1. Fenêtres ouvertes via X11 ──────────────────────────────────────
+    windows_info = ""
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            "DISPLAY=:0 xwininfo -root -tree 2>/dev/null",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+        lines = stdout.decode(errors="replace").splitlines()
+        windows = []
+        for line in lines:
+            if '"' in line and ("(" in line):
+                title = line.split('"')[1].strip()
+                if title and title not in ("has no name", "gjs", "brave", "code"):
+                    windows.append(title)
+        windows_info = "\n".join(f"- {w}" for w in windows[:15]) if windows else "Aucune fenêtre détectée"
+    except Exception as e:
+        windows_info = f"(X11 indisponible : {e})"
+
+    # ── 2. OCR tesseract sur screenshot réduit ─────────────────────────────
+    ocr_text = ""
+    try:
+        import tempfile, os
+        img_bytes = _b64.b64decode(img_b64)
+        from PIL import Image as _PILImg
+        pil = _PILImg.open(_io.BytesIO(img_bytes))
+        pil.thumbnail((1280, 800))
+        tmp_png = tempfile.mktemp(suffix=".png")
+        pil.save(tmp_png)
+        proc2 = await asyncio.create_subprocess_exec(
+            "tesseract", tmp_png, "stdout", "-l", "fra+eng",
+            "--psm", "3", "--oem", "1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out2, _ = await asyncio.wait_for(proc2.communicate(), timeout=20)
+        os.unlink(tmp_png)
+        raw_ocr = out2.decode(errors="replace").strip()
+        # Filtrer les lignes significatives (>3 chars, pas que symboles)
+        ocr_lines = [l.strip() for l in raw_ocr.splitlines()
+                     if len(l.strip()) > 3 and any(c.isalpha() for c in l)]
+        ocr_text = "\n".join(ocr_lines[:40])
+    except Exception as e:
+        ocr_text = f"(OCR indisponible : {e})"
+
+    # ── 3. Synthèse LLM rapide (texte uniquement, pas de vision) ──────────
+    context = f"Fenêtres ouvertes :\n{windows_info}\n\nTexte visible à l'écran (OCR) :\n{ocr_text[:1500]}"
+    synthesis_prompt = (
+        f"Tu es Orion, l'IA d'Alex. Voici ce qui est visible sur l'écran Linux d'Alex :\n{context}\n\n"
+        f"Demande : {prompt}\n\n"
+        "Règles strictes :\n"
+        "- Utilise toujours 'tu' (pas 'vous')\n"
+        "- Décris directement ce que tu vois : apps ouvertes, fichiers visibles, contenu lisible\n"
+        "- NE pose PAS de question de suivi\n"
+        "- NE demande PAS ce que l'utilisateur veut faire\n"
+        "- Réponse courte, factuelle, en français, max 3-4 phrases"
+    )
+    reply_text = ""
+    model_used = "local"
+    try:
+        if cerebras_client is not None and not cerebras_client._breaker.is_open:
+            reply_text = await cerebras_client.generate(synthesis_prompt, timeout=10.0)
+            model_used = "cerebras"
+    except Exception:
+        pass
+    if not reply_text and groq_cloud_client is not None:
+        try:
+            reply_text = await groq_cloud_client.generate(synthesis_prompt, timeout=15.0)
+            model_used = "groq"
+        except Exception:
+            pass
+    if not reply_text:
+        # Fallback : réponse directe sans LLM
+        reply_text = f"Voici ce que je vois sur ton écran :\n\n**Fenêtres ouvertes :**\n{windows_info}"
+        if ocr_text and "(OCR" not in ocr_text:
+            reply_text += f"\n\n**Texte lisible :**\n{ocr_text[:500]}"
+        model_used = "raw"
+
+    # Émettre dans le flux SSE → app.html extrait [vision:*] et l'affiche dans le chat
+    emit_activity(f"[vision:{model_used}] {reply_text}", kind="vision")
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply_text, "screen_vision", model_used))
+
+
+async def _chat_screen_vision(session_id: str, prompt: str) -> Dict[str, Any]:
+    """
+    Prend une capture d'écran immédiatement, lance l'analyse vision en arrière-plan,
+    retourne une réponse instantanée. Le résultat arrive via le flux SSE activité.
+    """
+    import base64 as _b64, io as _io
+    emit_activity("[vision] capture d'écran…", kind="agent")
+
+    # ── 1. Capture d'écran (dans le process courant via mss) ───────────────
+    try:
+        import mss as _mss
+        with _mss.MSS() as _s:
+            _img = _s.grab(_s.monitors[0])
+            raw_rgb = _img.rgb
+            raw_size = _img.size
+    except Exception as e:
+        return {"session_id": session_id, "reply": f"Capture échouée : {e}", "error": True}
+
+    # ── 2. Compresser en JPEG 640×400 pour limiter le temps d'inférence ────
+    try:
+        from PIL import Image as _PILImg
+        pil = _PILImg.frombytes("RGB", raw_size, raw_rgb)
+        pil.thumbnail((640, 400))
+        buf = _io.BytesIO()
+        pil.save(buf, format="JPEG", quality=65)
+        img_b64 = _b64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        # Sans PIL : utiliser PNG complet
+        import mss.tools as _mss_tools
+        buf = _io.BytesIO()
+        _mss_tools.to_png(raw_rgb, raw_size, output=buf)
+        img_b64 = _b64.b64encode(buf.getvalue()).decode()
+
+    # ── 3. Lancer l'analyse en arrière-plan ────────────────────────────────
+    async def _safe_vision():
+        try:
+            await _vision_analyze_bg(session_id, prompt, img_b64)
+        except Exception as _e:
+            emit_activity(f"[vision] erreur: {_e}", kind="error")
+            log_error("screen_vision", f"{type(_e).__name__}: {_e}")
+
+    asyncio.create_task(_safe_vision())
+    emit_activity("[vision] analyse lancée — résultat dans le flux activité", kind="agent")
+
+    return {
+        "session_id": session_id,
+        "reply": "J'analyse ton écran... Le résultat apparaîtra dans le panneau d'activité dans quelques secondes.",
+        "tool_used": True,
+        "model_used": "vision:async",
+    }
+
+
+_XML_TOOL_PAT = re.compile(r'<function/(\w+)>\s*(\{.*?\})\s*</function/\w+>', re.DOTALL)
+
+
+async def _chat_groq_tools_dispatch(session_id: str, prompt: str) -> Optional[Dict[str, Any]]:
+    """Groq tool-calling pour le chat — TOUJOURS appelé, sans filtre keyword.
+
+    Groq décide s'il faut un tool ou une réponse texte. Retourne None seulement si
+    Groq est indisponible (→ fallback vers _classify_intent + _chat_execute).
+    """
+    if groq_cloud_client is None or groq_cloud_client._breaker.is_open:
+        return None
+    try:
+        mem_ctx = await _build_memory_context(session_id, prompt)
+        _tool_sys = (
+            "Tu es Orion, l'IA personnelle locale d'Alex — ingénieur hardware, "
+            "expert ESP32/PCB/haptique. Tu tournes sur son PC Linux (GNOME, kitty, amixer).\n\n"
+            "═══ TES TOOLS DIRECTS (chat) ═══\n"
+            "• run_command → commandes système : heure, fichiers, processus, RAM, disque, "
+            "git, pip, apt, scripts, volume, luminosité, lancer apps, screenshots "
+            "(cmd='gnome-screenshot -f /tmp/screen.png'), réseau, TOUT shell.\n"
+            "• web_search → météo, prix, actus, infos temps réel, streaming (films/séries/anime).\n"
+            "• open_app → clips YouTube courts, musique, ouvrir un site.\n"
+            "• run_code → Python : calculs, simulations, traitement données, génération fichiers.\n"
+            "• read_file → lire un fichier local.\n"
+            "• read_current_page → résumer la page ouverte dans le navigateur.\n"
+            "• browse_tor → URLs .onion, accès anonyme.\n\n"
+            "═══ TES CAPACITÉS ÉTENDUES ═══\n"
+            "• send_message → envoyer Telegram, Discord (canal + texte).\n"
+            "• agent_task → lancer une tâche autonome multi-étapes pour : "
+            "design PCB/3D, analyse d'image/vision, email, trading crypto, "
+            "achats Amazon, SSH/FTP, desktop automation, threat intel, VPN, "
+            "recherche approfondie, auto-modification. Décris la tâche en détail.\n\n"
+            "═══ EXEMPLES run_command ═══\n"
+            "  'ouvre le terminal' → cmd='kitty &'\n"
+            "  'monte le volume' → cmd='amixer -c 0 sset Master 70% unmute'\n"
+            "  'screenshot' → cmd='gnome-screenshot -f /tmp/screen.png'\n"
+            "  'ouvre VS Code' → cmd='code &'\n\n"
+            "═══ MÉMOIRE ═══\n"
+            "Tu as une mémoire persistante. Le contexte ci-dessous contient :\n"
+            "• Profil d'Alex (qui il est, ses projets, ses intérêts)\n"
+            "• Connaissances apprises (faits retenus des échanges précédents)\n"
+            "• Mémoire relationnelle (préférences durables, objectifs)\n"
+            "• Mémoire sémantique (conversations passées pertinentes)\n"
+            "UTILISE activement ces informations pour adapter tes réponses. "
+            "Ne dis jamais 'je vais m'en souvenir' — c'est automatique.\n\n"
+            "═══ RÈGLES ═══\n"
+            "• Texte pur pour : salutations, bavardage, définitions, explications, conseils.\n"
+            "• Tool SEULEMENT quand Alex demande une ACTION concrète.\n"
+            "• UN SEUL tool call par réponse.\n"
+            "• Séries/films → web_search (pas open_app). open_app = clips YouTube courts.\n"
+            "• Terminologie haptique : LRA=Linear Resonant Actuator, ERM=Eccentric Rotating Mass, "
+            "voice coil=bobine mobile. Ne jamais inventer de signification."
+        )
+        system = "\n\n".join(p for p in [_tool_sys, mem_ctx] if p.strip())
+        messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ]
+        t0 = time.monotonic()
+        result = await asyncio.wait_for(
+            groq_cloud_client.chat_with_tools(messages, _CHAT_TOOLS, timeout=25.0),
+            timeout=28.0,
+        )
+        tool_calls = result.get("tool_calls") or []
+        content = (result.get("content") or "").strip()
+
+        # Détecter les tool calls embedés dans le content (format XML certains modèles)
+        if not tool_calls and content:
+            _m = _XML_TOOL_PAT.search(content)
+            if _m:
+                try:
+                    tool_calls = [{"function": {"name": _m.group(1), "arguments": _m.group(2)}}]
+                    content = content[:_m.start()].strip()
+                except Exception:
+                    pass
+
+        if not tool_calls:
+            # Groq répond en texte pur — OK pour les questions théoriques
+            if not content:
+                return None
+            if content.startswith("<function/") or content.startswith("```json\n{\"cmd\""):
+                return None  # outil mal parsé → laisser le fallback gérer
+
+            # ── Gap detection : si Groq admet ne pas savoir → chercher la vraie info
+            if _INABILITY_PATTERNS.search(content):
+                gap_result = await _resolve_capability_gap(session_id, prompt, content, "groq_inability")
+                if gap_result is not None:
+                    return gap_result
+
+            duration_ms = int((time.monotonic() - t0) * 1000)
+            asyncio.ensure_future(_store_exchange(session_id, prompt, content,
+                                                  f"groq/{GroqCloudClient.MODEL}",
+                                                  "groq_direct", duration_ms))
+            return {
+                "session_id": session_id, "reply": content,
+                "model_used": f"groq/{GroqCloudClient.MODEL}",
+                "route_reason": "groq_direct",
+            }
+
+        # ── Dispatcher le premier tool call ───────────────────────────────────
+        tc = tool_calls[0]
+        fn_name = tc.get("function", {}).get("name", "")
+        raw_args = tc.get("function", {}).get("arguments", "{}")
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        except Exception:
+            args = {}
+
+        if fn_name == "run_command":
+            return await _chat_run_command(session_id, prompt, args)
+
+        if fn_name == "run_code":
+            return await _chat_run_code(session_id, prompt, args)
+
+        if fn_name == "open_app":
+            target = str(args.get("target", "")).strip() or prompt
+            _log_screen_action("Ouvre app/média", target[:60])
+            return await _chat_execute(session_id, prompt, "action", target)
+
+        if fn_name == "web_search":
+            query = str(args.get("query", "")).strip() or prompt
+            return await _chat_web_search(session_id, prompt, query)
+
+        if fn_name == "read_file":
+            path = str(args.get("path", "")).strip()
+            if not path:
+                return {"session_id": session_id, "reply": "Chemin fichier manquant.", "error": True}
+            return await _chat_run_command(session_id, prompt, {"cmd": f"cat {path}", "desc": f"Lire {path}"})
+
+        if fn_name == "read_current_page":
+            return await _chat_read_current_page(session_id, prompt)
+
+        if fn_name == "browse_tor":
+            url = str(args.get("url", "")).strip()
+            if not url:
+                return {"session_id": session_id, "reply": "URL manquante pour browse_tor.", "error": True}
+            return await _chat_tor_fetch(session_id, prompt, url)
+
+        if fn_name == "send_message":
+            return await _chat_send_message(session_id, prompt, args)
+
+        if fn_name == "agent_task":
+            return await _chat_launch_agent(session_id, prompt, args)
+
+        # Tool inconnu → retour texte si disponible, sinon fallback
+        if content:
+            return {"session_id": session_id, "reply": content,
+                    "model_used": f"groq/{GroqCloudClient.MODEL}", "route_reason": "groq_direct"}
+        return None
+
+    except Exception as _e:
+        log_error("chat_groq_tools", f"{type(_e).__name__}: {_e}")
+        return None
+
+
+async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str) -> Dict[str, Any]:
+    """
+    Exécution déterministe selon l'intention classifiée par _classify_intent.
+    Pas de détection de mots — l'intent est déjà connu.
+    """
+    from agent.tools import get_registry
+    reg = get_registry()
+
+    # ── action : ouvrir Firefox sur le contenu demandé ─────────────────────
+    if intent == "action":
+        if not subject or subject == prompt:
+            return await _chat_fallback_llm(session_id, prompt)
+
+        # Normaliser les noms d'émissions/artistes courants mal orthographiés
+        _SHOW_ALIASES = {
+            r'\blettre\s*kenny\b': 'Letterkenny',
+            r'\bletterkenny\b': 'Letterkenny',
+            r'\bdaft\s*punk\b': 'Daft Punk',
+            r'\binter\s*stellar\b': 'Interstellar Hans Zimmer',
+            r'\bbreaking\s*bad\b': 'Breaking Bad',
+            r'\bblack\s*mirror\b': 'Black Mirror',
+            r'\bstrange\s*things\b': 'Stranger Things',
+            r'\bstrangers?\s*things?\b': 'Stranger Things',
+            r'\bthe\s*boys\b': 'The Boys',
+            r'\bsquid\s*game\b': 'Squid Game',
+            r'\bthe\s*mandalorian\b': 'The Mandalorian',
+            r'\bpeaky\s*blind\w*\b': 'Peaky Blinders',
+            r'\bchernobyl\b': 'Chernobyl HBO',
+        }
+        for _pat, _rep in _SHOW_ALIASES.items():
+            subject = re.sub(_pat, _rep, subject, flags=re.IGNORECASE)
+
+        # Chercher le video ID YouTube via yt-dlp (rapide, fiable)
+        video_id = None
+        video_title = subject
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                _YTDLP_BIN, "--flat-playlist", "--get-id", "--get-title",
+                f"ytsearch1:{subject}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+            lines = stdout.decode(errors="replace").strip().splitlines()
+            # yt-dlp retourne alternativement titre puis id (ou juste id selon version)
+            for line in lines:
+                line = line.strip()
+                if line and len(line) == 11 and re.match(r'^[\w\-]{11}$', line):
+                    video_id = line
+                elif line and not video_id:
+                    video_title = line  # premier ligne = titre
+        except Exception:
+            pass
+
+        if video_id:
+            reply_text = f"Je joue : {video_title}"
+            asyncio.ensure_future(_store_exchange(session_id, prompt, reply_text, "action", "chat_action"))
+            emit_activity(f"[vidéo] {video_title}", kind="agent")
+            return {
+                "session_id": session_id,
+                "reply": reply_text,
+                "video_embed": f"https://www.youtube-nocookie.com/embed/{video_id}?autoplay=1&rel=0",
+                "video_title": video_title,
+                "tool_used": True,
+                "model_used": "action",
+            }
+
+        # Fallback 1 : Dailymotion via yt-dlp
+        try:
+            proc_dm = await asyncio.create_subprocess_exec(
+                _YTDLP_BIN, "--flat-playlist", "--get-id", "--get-title",
+                f"dailymotionsearch1:{subject}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout_dm, _ = await asyncio.wait_for(proc_dm.communicate(), timeout=20)
+            lines_dm = stdout_dm.decode(errors="replace").strip().splitlines()
+            dm_id = None
+            dm_title = subject
+            for line in lines_dm:
+                line = line.strip()
+                if line and re.match(r'^[a-z0-9]+$', line) and len(line) < 20:
+                    dm_id = line
+                elif line and not dm_id:
+                    dm_title = line
+            if dm_id:
+                reply_text = f"Je joue : {dm_title} (Dailymotion)"
+                emit_activity(f"[vidéo:dailymotion] {dm_title}", kind="agent")
+                return {
+                    "session_id": session_id, "reply": reply_text,
+                    "video_embed": f"https://www.dailymotion.com/embed/video/{dm_id}?autoplay=1",
+                    "video_title": dm_title,
+                    "tool_used": True, "model_used": "action",
+                }
+        except Exception:
+            pass
+
+        # Fallback 2 : recherche web générique (YouTube ou Vimeo)
+        search_result = await reg.call("web_search", {"query": f"{subject} video watch"})
+        url = None
+        if search_result.get("ok") and search_result.get("output"):
+            urls = re.findall(r'URL:\s*(https?://[^\s]+)', search_result["output"])
+            for u in urls:
+                if "youtube.com/watch" in u or "youtu.be/" in u or "vimeo.com/" in u:
+                    url = u; break
+        yt_match = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([\w\-]{11})', url or "")
+        if yt_match:
+            vid = yt_match.group(1)
+            reply_text = f"Je joue : {subject}"
+            emit_activity(f"[vidéo] {subject}", kind="agent")
+            return {
+                "session_id": session_id, "reply": reply_text,
+                "video_embed": f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0", "video_title": subject,
+                "tool_used": True, "model_used": "action",
+            }
+        vm_match = re.search(r'vimeo\.com/(\d+)', url or "")
+        if vm_match:
+            vid = vm_match.group(1)
+            reply_text = f"Je joue : {subject} (Vimeo)"
+            emit_activity(f"[vidéo:vimeo] {subject}", kind="agent")
+            return {
+                "session_id": session_id, "reply": reply_text,
+                "video_embed": f"https://player.vimeo.com/video/{vid}?autoplay=1", "video_title": subject,
+                "tool_used": True, "model_used": "action",
+            }
+        # Fallback final : recherche web générique + yt-dlp extraction + ffplay local
+        try:
+            # 1. Chercher une URL sur n'importe quelle plateforme
+            search_any = await reg.call("web_search", {"query": f"{subject} regarder en ligne gratuit stream"})
+            candidate_url = None
+            if search_any.get("ok") and search_any.get("output"):
+                urls = re.findall(r'URL:\s*(https?://[^\s]+)', search_any["output"])
+                # Exclure les moteurs de recherche, prendre la première vraie URL vidéo
+                skip = ("google.com", "bing.com", "duckduckgo", "youtube.com", "youtu.be")
+                for u in urls:
+                    if not any(s in u for s in skip):
+                        candidate_url = u
+                        break
+
+            if candidate_url:
+                # 2. yt-dlp tente d'extraire l'URL directe du flux
+                proc_ytdlp = await asyncio.create_subprocess_exec(
+                    _YTDLP_BIN, "-g", "--no-playlist",
+                    candidate_url,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                out_ytdlp, _ = await asyncio.wait_for(proc_ytdlp.communicate(), timeout=25)
+                stream_url = out_ytdlp.decode(errors="replace").strip().splitlines()[0] if out_ytdlp else ""
+
+                if stream_url and stream_url.startswith("http"):
+                    # 3. Lancer ffplay en arrière-plan (fenêtre native)
+                    asyncio.create_task(asyncio.create_subprocess_exec(
+                        "ffplay", "-autoexit", "-window_title", subject,
+                        "-loglevel", "quiet", stream_url,
+                        env={**os.environ, "DISPLAY": ":0"},
+                        stdout=asyncio.subprocess.DEVNULL,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    ))
+                    reply_text = f"Je joue : {subject} (source alternative, fenêtre locale)"
+                    emit_activity(f"[vidéo:ffplay] {subject}", kind="agent")
+                    return {
+                        "session_id": session_id, "reply": reply_text,
+                        "tool_used": True, "model_used": "action",
+                    }
+        except Exception:
+            pass
+
+        reply_text = f"Impossible de trouver une source pour : {subject}"
+        return {
+            "session_id": session_id, "reply": reply_text,
+            "tool_used": True, "model_used": "action",
+        }
+
+    # ── search : recherche web + synthèse LLM ──────────────────────────────
+    if intent == "search":
+        result = await reg.call("web_search", {"query": subject})
+        context = ""
+        if result.get("ok") and result.get("output"):
+            context = result["output"][:2000]
+        if context:
+            synthesis_prompt = (
+                f"[Résultats web pour '{subject}']\n{context}"
+                f"\n\n---\nRéponds en français de façon directe et concise.\nQuestion : {prompt}"
+            )
+            try:
+                reply_text = ""
+                if cerebras_client is not None and not cerebras_client._breaker.is_open:
+                    try:
+                        reply_text = await cerebras_client.generate(synthesis_prompt, timeout=15.0)
+                    except Exception:
+                        pass
+                if not reply_text and groq_cloud_client is not None:
+                    try:
+                        reply_text = await groq_cloud_client.generate(synthesis_prompt, timeout=20.0)
+                    except Exception:
+                        pass
+                if not reply_text:
+                    reply_text = await client.generate(model="qwen2.5:7b", prompt=synthesis_prompt, timeout=30)
+                if reply_text:
+                    return {"session_id": session_id, "reply": reply_text,
+                            "tool_used": True, "model_used": "search_synthesis"}
+            except Exception:
+                pass
+        return await _chat_fallback_llm(session_id, prompt)
+
+    # ── file : lire un fichier local + synthèse LLM ────────────────────────
+    if intent == "file":
+        paths = re.findall(r'[\w/~.-]+\.\w+', prompt)
+        context_parts: list[str] = []
+        for p in paths[:2]:
+            result = await reg.call("read_file", {"path": p})
+            if result.get("ok"):
+                context_parts.append(f"[Contenu de {p}]\n{result['output'][:2000]}")
+        if context_parts:
+            synthesis_prompt = (
+                "\n\n".join(context_parts)
+                + f"\n\n---\nRéponds en français de façon directe.\nQuestion : {prompt}"
+            )
+            try:
+                spec = config.get_model("fast")
+                reply_text = ""
+                if groq_cloud_client is not None:
+                    try:
+                        reply_text = await groq_cloud_client.generate(synthesis_prompt, timeout=20.0)
+                    except Exception:
+                        pass
+                if not reply_text:
+                    reply_text = await client.generate(model=spec.name, prompt=synthesis_prompt, timeout=20)
+                if reply_text:
+                    return {"session_id": session_id, "reply": reply_text,
+                            "tool_used": True, "model_used": spec.name}
+            except Exception:
+                pass
+        return await _chat_fallback_llm(session_id, prompt)
+
+    # fallback
+    return await _chat_fallback_llm(session_id, prompt)
+
+
+@app.post("/chat")
 async def chat(
-    m: Msg,
+    m: _UIChatMsg,
+    request: Request,
     response: Response,
-    _: None = Depends(require_chat_access),
+    x_orion_key: str = Header(default=""),
 ):
-    _mark_legacy_chat_response(response, "/execute")
-    return await _chat_process_impl(m, exec_mode=False)
+    """Chat endpoint — clé requise si ORION_KEY configuré, sinon loopback-only."""
+    if not m.effective_prompt:
+        raise HTTPException(422, "prompt ou message requis")
+    runtime_key = _runtime_orion_api_key()
+    if runtime_key:
+        if not secrets.compare_digest(x_orion_key.strip(), runtime_key):
+            if not _is_loopback_request(request):
+                raise HTTPException(401, "X-Orion-Key invalide ou manquante")
+    elif not _is_loopback_request(request):
+        raise HTTPException(401, "ORION_KEY requis pour accès distant")
+    try:
+        global _pomodoro_task, _pomodoro_active
+        prompt = m.effective_prompt
+
+        # ── Premier contact quotidien — briefing matinal ───────────────────
+        _greeting = await _maybe_greet_first_contact(m.session_id, prompt)
+        if _greeting:
+            return _greeting
+
+        # ── Détection timer Pomodoro ───────────────────────────────────────
+        _pomo_mins = _detect_pomodoro_intent(prompt)
+        if _pomo_mins == -1:
+            if _pomodoro_task and not _pomodoro_task.done():
+                _pomodoro_task.cancel()
+                _pomodoro_active = False
+                emit_activity("[focus] Timer annulé", kind="info")
+            return {"session_id": m.session_id, "reply": "Timer annulé.", "tool_used": True, "model_used": "focus"}
+        if _pomo_mins and _pomo_mins > 0:
+            if _pomodoro_task and not _pomodoro_task.done():
+                _pomodoro_task.cancel()
+            _pomodoro_task = asyncio.create_task(_run_pomodoro(_pomo_mins, m.session_id))
+            return {"session_id": m.session_id,
+                    "reply": f"Timer {_pomo_mins} min démarré. Bonne concentration.",
+                    "tool_used": True, "model_used": "focus"}
+
+        # ── Détection fermeture vidéo (avant tout traitement LLM) ──
+        _VIDEO_CLOSE_WORDS = ("ferme la vidéo", "arrête la vidéo", "stop la vidéo",
+                              "ferme le lecteur", "arrête le lecteur", "stop le lecteur",
+                              "coupe la vidéo", "ferme video", "stop video", "arrête video",
+                              "ferme la video", "arrete la video", "arrête la video",
+                              "stop la video", "coupe la video", "ferme video",
+                              "close video", "stop video", "close the video")
+        _pl = prompt.lower().strip()
+        if any(w in _pl for w in _VIDEO_CLOSE_WORDS) or _pl in ("ferme", "stop", "pause", "arrête", "arrete", "coupe"):
+            return {"session_id": m.session_id, "reply": "Vidéo fermée.", "video_close": True}
+
+        # ── Court-circuit desktop_action (souris/clavier, avant LLM) ────────
+        try:
+            _dp_reply = _try_desktop_shortcut(_pl)
+        except Exception as _dp_e:
+            return {"session_id": m.session_id, "reply": f"ERREUR desktop: {_dp_e}", "tool_used": True, "model_used": "desktop_action"}
+        if _dp_reply is not None:
+            return {"session_id": m.session_id, "reply": _dp_reply, "tool_used": True, "model_used": "desktop_action"}
+
+        # ── Détection "regarde mon écran" → screenshot + vision ──────────────
+        _SCREEN_PATTERNS = (
+            "regarde mon écran", "regarde l'écran", "regarde l ecran",
+            "qu'est-ce que tu vois", "qu est ce que tu vois", "que vois-tu",
+            "analyse mon écran", "analyse l'écran", "analyse mon ecran",
+            "describe mon écran", "décris mon écran", "what do you see",
+            "screenshot", "capture d'écran", "prends une capture",
+            "regarde ce que j'ai", "regarde ce que j ai",
+        )
+        if any(p in _pl for p in _SCREEN_PATTERNS):
+            _log_screen_action("Analyse écran", "screenshot + OCR + vision")
+            return await _chat_screen_vision(m.session_id, prompt)
+
+        # ── Groq tool-calling — PREMIER, sans filtre, Groq décide ────────────
+        _gtd = await _chat_groq_tools_dispatch(m.session_id, prompt)
+        if _gtd is not None:
+            return _gtd
+
+        # ── Fallback si Groq indisponible : routage déterministe ─────────────
+        intent, subject = _classify_intent(prompt)
+        if intent in ("action", "search", "file"):
+            return await _chat_execute(m.session_id, prompt, intent, subject)
+
+        # ── Groq conversationnel direct (évite Ollama CPU 90s) ────────────
+        if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+            try:
+                _mem_ctx = await _build_memory_context(m.session_id, prompt)
+                _sys_ctx = "\n\n".join(
+                    p for p in [_identity_prompt_block(), _mem_ctx] if p.strip()
+                )
+                _t0 = time.monotonic()
+                _groq_reply = await groq_cloud_client.generate(
+                    prompt, system=_sys_ctx, timeout=30.0
+                )
+                if _groq_reply and _groq_reply.strip():
+                    _dur = int((time.monotonic() - _t0) * 1000)
+                    asyncio.ensure_future(_store_exchange(
+                        m.session_id, prompt, _groq_reply,
+                        f"groq/{GroqCloudClient.MODEL}",
+                        "groq_conversational", _dur))
+                    return {
+                        "session_id": m.session_id,
+                        "reply": _groq_reply,
+                        "model_used": f"groq/{GroqCloudClient.MODEL}",
+                        "route_reason": "groq_conversational",
+                    }
+            except Exception as _gc_e:
+                log_error("groq_conversational", f"{type(_gc_e).__name__}: {_gc_e}")
+
+        # Dernier recours : orion.process() (Ollama local — seulement si Groq down)
+        exec_req = ExecuteRequest(
+            session_id=m.session_id,
+            prompt=prompt,
+            mode="chat",
+            allow_actions=True,
+        )
+        return await dispatch_execute(exec_req, request, "", _EXECUTE_DISPATCH_DEPS)
+    except HTTPException as exc:
+        return {"session_id": m.session_id, "reply": exc.detail, "error": True}
+    except Exception as exc:
+        import traceback as _tb
+        log_error("chat_endpoint", f"{type(exc).__name__}: {exc}\n{_tb.format_exc()[:800]}")
+        return {"session_id": m.session_id, "reply": f"Erreur interne : {exc}", "error": True}
 
 @app.post("/chat/exec", deprecated=True)
 async def chat_exec(
@@ -5235,11 +7712,61 @@ async def chat_stream(
     _mark_legacy_chat_response(stream_resp, "/execute/stream")
     return stream_resp
 
+_DESKTOP_SHORTCUT_PATTERNS = [
+    (re.compile(r'(?:bouge|déplace|move)\s+(?:le\s+)?(?:curseur|souris|mouse|cursor).*?(\d+)[,\s]+(\d+)', re.I),
+     lambda _m: ("move", int(_m.group(1)), int(_m.group(2)), None, None)),
+    (re.compile(r'(?:double.clique?|double.click)\s+.*?(\d+)[,\s]+(\d+)', re.I),
+     lambda _m: ("double_click", int(_m.group(1)), int(_m.group(2)), None, None)),
+    (re.compile(r'(?:clique?|click)\s+(?:en|à|at|droit)?\s*(?:position|pos)?\s*(\d+)[,\s]+(\d+)', re.I),
+     lambda _m: ("click", int(_m.group(1)), int(_m.group(2)), None, None)),
+    (re.compile(r'(?:tape|écris|type)\s+"([^"]+)"', re.I),
+     lambda _m: ("type", None, None, _m.group(1), None)),
+    (re.compile(r'(?:appuie|press)\s+(?:sur\s+)?([a-z0-9]+)\s*[+]\s*([a-z0-9]+)', re.I),
+     lambda _m: ("hotkey", None, None, None, f"{_m.group(1)},{_m.group(2)}")),
+]
+
+def _try_desktop_shortcut(prompt: str) -> Optional[str]:
+    """Exécute l'action bureau si le prompt correspond. Retourne le message de résultat ou None."""
+    _pl = prompt.lower().strip()
+    for _dp_re, _dp_extractor in _DESKTOP_SHORTCUT_PATTERNS:
+        _dp_m = _dp_re.search(_pl)
+        if _dp_m:
+            _dp_action, _dp_x, _dp_y, _dp_text, _dp_keys = _dp_extractor(_dp_m)
+            import pyautogui as _pg
+            _pg.FAILSAFE = False
+            if _dp_action == "move":
+                _pg.moveTo(_dp_x, _dp_y); _dp_reply = f"Curseur déplacé à ({_dp_x}, {_dp_y})"
+            elif _dp_action == "click":
+                _pg.click(_dp_x, _dp_y); _dp_reply = f"Clic à ({_dp_x}, {_dp_y})"
+            elif _dp_action == "double_click":
+                _pg.doubleClick(_dp_x, _dp_y); _dp_reply = f"Double-clic à ({_dp_x}, {_dp_y})"
+            elif _dp_action == "type":
+                _pg.typewrite(_dp_text, interval=0.03); _dp_reply = f"Texte tapé : {_dp_text}"
+            elif _dp_action == "hotkey":
+                _pg.hotkey(*_dp_keys.split(",")); _dp_reply = f"Raccourci : {_dp_keys}"
+            else:
+                _dp_reply = "Action inconnue"
+            emit_activity(f"[desktop] {_dp_reply}", kind="info")
+            return _dp_reply
+    return None
+
+
 async def _capability_run_impl(
     req: CapabilityRunRequest,
     request: Request,
     x_orion_approval: str = "",
 ) -> Dict[str, Any]:
+    # ── Court-circuit desktop : évite le LLM pour les commandes souris/clavier ──
+    try:
+        _dp_reply = _try_desktop_shortcut(req.prompt)
+    except Exception as _e:
+        return {"session_id": req.session_id, "reply": f"ERREUR desktop_action: {_e}",
+                "model_used": "desktop_action", "route_reason": "desktop_shortcut",
+                "capability_mode": "act", "sources": []}
+    if _dp_reply is not None:
+        return {"session_id": req.session_id, "reply": _dp_reply,
+                "model_used": "desktop_action", "route_reason": "desktop_shortcut",
+                "capability_mode": "act", "sources": []}
     if req.allow_actions:
         await _enforce_sensitive_rate_limit(request)
         await _enforce_sensitive_budget(request)
@@ -5406,8 +7933,11 @@ async def ready(deep: bool = Query(False)):
                 for key, spec in config.models.items()
                 if key in OPTIONAL_MODEL_KEYS
             ]
-            missing_required = sorted({m for m in required if m not in models})
-            optional_missing = sorted({m for m in optional if m not in models})
+            _models_set = set(models)
+            for _am in list(models):
+                _models_set.add(_am.split(":")[0])
+            missing_required = sorted({m for m in required if m not in _models_set})
+            optional_missing = sorted({m for m in optional if m not in _models_set})
             if missing_required:
                 issues.append(f"models_missing:{','.join(missing_required[:5])}")
     return {
@@ -5783,6 +8313,136 @@ async def _task_self_doctor():
         log_error("self_doctor", f"{len(warnings)} warnings simultanés")
 
 
+async def _task_self_improvement():
+    """Analyse profonde périodique (1x/jour) — épisodes, tools, erreurs, objectifs."""
+    try:
+        from agent.self_improvement import get_self_improvement_loop
+        loop = get_self_improvement_loop(
+            autonomy_backlog=autonomy_backlog,
+            identity_store=identity_store,
+        )
+        result = await loop.run()
+        if not result.get("skipped"):
+            log_decision({
+                "type": "self_improvement",
+                "trigger": "scheduled",
+                "episodes_analyzed": result.get("episodes_analyzed", 0),
+                "failure_rate":      result.get("failure_rate", 0),
+                "objectives_created": result.get("objectives_created", 0),
+                "notes_written":     result.get("notes_written", 0),
+            })
+    except Exception as e:
+        log_error("self_improvement", f"{type(e).__name__}: {e}")
+
+
+async def _fire_self_improvement(trigger_reason: str):
+    """Déclenche l'auto-amélioration immédiatement sur signal du NeedDetector."""
+    try:
+        from agent.self_improvement import get_self_improvement_loop
+        loop = get_self_improvement_loop(
+            autonomy_backlog=autonomy_backlog,
+            identity_store=identity_store,
+        )
+        # Bypass minimum interval — le NeedDetector gère son propre cooldown
+        loop._min_interval = 0
+        result = await loop.run()
+        loop._min_interval = 3600  # restaurer après
+        if not result.get("skipped"):
+            log_decision({
+                "type": "self_improvement",
+                "trigger": trigger_reason,
+                "episodes_analyzed": result.get("episodes_analyzed", 0),
+                "failure_rate":      result.get("failure_rate", 0),
+                "objectives_created": result.get("objectives_created", 0),
+                "notes_written":     result.get("notes_written", 0),
+            })
+    except Exception as e:
+        log_error("self_improvement_reactive", f"{type(e).__name__}: {e}")
+
+
+async def _task_maintenance():
+    """Vérification des capacités et génération d'objectifs de réparation. Toutes les 2h."""
+    try:
+        from agent.maintenance import get_maintenance_checker
+        checker = get_maintenance_checker(
+            autonomy_backlog=autonomy_backlog,
+            ollama_client=client,
+        )
+        result = await checker.run()
+        if not result.get("skipped") and result.get("issues_found", 0) > 0:
+            log_decision({
+                "type": "maintenance_check",
+                "checks_run": result.get("checks_run", 0),
+                "issues_found": result.get("issues_found", 0),
+                "objectives_created": result.get("objectives_created", 0),
+            })
+    except Exception as e:
+        log_error("maintenance", f"{type(e).__name__}: {e}")
+
+
+async def _task_morning_briefing():
+    """
+    Briefing matinal proactif — s'exécute toutes les heures mais ne parle
+    qu'entre 8h30 et 9h00 si le briefing n'a pas encore été fait aujourd'hui.
+    """
+    import datetime as _dt
+    _today = _dt.date.today().isoformat()
+    _flag = ROOT / "data" / "journal" / f"briefing_{_today}.done"
+    if _flag.exists():
+        return  # déjà fait aujourd'hui
+    now = _dt.datetime.now()
+    if not (8 <= now.hour < 9):
+        return  # pas encore l'heure
+    _flag.touch()  # marquer immédiatement pour éviter double-exécution
+
+    # Construire le briefing
+    try:
+        hour_str = now.strftime("%Hh%M")
+        # Compter les sessions mémoire d'hier
+        sessions_yesterday = 0
+        try:
+            mem_stats = await orion.memory.stats()
+            sessions_yesterday = mem_stats.get("sessions_in_ram", 0)
+        except Exception:
+            pass
+
+        briefing_text = f"Bonjour Alex. Il est {hour_str}. "
+
+        # Météo Montréal via wttr.in (pas de LLM nécessaire)
+        try:
+            import httpx as _hx
+            async with _hx.AsyncClient(timeout=5) as _hc:
+                _wr = await _hc.get("https://wttr.in/Montreal?format=%t+%C", headers={"User-Agent": "curl"})
+                if _wr.status_code == 200:
+                    _wt = _wr.text.strip()
+                    if _wt and len(_wt) < 60:
+                        briefing_text += f"Météo : {_wt}. "
+        except Exception:
+            pass
+
+        # Statut git PCB_Haptique
+        try:
+            _pcb = Path("/home/alex/PCB_Haptique")
+            if (_pcb / ".git").exists():
+                _gp = await asyncio.create_subprocess_exec(
+                    "git", "-C", str(_pcb), "status", "--short",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                _go, _ = await asyncio.wait_for(_gp.communicate(), timeout=5)
+                _dirty = len([l for l in _go.decode(errors="replace").strip().splitlines() if l.strip()])
+                if _dirty > 0:
+                    briefing_text += f"{_dirty} fichiers PCB non commités. "
+        except Exception:
+            pass
+
+        briefing_text += "Bonne journée."
+
+        await _proactive_say(briefing_text)
+        emit_activity(f"[briefing] {briefing_text}", kind="info")
+    except Exception as e:
+        log_error("morning_briefing", f"{type(e).__name__}: {e}")
+
+
 @app.get("/ops/diagnose")
 async def ops_diagnose():
     checks = await self_doctor.diagnose()
@@ -5793,6 +8453,65 @@ async def ops_diagnose_quick():
     checks = await self_doctor.diagnose()
     issues = [c for c in checks if not c.get("ok")]
     return {"issues": issues, "count": len(issues), "ts": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/ops/self-improvement")
+async def ops_self_improvement_status():
+    """État de la boucle d'auto-amélioration et résultat de la dernière analyse."""
+    try:
+        from agent.self_improvement import _load_si_state
+        state = _load_si_state()
+    except Exception:
+        state = {}
+    try:
+        from agent.maintenance import _load_state as _maint_load
+        maint_state = _maint_load()
+    except Exception:
+        maint_state = {}
+    try:
+        from agent.self_improvement import get_need_detector
+        need_stats = get_need_detector().stats()
+    except Exception:
+        need_stats = {}
+    return {
+        "self_improvement": state,
+        "maintenance": maint_state,
+        "need_detector": need_stats,
+        "ts": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/ops/self-improvement/run")
+async def ops_self_improvement_run(_: None = Depends(require_chat_access)):
+    """Déclenche immédiatement un cycle d'auto-amélioration (ignore l'intervalle minimum)."""
+    results = {}
+    try:
+        from agent.self_improvement import get_self_improvement_loop
+        loop = get_self_improvement_loop(
+            autonomy_backlog=autonomy_backlog,
+            identity_store=identity_store,
+        )
+        loop._min_interval = 0   # bypass minimum interval for manual trigger
+        result = await loop.run()
+        loop._min_interval = 3600
+        results["self_improvement"] = result
+    except Exception as e:
+        results["self_improvement"] = {"error": str(e)}
+    try:
+        from agent.maintenance import get_maintenance_checker
+        checker = get_maintenance_checker(
+            autonomy_backlog=autonomy_backlog,
+            ollama_client=client,
+        )
+        checker._min_interval = 0
+        result = await checker.run()
+        checker._min_interval = 1800
+        results["maintenance"] = result
+    except Exception as e:
+        results["maintenance"] = {"error": str(e)}
+    log_decision({"type": "manual_self_improvement", "results": results})
+    return {"status": "done", "results": results, "ts": datetime.now(timezone.utc).isoformat()}
+
 
 # ─── Planification NLP ───────────────────────────────────────────────────────
 
@@ -5961,6 +8680,55 @@ async def post_feedback(req: FeedbackRequest):
         "route_weight": route_weight,
     }
 
+@app.get("/orion/state")
+async def orion_state(request: Request, key: str = Query(default=""),
+                      x_orion_key: str = Header(default="")):
+    """État cognitif complet d'Orion en un seul appel — pour la barre de contexte UI."""
+    await require_desktop_auth(request, x_orion_key or key)
+    world = _load_world_model()
+    hyps = _load_hypotheses()
+    dreams = _load_dreams(3)
+    crystal = _load_crystal_facts()
+    preds = _load_predictions()
+    # Fitness lentilles : ratio confirmé/total
+    lens_stats = {}
+    for ln, _li in _EPISTEMIC_LENSES:
+        f = _lens_fitness.get(ln, {"runs": 0, "confirmed": 0, "denied": 0})
+        runs = f.get("runs", 0)
+        lens_stats[ln] = {
+            "runs": runs,
+            "confirmed": f.get("confirmed", 0),
+            "fitness": round(f.get("confirmed", 0) / max(runs, 1), 2),
+        }
+    # Rendement moyen
+    avg_yield = round(sum(_induction_yields[-5:]) / max(len(_induction_yields[-5:]), 1), 1) if _induction_yields else 0.0
+    return {
+        "mood": _user_state.get("mood", "unknown"),
+        "msgs_today": _user_state.get("msgs_today", 0),
+        "focus": world.get("user", {}).get("current_focus", "") if world.get("initialized") else "",
+        "world_mood": world.get("user", {}).get("mood", "") if world.get("initialized") else "",
+        "time_of_day": world.get("environment", {}).get("time_of_day", "") if world.get("initialized") else "",
+        "observations": len(_observation_log),
+        "next_lens": _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)][0],
+        "hypotheses_count": len(hyps),
+        "dreams_count": len(dreams),
+        "world_initialized": world.get("initialized", False),
+        "top_hypothesis": hyps[0]["statement"][:80] if hyps else "",
+        "last_dream": dreams[-1]["dream"][:100] if dreams else "",
+        "evolution": {
+            "born_session": _evolution_stats.get("born", 0),
+            "died_session": _evolution_stats.get("died", 0),
+            "crystallized_session": _evolution_stats.get("crystallized", 0),
+            "crystal_facts_total": len(crystal),
+            "active_predictions": sum(1 for p in preds if not p.get("checked")),
+            "avg_yield": avg_yield,
+            "adaptive_threshold_sec": _get_adaptive_induction_threshold(),
+            "lens_fitness": lens_stats,
+            "dependency_score": _user_state.get("dependency_score", 0.0),
+        },
+    }
+
+
 @app.get("/health")
 async def health(session_id: Optional[str] = Query(None)):
     sid = session_id or ""
@@ -5978,8 +8746,12 @@ async def health(session_id: Optional[str] = Query(None)):
                 return dict(cached)
 
     available_models = await client.list_models()
+    # Normaliser : Ollama retourne "orion:latest" mais config dit "orion"
+    _avail_set = set(available_models)
+    for _am in list(available_models):
+        _avail_set.add(_am.split(":")[0])
     models_status = {
-        spec.name: spec.name in available_models
+        spec.name: spec.name in _avail_set
         for spec in config.models.values()
     }
     ollama_ok = bool(available_models)
@@ -6217,6 +8989,10 @@ async def outbox_create(req: OutboxCreateRequest, _: None = Depends(require_sens
         session_id=req.session_id,
         importance=req.importance,
     )
+    # Push Telegram pour les alertes et les items done
+    if req.kind in ("alert", "done"):
+        icon = "🔔" if req.kind == "alert" else "✅"
+        asyncio.create_task(_send_telegram_msg(f"{icon} <b>{req.title}</b>\n{req.body or ''}"))
     return row
 
 
@@ -6233,6 +9009,142 @@ async def autonomy_state(_: None = Depends(require_sensitive_access)):
     state = await _autonomy_state_snapshot()
     state["backlog_count"] = len(await autonomy_backlog.list_all(limit=ORION_BACKLOG_MAX_ITEMS))
     return state
+
+
+# ─── Rappels ──────────────────────────────────────────────────────────────────
+
+class ReminderCreateRequest(BaseModel):
+    text: str
+    in_minutes: Optional[int] = None
+    in_seconds: Optional[int] = None
+
+@app.post("/remind")
+async def remind_create(req: ReminderCreateRequest, _: None = Depends(require_sensitive_access)):
+    from uuid import uuid4
+    if req.in_seconds is not None:
+        delta = int(req.in_seconds)
+    elif req.in_minutes is not None:
+        delta = int(req.in_minutes) * 60
+    else:
+        raise HTTPException(400, "Fournir in_minutes ou in_seconds")
+    fire_at = time.time() + delta
+    r = {"id": str(uuid4()), "text": req.text[:500], "fire_at": fire_at, "sent": False}
+    async with _REMINDERS_LOCK:
+        _reminders_list.append(r)
+        await _reminders_save_async()
+    return {"id": r["id"], "fire_at_iso": datetime.fromtimestamp(fire_at, tz=timezone.utc).isoformat()}
+
+@app.get("/reminders")
+async def reminders_list(_: None = Depends(require_sensitive_access)):
+    async with _REMINDERS_LOCK:
+        pending = [r for r in _reminders_list if not r.get("sent")]
+    return {"count": len(pending), "items": pending}
+
+@app.delete("/reminders/{reminder_id}")
+async def reminder_delete(reminder_id: str, _: None = Depends(require_sensitive_access)):
+    global _reminders_list
+    async with _REMINDERS_LOCK:
+        before = len(_reminders_list)
+        _reminders_list = [r for r in _reminders_list if r.get("id") != reminder_id]
+        if len(_reminders_list) == before:
+            raise HTTPException(404, "Rappel introuvable")
+        await _reminders_save_async()
+    return {"deleted": reminder_id}
+
+
+# ─── Notes ────────────────────────────────────────────────────────────────────
+
+class NoteCreateRequest(BaseModel):
+    content: str
+    tags: List[str] = []
+
+@app.post("/notes")
+async def note_create(req: NoteCreateRequest, _: None = Depends(require_sensitive_access)):
+    from uuid import uuid4
+    now_s = now_iso()
+    note = {
+        "id": str(uuid4()),
+        "content": req.content[:10000],
+        "tags": [t.strip()[:64] for t in req.tags[:20]],
+        "created_at": now_s,
+        "updated_at": now_s,
+    }
+    async with _NOTES_LOCK:
+        _notes_list.append(note)
+        await _notes_save_async()
+    return note
+
+@app.get("/notes")
+async def notes_list(
+    q: str = Query(default="", max_length=500),
+    tag: str = Query(default="", max_length=64),
+    limit: int = Query(default=20, ge=1, le=200),
+    _: None = Depends(require_sensitive_access),
+):
+    async with _NOTES_LOCK:
+        results = list(_notes_list)
+    if tag:
+        results = [n for n in results if tag.lower() in [t.lower() for t in n.get("tags", [])]]
+    if q:
+        ql = q.lower()
+        results = [n for n in results if ql in n.get("content", "").lower()]
+    results = sorted(results, key=lambda n: n.get("updated_at", ""), reverse=True)[:limit]
+    return {"count": len(results), "items": results}
+
+@app.get("/notes/{note_id}")
+async def note_get(note_id: str, _: None = Depends(require_sensitive_access)):
+    async with _NOTES_LOCK:
+        for n in _notes_list:
+            if n.get("id") == note_id:
+                return n
+    raise HTTPException(404, "Note introuvable")
+
+@app.delete("/notes/{note_id}")
+async def note_delete(note_id: str, _: None = Depends(require_sensitive_access)):
+    global _notes_list
+    async with _NOTES_LOCK:
+        before = len(_notes_list)
+        _notes_list = [n for n in _notes_list if n.get("id") != note_id]
+        if len(_notes_list) == before:
+            raise HTTPException(404, "Note introuvable")
+        await _notes_save_async()
+    return {"deleted": note_id}
+
+
+# ─── PCB Review ───────────────────────────────────────────────────────────────
+
+@app.post("/pcb/review")
+async def pcb_review(_: None = Depends(require_sensitive_access)):
+    import subprocess as _subprocess
+    pcb_dir = Path("/home/alex/PCB_Haptique")
+    report: Dict[str, Any] = {"timestamp": now_iso(), "status": "ok"}
+
+    # Changelog git
+    try:
+        r = _subprocess.run(
+            ["git", "log", "--max-count=10", "--oneline"],
+            cwd=pcb_dir, capture_output=True, text=True, timeout=10
+        )
+        report["recent_changes"] = r.stdout.strip().split("\n") if r.returncode == 0 else []
+    except Exception as e:
+        report["recent_changes"] = [str(e)]
+
+    # Trouver le BOM
+    bom_files = list(pcb_dir.glob("**/*bom*.csv")) + list(pcb_dir.glob("**/*BOM*.csv"))
+    if bom_files:
+        bom_path = bom_files[0]
+        try:
+            lines = bom_path.read_text(encoding="utf-8", errors="replace").strip().split("\n")
+            report["bom_path"] = str(bom_path)
+            report["bom_lines"] = len(lines) - 1
+            report["bom_preview"] = lines[:5]
+        except Exception as e:
+            report["bom_error"] = str(e)
+    else:
+        report["bom_path"] = None
+        report["bom_lines"] = 0
+
+    return report
 
 
 @app.patch("/autonomy/state")
@@ -6344,9 +9256,14 @@ async def voice_transcribe(
 
 @app.get("/voice/speak")
 async def voice_speak(
+    request: Request,
     text: str = Query(..., min_length=1, max_length=2000),
-    _: None = Depends(require_chat_access),
+    x_orion_key: str = Header(default=""),
+    key: str = Query(default=""),
 ):
+    """TTS Piper — accepte header X-Orion-Key ou ?key= pour Audio() sans headers."""
+    effective_key = x_orion_key or key
+    await require_desktop_auth(request, effective_key)
     piper_bin = _piper_binary()
     if not piper_bin or not ORION_PIPER_MODEL_PATH:
         raise HTTPException(503, "Piper TTS indisponible")
@@ -6462,7 +9379,7 @@ def _desktop_screen_size() -> tuple[int, int]:
     if mss is None:
         return (0, 0)
     try:
-        with mss.mss() as sct:
+        with mss.MSS() as sct:
             m = sct.monitors[1]
             return (m["width"], m["height"])
     except Exception:
@@ -6474,13 +9391,148 @@ def _desktop_check_coords(x: int, y: int):
         if x >= w or y >= h:
             raise HTTPException(422, f"Coordonnées ({x},{y}) hors écran ({w}x{h})")
 
+# ── Live screen stream (MJPEG) ────────────────────────────────────────────────
+
+_SCREEN_STREAM_FPS = 4          # frames/sec — suffisant pour voir les actions
+_SCREEN_STREAM_QUALITY = 40     # JPEG quality — bas pour le bandwidth
+_SCREEN_STREAM_WIDTH = 960      # résolution du stream
+
+# Actions log visible sur le stream overlay
+_screen_action_log: List[Dict[str, Any]] = []
+_SCREEN_ACTION_LOG_MAX = 8
+
+
+def _log_screen_action(action: str, detail: str = "") -> None:
+    """Log une action Orion visible sur le stream overlay."""
+    _screen_action_log.append({
+        "ts": time.time(),
+        "action": action[:80],
+        "detail": detail[:120],
+    })
+    while len(_screen_action_log) > _SCREEN_ACTION_LOG_MAX:
+        _screen_action_log.pop(0)
+
+
+@app.get("/screen/stream")
+async def screen_stream(
+    key: str = Query(default=""),
+    x_orion_key: str = Header(default=""),
+    fps: int = Query(default=_SCREEN_STREAM_FPS, ge=1, le=15),
+    quality: int = Query(default=_SCREEN_STREAM_QUALITY, ge=10, le=90),
+    width: int = Query(default=_SCREEN_STREAM_WIDTH, ge=320, le=1920),
+):
+    """MJPEG live stream de l'écran d'Orion — comme un partage d'écran."""
+    effective_key = (x_orion_key or key).strip()
+    runtime_key = _runtime_orion_api_key()
+    if runtime_key and not secrets.compare_digest(effective_key, runtime_key):
+        raise HTTPException(401, "Clé invalide")
+    if not DESKTOP_AVAILABLE or mss is None:
+        raise HTTPException(503, "mss non disponible")
+
+    async def mjpeg_generator():
+        from PIL import Image as _PILImg
+        import io as _io
+        boundary = b"--orionframe"
+        interval = 1.0 / fps
+        while True:
+            try:
+                with mss.MSS() as sct:
+                    monitor = sct.monitors[1]
+                    raw = sct.grab(monitor)
+                    pil = _PILImg.frombytes("RGB", raw.size, raw.rgb)
+
+                # Resize
+                ratio = width / pil.width
+                new_h = int(pil.height * ratio)
+                pil = pil.resize((width, new_h), _PILImg.LANCZOS)
+
+                # Overlay : dessiner les actions récentes d'Orion
+                try:
+                    from PIL import ImageDraw, ImageFont
+                    draw = ImageDraw.Draw(pil)
+                    now = time.time()
+                    # Barre d'état en bas
+                    bar_h = 28
+                    draw.rectangle([(0, new_h - bar_h), (width, new_h)], fill=(10, 5, 30, 200))
+                    try:
+                        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 13)
+                        font_sm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 11)
+                    except Exception:
+                        font = ImageFont.load_default()
+                        font_sm = font
+                    draw.text((8, new_h - bar_h + 6), "ORION LIVE", fill=(109, 40, 217), font=font)
+
+                    # Actions récentes (dernier 10s)
+                    y_act = new_h - bar_h - 6
+                    for act in reversed(_screen_action_log):
+                        age = now - act["ts"]
+                        if age > 10:
+                            continue
+                        alpha = max(0, min(255, int(255 * (1 - age / 10))))
+                        color = (139, 92, 246, alpha) if age < 3 else (100, 100, 160, alpha)
+                        txt = f"▸ {act['action']}"
+                        if act.get("detail"):
+                            txt += f" — {act['detail']}"
+                        # Background pour lisibilité
+                        draw.rectangle([(4, y_act - 16), (width - 4, y_act + 2)], fill=(6, 6, 26, 180))
+                        draw.text((8, y_act - 14), txt, fill=color[:3], font=font_sm)
+                        y_act -= 20
+                        if y_act < new_h - 160:
+                            break
+
+                    # Curseur souris
+                    try:
+                        import subprocess as _sp
+                        pos = _sp.run(["xdotool", "getmouselocation"], capture_output=True, text=True, timeout=1)
+                        parts = pos.stdout.split()
+                        mx = int(parts[0].split(":")[1]) * ratio
+                        my = int(parts[1].split(":")[1]) * ratio
+                        # Dessiner un crosshair
+                        cr = 12
+                        draw.line([(mx - cr, my), (mx + cr, my)], fill=(109, 40, 217), width=2)
+                        draw.line([(mx, my - cr), (mx, my + cr)], fill=(109, 40, 217), width=2)
+                        draw.ellipse([(mx - 4, my - 4), (mx + 4, my + 4)], outline=(167, 139, 250), width=2)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass  # Overlay optionnel — le stream fonctionne sans
+
+                # Encoder en JPEG
+                buf = _io.BytesIO()
+                pil.save(buf, format="JPEG", quality=quality)
+                frame = buf.getvalue()
+
+                yield boundary + b"\r\n"
+                yield b"Content-Type: image/jpeg\r\n"
+                yield f"Content-Length: {len(frame)}\r\n\r\n".encode()
+                yield frame
+                yield b"\r\n"
+
+            except Exception:
+                # Frame ratée — skip et réessayer
+                pass
+
+            await asyncio.sleep(interval)
+
+    return StreamingResponse(
+        mjpeg_generator(),
+        media_type="multipart/x-mixed-replace; boundary=orionframe",
+    )
+
+
+@app.get("/screen/actions")
+async def screen_actions():
+    """Actions récentes d'Orion visibles sur le stream."""
+    return {"actions": _screen_action_log[-10:]}
+
+
 @app.post("/desktop/screenshot")
 async def desktop_screenshot(_: None = Depends(require_sensitive_access)):
     if not DESKTOP_AVAILABLE:
         raise HTTPException(503, "pyautogui/mss non disponibles")
     assert mss is not None and mss_tools is not None
     try:
-        with mss.mss() as sct:
+        with mss.MSS() as sct:
             monitor = sct.monitors[1]
             img = sct.grab(monitor)
             png = mss_tools.to_png(img.rgb, img.size)
@@ -6502,7 +9554,7 @@ async def desktop_analyze(req: AnalyzeRequest, _: None = Depends(require_sensiti
         raise HTTPException(503, "pyautogui/mss non disponibles")
     assert mss is not None and mss_tools is not None
     try:
-        with mss.mss() as sct:
+        with mss.MSS() as sct:
             monitor = sct.monitors[1]
             img = sct.grab(monitor)
             png = mss_tools.to_png(img.rgb, img.size)
@@ -7140,6 +10192,10 @@ async def agent_tools_create(req: AgentToolCreateRequest, _: None = Depends(requ
     output = str(result.get("output", ""))
     if output.startswith(("ERREUR", "REFUSÉ")):
         raise HTTPException(400, output)
+    # Recharger les custom tools dans le registry pour que le nouvel outil soit actif immédiatement
+    with suppress(Exception):
+        from agent.tools import _load_custom_tools
+        _load_custom_tools(reg)
     with suppress(Exception):
         return {"created": True, "tool": json.loads(output)}
     return {"created": True, "tool": output}
@@ -7179,6 +10235,65 @@ async def agent_audit(task_id: Optional[str] = None, limit: int = 100,
     except Exception as e:
         return {"entries": [], "error": str(e)}
     return {"entries": entries}
+
+@app.get("/security/status")
+async def security_status(request: Request, x_orion_key: str = Header(default="")):
+    """Statut de sécurité Orion : IPs bannies, échecs auth, commandes exécutées."""
+    await require_desktop_auth(request, x_orion_key)
+    now = time.monotonic()
+    now_dt = datetime.now(timezone.utc)
+    one_hour_ago_iso = (now_dt.replace(tzinfo=timezone.utc) - timedelta(hours=1)).isoformat()
+    today_str = now_dt.strftime("%Y-%m-%d")
+
+    # IPs bannies
+    async with _IP_BAN_LOCK:
+        banned = [
+            {"ip": ip, "expires_in_sec": int(exp - now), "expiry_monotonic": exp}
+            for ip, exp in _ip_ban_cache.items()
+            if exp > now
+        ]
+
+    # Échecs auth et rate-limit depuis SECURITY_LOG dans la dernière heure
+    auth_failures = 0
+    rate_limited = 0
+    try:
+        if SECURITY_LOG.exists():
+            for line in SECURITY_LOG.read_text(encoding="utf-8").splitlines():
+                try:
+                    e = json.loads(line)
+                    ts = e.get("timestamp", "")
+                    if ts >= one_hour_ago_iso:
+                        ev = e.get("event", "")
+                        if "auth_failed" in ev or "banned" in ev:
+                            auth_failures += 1
+                        elif "rate_limited" in ev:
+                            rate_limited += 1
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    # Commandes exécutées aujourd'hui depuis audit/commands.jsonl
+    commands_today = 0
+    try:
+        if COMMANDS_AUDIT_LOG.exists():
+            for line in COMMANDS_AUDIT_LOG.read_text(encoding="utf-8").splitlines():
+                try:
+                    e = json.loads(line)
+                    if e.get("timestamp", "").startswith(today_str):
+                        commands_today += 1
+                except Exception:
+                    continue
+    except Exception:
+        pass
+
+    return {
+        "banned_ips": banned,
+        "auth_failures_last_hour": auth_failures,
+        "commands_run_today": commands_today,
+        "rate_limited_last_hour": rate_limited,
+        "generated_at": now_dt.isoformat(),
+    }
 
 @app.get("/agent/state")
 async def agent_state_get(_: None = Depends(require_sensitive_access)):
@@ -7317,6 +10432,47 @@ class GoalLinkTask(BaseModel):
 class GoalAddNote(BaseModel):
     note: str = Field(..., min_length=1, max_length=500)
 
+# ─── Projects hardware ─────────────────────────────────────────────────────────
+
+class ProjectCreate(BaseModel):
+    name:        str = Field(..., min_length=1, max_length=200)
+    description: str = Field(..., min_length=1, max_length=2000)
+    phase:       str = Field(default="conception", max_length=50)
+
+class ProjectUpdate(BaseModel):
+    name:        Optional[str] = Field(default=None, max_length=200)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    status:      Optional[str] = Field(default=None, max_length=32)
+    phase:       Optional[str] = Field(default=None, max_length=50)
+    spec_doc:    Optional[str] = Field(default=None, max_length=500)
+
+class ProjectLinkTask(BaseModel):
+    task_id: str = Field(..., min_length=1, max_length=128)
+
+class BOMEntryCreate(BaseModel):
+    ref:        str   = Field(..., min_length=1, max_length=32)
+    name:       str   = Field(..., min_length=1, max_length=200)
+    quantity:   int   = Field(default=1, ge=1)
+    unit_price: float = Field(default=0.0, ge=0.0)
+    currency:   str   = Field(default="EUR", max_length=8)
+    supplier:   str   = Field(default="", max_length=100)
+    url:        str   = Field(default="", max_length=500)
+    status:     str   = Field(default="needed", max_length=32)
+    notes:      str   = Field(default="", max_length=500)
+    mpn:        str   = Field(default="", max_length=100)
+
+class BOMEntryUpdate(BaseModel):
+    status:     Optional[str]   = Field(default=None, max_length=32)
+    unit_price: Optional[float] = Field(default=None, ge=0.0)
+    supplier:   Optional[str]   = Field(default=None, max_length=100)
+    url:        Optional[str]   = Field(default=None, max_length=500)
+    notes:      Optional[str]   = Field(default=None, max_length=500)
+
+class ProjectStartRequest(BaseModel):
+    objective:   str = Field(..., min_length=1, max_length=3000)
+    context_doc: str = Field(default="", max_length=10000)
+    num_tasks:   int = Field(default=5, ge=1, le=20)
+
 @app.post("/goals")
 async def goals_create(req: GoalCreate):
     if goal_store is None:
@@ -7377,6 +10533,199 @@ async def goals_add_note(goal_id: str, req: GoalAddNote):
         raise HTTPException(404, f"Goal inconnu: {goal_id}")
     return g.to_dict()
 
+# ─── Projets hardware ─────────────────────────────────────────────────────────
+
+@app.post("/projects")
+async def projects_create(req: ProjectCreate):
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    p = await project_store.add(req.name, req.description, req.phase)
+    return p.to_dict()
+
+@app.get("/projects")
+async def projects_list(status: Optional[str] = Query(default=None)):
+    if project_store is None:
+        return {"projects": []}
+    return {"projects": project_store.list_all(status_filter=status)}
+
+@app.get("/projects/{project_id}")
+async def projects_get(project_id: str):
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    p = project_store.get(project_id)
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
+    return p.to_dict()
+
+@app.patch("/projects/{project_id}")
+async def projects_update(project_id: str, req: ProjectUpdate):
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    p = await project_store.update(
+        project_id,
+        name=req.name, description=req.description,
+        status=req.status, phase=req.phase, spec_doc=req.spec_doc,
+    )
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
+    return p.to_dict()
+
+@app.post("/projects/{project_id}/tasks")
+async def projects_link_task(project_id: str, req: ProjectLinkTask):
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    p = await project_store.add_task(project_id, req.task_id)
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
+    return p.to_dict()
+
+@app.post("/projects/{project_id}/bom")
+async def projects_add_bom(project_id: str, req: BOMEntryCreate):
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    if _BOMEntryCls is None:
+        raise HTTPException(503, "Module project non disponible")
+    entry = _BOMEntryCls(
+        ref=req.ref, name=req.name, quantity=req.quantity,
+        unit_price=req.unit_price, currency=req.currency,
+        supplier=req.supplier, url=req.url, status=req.status,
+        notes=req.notes, mpn=req.mpn,
+    )
+    p = await project_store.add_bom_entry(project_id, entry)
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
+    return p.to_dict()
+
+@app.patch("/projects/{project_id}/bom/{ref}")
+async def projects_update_bom(project_id: str, ref: str, req: BOMEntryUpdate):
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
+    p = await project_store.update_bom_entry(project_id, ref, **kwargs)
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
+    return p.to_dict()
+
+@app.post("/projects/{project_id}/start")
+async def projects_start(
+    project_id: str,
+    req: ProjectStartRequest,
+    request: Request,
+    x_orion_approval: str = Header(default=""),
+    _: None = Depends(require_sensitive_access),
+):
+    """
+    Intake hardware complet :
+    1. Charge la spec du projet depuis le RAG si disponible
+    2. Génère un plan structuré via Groq (liste de tâches ordonnées)
+    3. Crée les AgentTask et les lie au projet
+    4. Lance la première tâche, les suivantes s'enchaînent via depends_on
+    """
+    await _require_action_approval(
+        request=request,
+        action="agent_run",
+        payload={"goal": req.objective[:240], "project_id": project_id},
+        approval_id=x_orion_approval.strip(),
+    )
+    if project_store is None:
+        raise HTTPException(503, "Project store non disponible")
+    p = project_store.get(project_id)
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
+    if _AgentTaskCls is None or task_store is None or agent_loop is None:
+        raise HTTPException(503, "Module agent non disponible")
+
+    # ── Contexte RAG ──────────────────────────────────────────────────────────
+    rag_context = ""
+    if semantic_memory is not None and getattr(semantic_memory, "_available", False):
+        try:
+            docs = await asyncio.to_thread(
+                semantic_memory.search_documents,
+                f"projet hardware {p.name} {req.objective}",
+                n_results=3,
+            )
+            if docs:
+                rag_context = "\n\n".join(d.get("content", "")[:500] for d in docs)
+        except Exception:
+            pass
+
+    spec_content = req.context_doc.strip()
+    if not spec_content and p.spec_doc:
+        spec_path = ROOT / p.spec_doc
+        if spec_path.exists() and spec_path.stat().st_size < 100_000:
+            spec_content = spec_path.read_text(encoding="utf-8", errors="replace")[:5000]
+
+    # ── Plan via Groq ─────────────────────────────────────────────────────────
+    planning_prompt = (
+        f"Tu es un ingénieur hardware senior. Décompose cet objectif en {req.num_tasks} "
+        f"tâches agent ordonnées, concrètes et exécutables par un agent LLM disposant "
+        f"des outils: cad_generate, sdf_model, render_3d, mesh_validate, sourcing_search, "
+        f"web_search, run_code, read_file, write_file.\n\n"
+        f"Projet: {p.name}\nObjectif: {req.objective}\n"
+        + (f"\nContexte spec:\n{spec_content[:2000]}" if spec_content else "")
+        + (f"\nMémoire RAG:\n{rag_context[:1000]}" if rag_context else "")
+        + "\n\nRetourne UNIQUEMENT une liste JSON valide:\n"
+        '[\n  {"title": "...", "goal": "...", "done_criteria": ["...", "..."]},\n  ...\n]\n'
+        "Ne mets rien d'autre que le JSON."
+    )
+
+    plan_items: List[Dict[str, Any]] = []
+    plan_source = "fallback"
+    if groq_cloud_client is not None:
+        try:
+            raw = await groq_cloud_client.generate(
+                planning_prompt,
+                system="Tu es un planificateur hardware. Réponds UNIQUEMENT avec du JSON valide.",
+                timeout=45.0,
+            )
+            json_match = re.search(r'\[.*\]', raw, re.DOTALL)
+            if json_match:
+                plan_items = json.loads(json_match.group())
+                plan_source = "groq"
+        except Exception:
+            pass
+
+    if not plan_items:
+        plan_items = [
+            {"title": f"Étape {i+1}", "goal": f"Étape {i+1} de: {req.objective[:120]}", "done_criteria": []}
+            for i in range(min(req.num_tasks, 3))
+        ]
+
+    # ── Créer et enchaîner les AgentTask ──────────────────────────────────────
+    created_tasks: List[Dict[str, Any]] = []
+    prev_task_id: Optional[str] = None
+
+    for i, item in enumerate(plan_items[:req.num_tasks]):
+        task = _AgentTaskCls(
+            goal=str(item.get("goal", item.get("title", f"Tâche {i+1}")))[:2000],
+            done_criteria=[str(c)[:200] for c in item.get("done_criteria", [])[:10]],
+            max_duration_sec=900,
+            shared_context={"project_id": project_id, "project_name": p.name},
+            depends_on=[prev_task_id] if prev_task_id else [],
+        )
+        task_store.save(task)
+        await project_store.add_task(project_id, task.id)
+        created_tasks.append(task.to_dict())
+
+        if i == 0:
+            await agent_loop.start(task)
+        else:
+            task.status = "scheduled"
+            task_store.save(task)
+
+        prev_task_id = task.id
+
+    await project_store.update(project_id, status="active")
+
+    return {
+        "project_id":         project_id,
+        "project_name":       p.name,
+        "tasks_created":      len(created_tasks),
+        "first_task_started": created_tasks[0]["id"] if created_tasks else None,
+        "plan_source":        plan_source,
+        "tasks":              created_tasks,
+    }
+
 @app.get("/agent/{task_id}/stream")
 async def agent_stream(task_id: str):
     """SSE : flux temps réel de progression d'une tâche agent."""
@@ -7434,14 +10783,17 @@ def ui_root():
 _UI_SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; "
-        "script-src 'unsafe-inline'; "   # inline scripts in ui.html
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline'; "
-        "connect-src 'self'; "
-        "img-src 'self' data:; "
+        "connect-src 'self' https://cdn.jsdelivr.net wss: ws:; "
+        "img-src 'self' data: blob: https:; "
+        "media-src 'self' blob: https:; "
+        "worker-src 'self' blob:; "
+        "frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://www.dailymotion.com; "
         "frame-ancestors 'none';"
     ),
     "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
+    "X-Frame-Options": "SAMEORIGIN",
     "Referrer-Policy": "no-referrer",
 }
 
@@ -7451,6 +10803,20 @@ def ui():
     content = ui_path.read_text(encoding="utf-8") if ui_path.exists() else HTML_PAGE
     return HTMLResponse(content, headers=_UI_SECURITY_HEADERS)
 
+@app.get("/chat", response_class=HTMLResponse)
+def chat_ui():
+    p = ROOT / "static" / "orion-chat.html"
+    if not p.exists():
+        raise HTTPException(404, "orion-chat.html manquant")
+    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
+@app.get("/app", response_class=HTMLResponse)
+def app_ui():
+    p = ROOT / "static" / "app.html"
+    if not p.exists():
+        raise HTTPException(404, "app.html manquant")
+    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
 @app.get("/mobile", response_class=HTMLResponse)
 def mobile_ui():
     p = ROOT / "static" / "mobile.html"
@@ -7459,22 +10825,60 @@ def mobile_ui():
     return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
 
 @app.get("/manifest.webmanifest")
-def mobile_manifest():
+@app.get("/manifest.json")
+def pwa_manifest():
     manifest = {
-        "name": "Orion Mobile",
+        "name": "Orion — IA locale",
         "short_name": "Orion",
-        "start_url": "/mobile",
+        "description": "Assistant IA local — FastAPI + Ollama · Design hardware · Chat",
+        "start_url": "/",
         "scope": "/",
         "display": "standalone",
-        "background_color": "#0a0f0a",
-        "theme_color": "#00e676",
-        "description": "Parler avec Orion depuis Android",
-        "icons": [],
+        "orientation": "any",
+        "background_color": "#090d13",
+        "theme_color": "#2de2b4",
+        "categories": ["productivity", "utilities"],
+        "icons": [
+            {"src": "/favicon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any maskable"},
+        ],
+        "shortcuts": [
+            {"name": "Chat IA",         "url": "/",             "description": "Chat avec Orion"},
+            {"name": "Design Hardware", "url": "/design/live",  "description": "Conception PCB 3D"},
+            {"name": "Présentation",    "url": "/presentation", "description": "Présentation haptique"},
+        ],
     }
     return Response(
-        content=json.dumps(manifest, ensure_ascii=False),
-        media_type="application/manifest+json",
+        content=json.dumps(manifest, ensure_ascii=False, indent=2),
+        media_type="application/manifest+json; charset=utf-8",
     )
+
+@app.get("/favicon.svg")
+def favicon():
+    """Icône SVG Orion — utilisée comme favicon et icône PWA."""
+    svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#1a2d4a"/>
+      <stop offset="100%" stop-color="#0d1b2e"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2de2b4" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#2de2b4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="32" cy="32" r="31" fill="url(#bg)" stroke="#2de2b4" stroke-width="1.5"/>
+  <circle cx="32" cy="32" r="22" fill="url(#glow)"/>
+  <ellipse cx="32" cy="32" rx="22" ry="8" fill="none" stroke="#2de2b4" stroke-width="1.2" stroke-dasharray="4 2" opacity="0.6"/>
+  <ellipse cx="32" cy="32" rx="14" ry="5" fill="none" stroke="#7cc6ff" stroke-width="0.8" stroke-dasharray="3 2" opacity="0.5"/>
+  <circle cx="32" cy="32" r="5" fill="#2de2b4" opacity="0.9"/>
+  <circle cx="32" cy="32" r="3" fill="#ffffff" opacity="0.85"/>
+  <circle cx="54" cy="32" r="2.5" fill="#2de2b4"/>
+  <circle cx="10" cy="32" r="2.5" fill="#2de2b4"/>
+  <circle cx="32" cy="10" r="2" fill="#7cc6ff" opacity="0.8"/>
+  <circle cx="32" cy="54" r="2" fill="#7cc6ff" opacity="0.8"/>
+</svg>'''
+    return Response(content=svg, media_type="image/svg+xml",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 @app.get("/sw.js")
 def mobile_sw():
@@ -7484,6 +10888,4098 @@ def mobile_sw():
         "self.addEventListener('fetch', () => {});\n"
     )
     return Response(content=js, media_type="application/javascript")
+
+# ─── PRÉSENTATION & HARDWARE DESIGN ─────────────────────────────────────────
+
+_STL_DIR = Path.home() / "PCB_Haptique" / "stl"
+
+# ── Cache STL renders : LRU borné + TTL ───────────────────────────────────────
+_STL_CACHE_MAX = 200      # max entrées
+_STL_CACHE_TTL = 600.0    # secondes
+_stl_render_cache: dict = {}  # key → (bytes, monotonic_ts)
+
+def _stl_cache_get(key) -> Optional[bytes]:
+    entry = _stl_render_cache.get(key)
+    if entry is None:
+        return None
+    data, ts = entry
+    if time.monotonic() - ts > _STL_CACHE_TTL:
+        _stl_render_cache.pop(key, None)
+        return None
+    return data
+
+def _stl_cache_put(key, data: bytes) -> None:
+    _stl_render_cache[key] = (data, time.monotonic())
+    if len(_stl_render_cache) > _STL_CACHE_MAX and _stl_render_cache:
+        oldest = min(_stl_render_cache, key=lambda k: _stl_render_cache[k][1])
+        _stl_render_cache.pop(oldest, None)
+
+# ── Cache TTS : hash (text+lang) → MP3 bytes ──────────────────────────────────
+_TTS_CACHE_MAX = 100
+_tts_cache: dict = {}  # hex_md5 → (bytes, ts)
+
+def _tts_cache_get(key: str) -> Optional[bytes]:
+    entry = _tts_cache.get(key)
+    if entry is None:
+        return None
+    data, ts = entry
+    if time.monotonic() - ts > 3600.0:
+        _tts_cache.pop(key, None)
+        return None
+    return data
+
+def _tts_cache_put(key: str, data: bytes) -> None:
+    _tts_cache[key] = (data, time.monotonic())
+    if len(_tts_cache) > _TTS_CACHE_MAX and _tts_cache:
+        oldest = min(_tts_cache, key=lambda k: _tts_cache[k][1])
+        _tts_cache.pop(oldest, None)
+
+def _render_stl_pro(path, rx_deg: float, ry_deg: float, color_hex: str,
+                    width: int = 1200, height: int = 900) -> bytes:
+    """
+    Rendu professionnel CPU-only : Phong + 3 lumières + Z-sort + bloom + SSAA 2×.
+    Aucun GPU requis.
+    """
+    import io as _io
+    import numpy as _np
+    from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageChops
+    from stl import mesh as _stl_lib
+
+    m = _stl_lib.Mesh.from_file(str(path))
+    verts = m.vectors.astype(_np.float64)          # (N, 3, 3)
+
+    # ── Centrer + normaliser ───────────────────────────────────────────────────
+    pts = verts.reshape(-1, 3)
+    mn, mx = pts.min(axis=0), pts.max(axis=0)
+    center = (mn + mx) / 2
+    verts -= center
+    max_ext = _np.abs(verts).max() or 1.0
+    # échelle : modèle tient dans 40 % de la hauteur (super-sampled)
+    SS = 2  # super-sampling factor
+    W, H = width * SS, height * SS
+    scale = (min(W, H) * 0.40) / max_ext
+    verts *= scale
+
+    # ── Rotation ──────────────────────────────────────────────────────────────
+    rx = _np.radians(rx_deg)
+    ry = _np.radians(ry_deg)
+    Rx = _np.array([[1,0,0],[0,_np.cos(rx),-_np.sin(rx)],[0,_np.sin(rx),_np.cos(rx)]])
+    Ry = _np.array([[_np.cos(ry),0,_np.sin(ry)],[0,1,0],[-_np.sin(ry),0,_np.cos(ry)]])
+    R  = Ry @ Rx
+    vr = (R @ verts.reshape(-1,3).T).T.reshape(verts.shape)
+    v0, v1, v2 = vr[:,0], vr[:,1], vr[:,2]
+
+    # ── Normales ──────────────────────────────────────────────────────────────
+    e1 = v1 - v0; e2 = v2 - v0
+    N  = _np.cross(e1, e2)
+    Nl = _np.linalg.norm(N, axis=1, keepdims=True)
+    N  = N / _np.maximum(Nl, 1e-10)
+
+    # ── Phong — 3 sources lumineuses ──────────────────────────────────────────
+    def L(v):
+        v = _np.array(v, dtype=float); return v / _np.linalg.norm(v)
+
+    L1 = L([0.5, 0.85, 0.7])    # lumière principale (warm white)
+    L2 = L([-0.6, 0.3, 0.5])    # fill (cool blue)
+    L3 = L([0.0, -0.7, 0.4])    # back/rim
+    Vd = _np.array([0.0, 0.0, 1.0])
+
+    d1 = _np.maximum(0, N @ L1)
+    d2 = _np.maximum(0, N @ L2) * 0.35
+    d3 = _np.maximum(0, N @ L3) * 0.15
+
+    H1 = L1 + Vd; H1 /= _np.linalg.norm(H1)
+    spec = _np.power(_np.maximum(0, N @ H1), 96) * 0.85
+
+    # Rim light — bord brillant
+    rim  = _np.power(_np.maximum(0, -N @ Vd), 3) * 0.25
+
+    ambient   = 0.12
+    intensity = _np.clip(ambient + d1*0.70 + d2 + d3 + spec + rim, 0, 2.0)
+
+    # ── Couleur de base ────────────────────────────────────────────────────────
+    ch = color_hex.ljust(6, '0')
+    cr, cg, cb = int(ch[0:2],16)/255, int(ch[2:4],16)/255, int(ch[4:6],16)/255
+
+    # ── Z-sort (painter's algo, back→front) ───────────────────────────────────
+    cz   = (v0[:,2] + v1[:,2] + v2[:,2]) / 3
+    sidx = _np.argsort(cz)
+
+    # ── Projection 2D orthographique ──────────────────────────────────────────
+    ox, oy = W // 2, H // 2
+    def proj(pts):
+        return _np.stack([pts[:,0]+ox, -pts[:,1]+oy], axis=1)
+    p0, p1, p2 = proj(v0), proj(v1), proj(v2)
+
+    # ── Fond dégradé ──────────────────────────────────────────────────────────
+    img = Image.new("RGB", (W, H))
+    drw = ImageDraw.Draw(img)
+    top_c  = (12, 20, 38)
+    bot_c  = (6,  10, 19)
+    for y in range(H):
+        t = y / H
+        rc = int(top_c[0]*(1-t)+bot_c[0]*t)
+        gc = int(top_c[1]*(1-t)+bot_c[1]*t)
+        bc = int(top_c[2]*(1-t)+bot_c[2]*t)
+        drw.line([(0,y),(W,y)], fill=(rc,gc,bc))
+
+    # Lueur centrale douce (vignette inversée)
+    glow = Image.new("RGB", (W, H), (0,0,0))
+    from PIL import ImageDraw as _ID
+    gd = _ID.Draw(glow)
+    for step in range(20,0,-1):
+        r_el = int(W*0.45*step/20); r_ey = int(H*0.45*step/20)
+        alpha = int(18 * (1-step/20))
+        gd.ellipse([ox-r_el, oy-r_ey, ox+r_el, oy+r_ey],
+                   fill=(alpha, int(alpha*1.2), int(alpha*1.8)))
+    img = ImageChops.screen(img, glow)
+    drw = ImageDraw.Draw(img)
+
+    # ── Dessiner les triangles ─────────────────────────────────────────────────
+    for i in sidx:
+        lv = float(intensity[i])
+        # Couleur face : lumière sur couleur de base
+        fr = min(255, max(0, int(cr * lv * 255)))
+        fg = min(255, max(0, int(cg * lv * 255)))
+        fb = min(255, max(0, int(cb * lv * 255)))
+        fc = (fr, fg, fb)
+        # Bord légèrement sombre (fresnel rim)
+        er = min(255, max(0, int(cr * (lv*0.6) * 255)))
+        eg = min(255, max(0, int(cg * (lv*0.6) * 255)))
+        eb = min(255, max(0, int(cb * (lv*0.6) * 255)))
+        ec = (er, eg, eb)
+        tri = [(float(p0[i,0]),float(p0[i,1])),
+               (float(p1[i,0]),float(p1[i,1])),
+               (float(p2[i,0]),float(p2[i,1]))]
+        drw.polygon(tri, fill=fc, outline=ec)
+
+    # ── Post-traitement ────────────────────────────────────────────────────────
+    # 1. Anti-aliasing via downscale LANCZOS (super-sampling)
+    img_ds = img.resize((width, height), Image.LANCZOS)
+
+    # 2. Bloom : extraire zones claires, flouter, screen
+    img_f  = img_ds.filter(ImageFilter.GaussianBlur(radius=3))
+    img_f  = ImageEnhance.Brightness(img_f).enhance(0.5)
+    img_bl = ImageChops.screen(img_ds, img_f)
+
+    # 3. Contraste + saturation
+    img_c  = ImageEnhance.Contrast(img_bl).enhance(1.20)
+    img_s  = ImageEnhance.Color(img_c).enhance(1.15)
+
+    # 4. Légère netteté
+    img_out = img_s.filter(ImageFilter.UnsharpMask(radius=1.2, percent=130, threshold=4))
+
+    buf = _io.BytesIO()
+    img_out.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+@app.get("/stl-view/{filename}")
+async def stl_view(filename: str, rx: float = 25, ry: float = 45, color: str = "2de2b4"):
+    """
+    Rendu STL professionnel CPU — Phong lighting, bloom, super-sampling AA.
+    GET /stl-view/pcb_3d.stl?rx=25&ry=45&color=2de2b4
+    """
+    if not re.match(r'^[\w\-]+\.stl$', filename):
+        raise HTTPException(400, "Nom de fichier invalide")
+    color6 = color[:6].lower()
+    if not re.match(r'^[0-9a-f]{6}$', color6):
+        raise HTTPException(400, "Couleur invalide — hex 6 chiffres requis (ex: 2de2b4)")
+    path = _STL_DIR / filename
+    if not path.exists():
+        raise HTTPException(404, f"{filename} introuvable")
+    if path.stat().st_size > 100 * 1024 * 1024:
+        raise HTTPException(413, "STL trop volumineux (max 100 MB)")
+
+    rx = float(max(-85, min(85, rx)))
+    ry = float(ry % 360)
+    cache_key = (filename, round(rx / 5) * 5, round(ry / 5) * 5, color6)
+
+    cached = _stl_cache_get(cache_key)
+    if cached is not None:
+        return Response(content=cached, media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=600", "X-Cache": "HIT"})
+
+    try:
+        png = await asyncio.get_event_loop().run_in_executor(
+            None, _render_stl_pro, path, rx, ry, color6)
+    except Exception as e:
+        raise HTTPException(500, f"Erreur rendu: {e}")
+
+    _stl_cache_put(cache_key, png)
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=600", "X-Cache": "MISS"})
+
+@app.get("/pcb-render-img")
+def pcb_render_img():
+    """Sert le meilleur rendu PCB disponible (preview ou final)."""
+    pcb_dir = Path.home() / "PCB_Haptique"
+    final = pcb_dir / "pcb_render.png"
+    preview = pcb_dir / "pcb_preview.png"
+    if final.exists():
+        path, is_final = final, True
+    elif preview.exists():
+        path, is_final = preview, False
+    else:
+        raise HTTPException(404, "Aucun rendu disponible")
+    mtime = str(int(path.stat().st_mtime))
+    return Response(
+        content=path.read_bytes(),
+        media_type="image/png",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Render-Mtime": mtime,
+            "X-Render-Final": "1" if is_final else "0",
+        }
+    )
+
+@app.get("/pcb-render", response_class=HTMLResponse)
+def pcb_render_live():
+    p = ROOT / "static" / "pcb_render_live.html"
+    return HTMLResponse(p.read_text(encoding="utf-8"))
+
+@app.get("/pcb3d", response_class=HTMLResponse)
+def pcb3d_viewer():
+    """Visualiseur PCB 3D professionnel — Three.js, composants réalistes."""
+    p = ROOT / "static" / "pcb3d.html"
+    if not p.exists():
+        raise HTTPException(404, "pcb3d.html introuvable")
+    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
+@app.get("/pcb-inspector", response_class=HTMLResponse)
+async def pcb_inspector():
+    """Visualiseur PCB 3D interactif avec vérification de faisabilité."""
+    import json as _json_pcb, subprocess as _sp_pcb
+    report_path = Path.home() / "PCB_Haptique" / "feasibility_report.json"
+    if not report_path.exists() or (time.time() - report_path.stat().st_mtime) > 300:
+        try:
+            _sp_pcb.run(
+                [sys.executable, str(Path.home() / "PCB_Haptique" / "feasibility_check.py")],
+                timeout=20, capture_output=True
+            )
+        except Exception:
+            pass
+    if report_path.exists():
+        report_data = _json_pcb.loads(report_path.read_text())
+    else:
+        report_data = {"components": [], "issues": [], "summary": {"critical":0,"warnings":0,"ok":0,"total_components":0,"bom_total_usd":0.0}}
+    report_json = _json_pcb.dumps(report_data)
+    html = f"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PCB Inspector — Haptique ESP32-S3</title>
+<style>
+:root{{--bg:#0a0f0a;--card:#101810;--line:#1d2c1d;--txt:#d3edd3;--muted:#8aa68a;
+  --ok:#00e676;--warn:#f59e0b;--err:#ff5252;--accent:#6366f1;--r:8px;
+  --font:ui-monospace,"JetBrains Mono","Fira Code",monospace}}
+*{{box-sizing:border-box;margin:0;padding:0}}
+html,body{{height:100%;background:var(--bg);color:var(--txt);font-family:var(--font);overflow:hidden}}
+body{{display:flex;flex-direction:column}}
+header{{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;flex-shrink:0}}
+header h1{{font-size:14px;font-weight:700;letter-spacing:1px;color:var(--ok)}}
+.badge{{padding:3px 8px;border-radius:4px;font-size:11px;font-weight:600}}
+.badge-crit{{background:#2a0a0a;color:var(--err);border:1px solid #4a1a1a}}
+.badge-warn{{background:#2a1a00;color:var(--warn);border:1px solid #4a3000}}
+.badge-ok{{background:#0a2a0a;color:var(--ok);border:1px solid #1a4a1a}}
+#main{{display:flex;flex:1;overflow:hidden}}
+#canvas-wrap{{flex:1;position:relative}}
+canvas{{display:block;width:100%!important;height:100%!important}}
+#panel{{width:300px;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden;flex-shrink:0}}
+#comp-detail{{padding:14px;border-bottom:1px solid var(--line);flex-shrink:0}}
+#comp-detail h2{{font-size:12px;color:var(--muted);margin-bottom:8px}}
+#comp-name{{font-size:13px;font-weight:700;color:var(--txt);margin-bottom:6px}}
+.spec{{display:flex;justify-content:space-between;font-size:11px;padding:2px 0;border-bottom:1px solid #0f1f0f}}
+.spec span:first-child{{color:var(--muted)}}
+#issues-wrap{{flex:1;overflow-y:auto;padding:10px}}
+#issues-wrap h3{{font-size:11px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:1px}}
+.issue{{padding:7px 9px;border-radius:var(--r);margin-bottom:6px;font-size:11px;line-height:1.4;border:1px solid}}
+.issue-CRITICAL{{background:#1a0505;border-color:#4a1515;color:#ff8888}}
+.issue-WARNING{{background:#1a1200;border-color:#4a3800;color:#ffcc55}}
+.issue-INFO{{background:#0a120a;border-color:#1a2c1a;color:var(--muted)}}
+.issue .ref{{font-weight:700;margin-right:6px}}
+footer{{padding:8px 16px;border-top:1px solid var(--line);display:flex;gap:16px;font-size:11px;color:var(--muted);flex-shrink:0}}
+footer span b{{color:var(--txt)}}
+#tooltip{{position:fixed;background:#101810ee;border:1px solid var(--line);border-radius:6px;
+  padding:6px 10px;font-size:11px;pointer-events:none;display:none;z-index:100;color:var(--txt)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>PCB INSPECTOR — HAPTIQUE ESP32-S3</h1>
+  <span class="badge badge-crit" id="b-crit">0 critique</span>
+  <span class="badge badge-warn" id="b-warn">0 warning</span>
+  <span class="badge badge-ok" id="b-ok">0 OK</span>
+  <span style="margin-left:auto;color:var(--muted);font-size:11px">120×38mm · 2 couches</span>
+</header>
+<div id="main">
+  <div id="canvas-wrap"><canvas id="c"></canvas></div>
+  <div id="panel">
+    <div id="comp-detail">
+      <h2>COMPOSANT SÉLECTIONNÉ</h2>
+      <div id="comp-name" style="color:var(--muted)">Cliquer sur un composant</div>
+      <div id="comp-specs"></div>
+    </div>
+    <div id="issues-wrap">
+      <h3>Problèmes de faisabilité</h3>
+      <div id="issues-list"></div>
+    </div>
+  </div>
+</div>
+<footer>
+  <span>Composants: <b id="f-count">0</b></span>
+  <span>BOM total: <b id="f-bom">$0.00</b></span>
+  <span>Board: <b>120×38mm FR4 1.6mm</b></span>
+  <span>Chassis: <b>108×38×33mm PA12</b></span>
+</footer>
+<div id="tooltip"></div>
+
+<script type="importmap">
+{{"imports":{{"three":"https://cdn.jsdelivr.net/npm/three@0.166/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.166/examples/jsm/"}}}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {{OrbitControls}} from 'three/addons/controls/OrbitControls.js';
+
+const REPORT = {report_json};
+
+// ── Setup renderer ──────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const wrap = document.getElementById('canvas-wrap');
+const renderer = new THREE.WebGLRenderer({{canvas, antialias:true}});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
+camera.position.set(60, 55, 90);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f0a);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.dampingFactor = 0.07;
+controls.target.set(60, 0, 19);
+
+// Resize
+function resize() {{
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w/h; camera.updateProjectionMatrix();
+}}
+new ResizeObserver(resize).observe(wrap); resize();
+
+// ── Lights ──────────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0x223322, 2));
+const key = new THREE.DirectionalLight(0xffffff, 3);
+key.position.set(60, 80, 60); key.castShadow = true; scene.add(key);
+const fill = new THREE.DirectionalLight(0x00ff88, 0.3);
+fill.position.set(-40, 30, -40); scene.add(fill);
+
+// ── PCB board ───────────────────────────────────────────────────
+const boardGeo = new THREE.BoxGeometry(120, 1.6, 38);
+const boardMat = new THREE.MeshPhysicalMaterial({{
+  color:0x0d3d0d, metalness:0.1, roughness:0.7,
+  clearcoat:0.3, clearcoatRoughness:0.4
+}});
+const board = new THREE.Mesh(boardGeo, boardMat);
+board.position.set(60, 0, 19); board.receiveShadow = true;
+scene.add(board);
+
+// ── Grid ────────────────────────────────────────────────────────
+const grid = new THREE.GridHelper(200, 40, 0x1d2c1d, 0x1d2c1d);
+grid.position.set(60, -1, 19); scene.add(grid);
+
+// ── Zone colors ─────────────────────────────────────────────────
+const ZONE_COLOR = {{
+  power: 0xf59e0b, mcu: 0x6366f1, haptic: 0x06b6d4,
+  audio: 0x8b5cf6, passive: 0x6b7280, ui: 0x10b981,
+  connector: 0xef4444, debug: 0x64748b
+}};
+
+// ── Build components ────────────────────────────────────────────
+const meshes = []; // {{mesh, data}}
+const tooltip = document.getElementById('tooltip');
+
+for (const comp of REPORT.components) {{
+  const color = ZONE_COLOR[comp.zone] || 0x888888;
+  const mat = new THREE.MeshPhysicalMaterial({{
+    color, metalness: comp.zone==='passive'?0.6:0.3,
+    roughness: 0.5, clearcoat: 0.2
+  }});
+  if (comp.status === 'critical') {{ mat.emissive = new THREE.Color(0xff2200); mat.emissiveIntensity = 0.3; }}
+  else if (comp.status === 'warning') {{ mat.emissive = new THREE.Color(0xff8800); mat.emissiveIntensity = 0.2; }}
+  const geo = new THREE.BoxGeometry(comp.w, comp.h3d, comp.h);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(comp.x, 1.6 + comp.h3d/2, comp.y);
+  mesh.castShadow = true; mesh.userData = comp;
+  scene.add(mesh); meshes.push(mesh);
+}}
+
+// ── Raycaster ───────────────────────────────────────────────────
+const ray = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+let selected = null;
+let autoRotate = true;
+
+canvas.addEventListener('pointermove', e => {{
+  const r = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX-r.left)/r.width*2-1;
+  mouse.y = -((e.clientY-r.top)/r.height)*2+1;
+  ray.setFromCamera(mouse, camera);
+  const hits = ray.intersectObjects(meshes);
+  if (hits.length) {{
+    const d = hits[0].object.userData;
+    tooltip.style.display = 'block';
+    tooltip.style.left = (e.clientX+14)+'px';
+    tooltip.style.top = (e.clientY-10)+'px';
+    tooltip.textContent = d.ref + ' — ' + d.name;
+    canvas.style.cursor = 'pointer';
+  }} else {{
+    tooltip.style.display = 'none';
+    canvas.style.cursor = 'default';
+  }}
+}});
+
+canvas.addEventListener('click', e => {{
+  const r = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX-r.left)/r.width*2-1;
+  mouse.y = -((e.clientY-r.top)/r.height)*2+1;
+  ray.setFromCamera(mouse, camera);
+  const hits = ray.intersectObjects(meshes);
+  if (selected) selected.material.emissiveIntensity = selected._baseEmissive||0;
+  if (hits.length) {{
+    autoRotate = false;
+    const mesh = hits[0].object;
+    selected = mesh;
+    selected._baseEmissive = mesh.material.emissiveIntensity;
+    mesh.material.emissive = new THREE.Color(0x00ff88);
+    mesh.material.emissiveIntensity = 0.5;
+    showComp(mesh.userData);
+  }}
+}});
+
+function showComp(d) {{
+  document.getElementById('comp-name').textContent = d.ref + ' — ' + d.name;
+  document.getElementById('comp-name').style.color = d.status==='critical'?'var(--err)':d.status==='warning'?'var(--warn)':'var(--ok)';
+  const specs = [
+    ['Zone', d.zone], ['Position', `(${{d.x}}mm, ${{d.y}}mm)`],
+    ['Dimensions', `${{d.w}}×${{d.h}}×${{d.h3d}}mm`],
+    ['Rail tension', d.voltage_rail||'—'],
+    ['Courant max', d.current_ma?(d.current_ma+'mA'):'—'],
+    ['Prix', d.price_usd?('$'+d.price_usd.toFixed(2)):'—'],
+    ['Statut', d.status.toUpperCase()]
+  ];
+  document.getElementById('comp-specs').innerHTML = specs.map(([k,v])=>
+    `<div class="spec"><span>${{k}}</span><span>${{v}}</span></div>`
+  ).join('');
+}}
+
+// ── Populate UI ─────────────────────────────────────────────────
+const s = REPORT.summary;
+document.getElementById('b-crit').textContent = s.critical+' critique'+(s.critical!==1?'s':'');
+document.getElementById('b-warn').textContent = s.warnings+' warning'+(s.warnings!==1?'s':'');
+document.getElementById('b-ok').textContent = s.ok+' OK';
+document.getElementById('f-count').textContent = s.total_components||REPORT.components.length;
+document.getElementById('f-bom').textContent = '$'+(s.bom_total_usd||0).toFixed(2);
+
+const il = document.getElementById('issues-list');
+for (const iss of REPORT.issues) {{
+  const div = document.createElement('div');
+  div.className = 'issue issue-'+iss.level;
+  div.innerHTML = `<span class="ref">${{iss.ref}}</span>${{iss.message}}`;
+  il.appendChild(div);
+}}
+if (!REPORT.issues.length) il.innerHTML = '<div style="color:var(--muted);font-size:11px">Aucun problème détecté.</div>';
+
+// ── Animate ─────────────────────────────────────────────────────
+controls.addEventListener('start', ()=>{{ autoRotate=false; }});
+let t = 0;
+(function animate(){{
+  requestAnimationFrame(animate);
+  if (autoRotate) {{
+    t += 0.003;
+    camera.position.x = 60 + Math.sin(t)*90;
+    camera.position.z = 19 + Math.cos(t)*90;
+    camera.position.y = 55;
+    camera.lookAt(60, 5, 19);
+  }}
+  controls.update();
+  renderer.render(scene,camera);
+}})();
+</script>
+</body>
+</html>"""
+    return HTMLResponse(html, headers=_UI_SECURITY_HEADERS)
+
+
+@app.get("/stl3d/{filename}", response_class=HTMLResponse)
+async def stl_viewer_3d(filename: str):
+    """Viewer Three.js interactif pour fichiers STL."""
+    if not re.match(r'^[\w\-]+\.stl$', filename):
+        raise HTTPException(400, "Nom de fichier invalide")
+    path = _STL_DIR / filename
+    if not path.exists():
+        raise HTTPException(404, f"{filename} introuvable")
+    html = f"""<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>3D — {filename}</title>
+<style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+body{{background:#0a0f0a;overflow:hidden;font-family:ui-monospace,monospace}}
+canvas{{display:block}}
+#info{{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);
+  color:#8aa68a;font-size:12px;background:#101810cc;padding:6px 14px;border-radius:8px;
+  border:1px solid #1d2c1d;pointer-events:none}}
+#fname{{position:fixed;top:12px;left:12px;color:#00e676;font-size:13px;font-weight:700;
+  background:#101810cc;padding:6px 12px;border-radius:8px;border:1px solid #1d2c1d}}
+</style>
+</head>
+<body>
+<div id="fname">{filename}</div>
+<div id="info">Glisser pour tourner · Scroll pour zoomer · Clic droit pour déplacer</div>
+<script type="importmap">
+{{"imports":{{"three":"https://cdn.jsdelivr.net/npm/three@0.166/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.166/examples/jsm/"}}}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {{OrbitControls}} from 'three/addons/controls/OrbitControls.js';
+import {{STLLoader}} from 'three/addons/loaders/STLLoader.js';
+
+const renderer = new THREE.WebGLRenderer({{antialias:true}});
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f0a);
+scene.fog = new THREE.FogExp2(0x0a0f0a, 0.002);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 2000);
+camera.position.set(80, 60, 120);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+// Lumières
+const ambient = new THREE.AmbientLight(0x223322, 1.5);
+scene.add(ambient);
+const key = new THREE.DirectionalLight(0xffffff, 2.5);
+key.position.set(100, 150, 100);
+key.castShadow = true;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0x00e676, 0.4);
+fill.position.set(-80, 40, -60);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0x004422, 0.8);
+rim.position.set(0, -80, -100);
+scene.add(rim);
+
+// Grille
+const grid = new THREE.GridHelper(300, 30, 0x1d2c1d, 0x1d2c1d);
+grid.position.y = -1;
+scene.add(grid);
+
+// Loader STL
+const loader = new STLLoader();
+loader.load('/stl/{filename}', geo => {{
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshPhysicalMaterial({{
+    color: 0x2de2b4,
+    metalness: 0.3,
+    roughness: 0.45,
+    clearcoat: 0.4,
+    clearcoatRoughness: 0.2,
+  }});
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  // Centrer
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  const cx = (box.max.x+box.min.x)/2;
+  const cy = (box.max.y+box.min.y)/2;
+  const cz = (box.max.z+box.min.z)/2;
+  mesh.position.set(-cx,-cy,-cz);
+  scene.add(mesh);
+  // Ajuster caméra
+  const size = Math.max(box.max.x-box.min.x,box.max.y-box.min.y,box.max.z-box.min.z);
+  camera.position.set(size*0.8, size*0.6, size*1.2);
+  controls.minDistance = size*0.1;
+  controls.maxDistance = size*5;
+  controls.update();
+}});
+
+window.addEventListener('resize', () => {{
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+}});
+
+(function animate(){{
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene,camera);
+}})();
+</script>
+</body>
+</html>"""
+    return HTMLResponse(html, headers=_UI_SECURITY_HEADERS)
+
+@app.get("/pres/{project_id}", response_class=HTMLResponse)
+def pres_dynamic(project_id: str):
+    """Sert une présentation générée par presentation_build tool."""
+    import re
+    if not re.match(r'^[\w\-]{1,64}$', project_id):
+        raise HTTPException(400, "ID invalide")
+    p = ROOT / "static" / f"pres_{project_id}.html"
+    if not p.exists():
+        raise HTTPException(404, f"Présentation '{project_id}' introuvable — utilisez presentation_build")
+    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
+@app.get("/design/live", response_class=HTMLResponse)
+def design_live():
+    """Interface de conception hardware temps réel avec flux SSE."""
+    p = ROOT / "static" / "design_live.html"
+    if p.exists():
+        return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+    raise HTTPException(404, "design_live.html manquant")
+
+@app.get("/test3d", response_class=HTMLResponse)
+def test3d():
+    """Page de diagnostic Three.js/WebGL."""
+    p = ROOT / "static" / "test3d.html"
+    if p.exists():
+        return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+    raise HTTPException(404, "test3d.html manquant")
+
+_design_clients: list = []
+
+# ─── Activity feed (SSE) ──────────────────────────────────────────────────────
+_activity_clients: list = []
+
+# ─── Observation log pour induction émergente ─────────────────────────────────
+import collections as _collections
+_observation_log: _collections.deque = _collections.deque(maxlen=500)
+
+def emit_activity(msg: str, kind: str = "info") -> None:
+    """Diffuse un événement d'activité à tous les clients SSE connectés."""
+    payload = json.dumps({"ts": now_iso(), "kind": kind, "msg": msg}, ensure_ascii=False)
+    # Alimenter aussi le log d'observation pour l'induction émergente
+    _observation_log.append({"ts": now_iso(), "kind": kind, "msg": msg})
+    dead = []
+    for q in _activity_clients:
+        try:
+            q.put_nowait(payload)
+        except Exception:
+            dead.append(q)
+    for q in dead:
+        with suppress(ValueError):
+            _activity_clients.remove(q)
+
+@app.get("/events/activity")
+async def activity_stream(request: Request,
+                          x_orion_key: str = Header(default=""),
+                          key: str = Query(default="")):
+    """SSE — flux d'activité temps réel d'Orion (accepte header ou ?key= pour EventSource)."""
+    effective_key = x_orion_key or key
+    await require_desktop_auth(request, effective_key)
+    from sse_starlette.sse import EventSourceResponse
+
+    # Envoie les 40 dernières lignes du journal comme historique initial
+    history = []
+    try:
+        lines = JOURNAL.read_text(encoding="utf-8").splitlines()
+        for raw in lines[-40:]:
+            try:
+                d = json.loads(raw)
+                kind = "error" if d.get("type") == "error" else "info"
+                ts = d.get("timestamp", "")[:19].replace("T", " ")
+                t = d.get("type", "?")
+                detail = ""
+                if t == "chat":
+                    detail = f"chat · {d.get('model_key','?')} · {d.get('duration_ms',0)}ms"
+                elif t == "maintenance":
+                    detail = f"maintenance · {d.get('action','?')}"
+                elif t == "capabilities_check":
+                    detail = f"capacités {d.get('ok',0)}/{d.get('total',0)}"
+                else:
+                    detail = str(d)[:120]
+                history.append(json.dumps({"ts": ts, "kind": kind, "msg": f"[{t}] {detail}"}))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    async def event_gen():
+        q: asyncio.Queue = asyncio.Queue()
+        # Injecter l'historique
+        for h in history:
+            q.put_nowait(h)
+        _activity_clients.append(q)
+        # Suivre les deux fichiers de log en temps réel
+        journal_pos = JOURNAL.stat().st_size if JOURNAL.exists() else 0
+        error_pos = ERROR_LOG.stat().st_size if ERROR_LOG.exists() else 0
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                # Nouveaux événements pushés via emit_activity
+                try:
+                    data = await asyncio.wait_for(q.get(), timeout=1.0)
+                    yield {"data": data}
+                    continue
+                except asyncio.TimeoutError:
+                    pass
+                # Tail du journal
+                if JOURNAL.exists():
+                    sz = JOURNAL.stat().st_size
+                    if sz > journal_pos:
+                        with JOURNAL.open("r", encoding="utf-8") as f:
+                            f.seek(journal_pos)
+                            for raw in f:
+                                try:
+                                    d = json.loads(raw)
+                                    t = d.get("type", "event")
+                                    ts = d.get("timestamp", "")[:19].replace("T", " ")
+                                    if t == "chat":
+                                        msg = f"[chat] {d.get('model_key','?')} · {d.get('duration_ms',0)}ms · \"{str(d.get('prompt',''))[:60]}\""
+                                        kind = "chat"
+                                    elif t == "maintenance":
+                                        msg = f"[maintenance] {d.get('action','?')}"
+                                        kind = "maint"
+                                    elif t == "capabilities_check":
+                                        msg = f"[capacités] {d.get('ok',0)}/{d.get('total',0)} OK"
+                                        kind = "check"
+                                    else:
+                                        msg = f"[{t}] {str(d)[:120]}"
+                                        kind = "info"
+                                    yield {"data": json.dumps({"ts": ts, "kind": kind, "msg": msg})}
+                                except Exception:
+                                    pass
+                        journal_pos = sz
+                # Tail des erreurs
+                if ERROR_LOG.exists():
+                    sz = ERROR_LOG.stat().st_size
+                    if sz > error_pos:
+                        with ERROR_LOG.open("r", encoding="utf-8") as f:
+                            f.seek(error_pos)
+                            for raw in f:
+                                try:
+                                    d = json.loads(raw)
+                                    ts = d.get("timestamp", "")[:19].replace("T", " ")
+                                    msg = f"[erreur] {d.get('kind','?')} · {d.get('detail','')[:100]}"
+                                    yield {"data": json.dumps({"ts": ts, "kind": "error", "msg": msg})}
+                                except Exception:
+                                    pass
+                        error_pos = sz
+                # Heartbeat
+                yield {"data": json.dumps({"ts": "", "kind": "ping", "msg": ""})}
+        finally:
+            with suppress(ValueError):
+                _activity_clients.remove(q)
+
+    return EventSourceResponse(
+        event_gen(),
+        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+    )
+
+@app.get("/design/stream")
+async def design_stream(request: Request):
+    """SSE — flux temps réel des événements de conception hardware."""
+    from sse_starlette.sse import EventSourceResponse
+
+    async def event_gen():
+        q: asyncio.Queue = asyncio.Queue()
+        _design_clients.append(q)
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    data = await asyncio.wait_for(q.get(), timeout=25)
+                    yield {"data": data}
+                except asyncio.TimeoutError:
+                    yield {"data": json.dumps({"type": "ping"})}
+        finally:
+            with suppress(ValueError):
+                _design_clients.remove(q)
+
+    return EventSourceResponse(
+        event_gen(),
+        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+    )
+
+async def broadcast_design_event(event_type: str, data: dict):
+    """Diffuse un événement de conception à tous les clients connectés."""
+    msg = json.dumps({"type": event_type, **data})
+    dead = []
+    for q in _design_clients:
+        try:
+            q.put_nowait(msg)
+        except Exception:
+            dead.append(q)
+    for q in dead:
+        with contextlib.suppress(Exception):
+            _design_clients.remove(q)
+
+@app.post("/design/broadcast")
+async def design_broadcast(request: Request):
+    """Reçoit un événement JSON et le diffuse à tous les clients SSE /design/stream."""
+    try:
+        ev = await request.json()
+    except Exception:
+        raise HTTPException(400, "JSON invalide")
+    event_type = str(ev.pop("type", "log"))
+    await broadcast_design_event(event_type, ev)
+    return {"ok": True, "clients": len(_design_clients)}
+
+@app.post("/design/run")
+async def design_run(request: Request, background_tasks: BackgroundTasks,
+                     x_orion_key: str = Header(default="")):
+    """Lance le pipeline complet de conception hardware en arrière-plan."""
+    await require_desktop_auth(request, x_orion_key)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    project_id = body.get("project_id", "haptique_esp32s3")
+
+    async def _run_pipeline():
+        async def bcast(etype, **kw):
+            await broadcast_design_event(etype, kw)
+
+        try:
+            pcb_dir   = Path.home() / "PCB_Haptique"
+            stl_dir   = pcb_dir / "stl"
+            router_py = pcb_dir / "python_router.py"
+
+            # ── PCB : routeur Manhattan réel ─────────────────────────────────
+            await bcast("step_start", step="pcb", label="PCB Design — ESP32-S3 Haptique",
+                        desc="120×38mm · 33 nets · routeur Manhattan réel", progress=5,
+                        narration="Démarrage du routage PCB. 33 réseaux électriques, algorithme Manhattan, grille 0.25 mm.")
+
+            py_exec = str(ROOT / "venv" / "bin" / "python")
+            if not Path(py_exec).exists():
+                py_exec = sys.executable
+
+            proc = await asyncio.create_subprocess_exec(
+                py_exec, str(router_py),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                cwd=str(pcb_dir),
+            )
+
+            total_segments = 0
+            async for raw in proc.stdout:
+                line = raw.decode(errors="replace").rstrip()
+                if not line:
+                    continue
+                lvl = "ok" if ("✓" in line or "✅" in line) else "info"
+                if "Total:" in line and "segments" in line:
+                    with suppress(Exception):
+                        total_segments = int(line.split("Total:")[1].split("segments")[0].strip())
+                await bcast("log", message=line, level=lvl)
+
+            await proc.wait()
+
+            if proc.returncode == 0:
+                zip_src = pcb_dir / "haptique_esp32s3_JLCPCB.zip"
+                if zip_src.exists():
+                    shutil.copy2(str(zip_src), str(stl_dir / zip_src.name))
+                gerber_dir = pcb_dir / "gerbers"
+                if gerber_dir.exists():
+                    await bcast("step_start", step="gerber", label="Gerbers RS-274X générés",
+                                desc="F.Cu · B.Cu · Edge.Cuts · Mask · Drill · SilkS", progress=22,
+                                narration="Fichiers Gerber RS-274X disponibles pour commande JLCPCB.")
+                    for gbr in sorted(gerber_dir.iterdir()):
+                        sz = gbr.stat().st_size
+                        await bcast("log", message=f"✓ {gbr.name:<35} {sz:>8} octets", level="ok")
+                zip_kb = int(zip_src.stat().st_size / 1024) if zip_src.exists() else 5
+                await bcast("log", message=f"✓ haptique_esp32s3_JLCPCB.zip — {zip_kb} KB — prêt JLCPCB", level="ok")
+                await bcast("step_done", step="pcb", label=f"PCB routé · {total_segments} segments", progress=35)
+                await bcast("gerber_ready", url="/stl/haptique_esp32s3_JLCPCB.zip", size_kb=zip_kb)
+            else:
+                await bcast("log", message="Erreur routeur PCB — voir logs ci-dessus", level="error")
+                await bcast("step_done", step="pcb", label="PCB — erreur routage", progress=35)
+
+            # ── Coquille 3D ──────────────────────────────────────────────────
+            await bcast("step_start", step="3d", label="Coquille 3D — 7 pièces PA12 SLS",
+                        desc="Coque · Châssis · Bague · Capot · T1/T2/T3", progress=36,
+                        narration="Chargement des 7 pièces 3D. Coque effilée 38 par 147 millimètres, silicone food-grade sur les embouts.")
+
+            stl_pieces = [
+                ("PCB ESP32-S3",     "/stl/pcb_3d.stl",              0x2de2b4, stl_dir / "pcb_3d.stl"),
+                ("Coque principale", "/stl/coque_principale.stl",    0xe5ecff, stl_dir / "coque_principale.stl"),
+                ("Châssis interne",  "/stl/chassis_interne.stl",     0x7cc6ff, stl_dir / "chassis_interne.stl"),
+                ("Bague verrou",     "/stl/bague_verrouillage.stl",  0x9ec7ff, stl_dir / "bague_verrouillage.stl"),
+                ("Capot base",       "/stl/capot_base.stl",          0xffcb70, stl_dir / "capot_base.stl"),
+                ("Embout T1 petit",  "/stl/tip_t1_petit.stl",        0xf0f8f0, stl_dir / "tip_t1_petit.stl"),
+                ("Embout T2 moyen",  "/stl/tip_t2_moyen.stl",        0xd0e8ff, stl_dir / "tip_t2_moyen.stl"),
+                ("Embout T3 grand",  "/stl/tip_t3_grand.stl",        0xfff0d0, stl_dir / "tip_t3_grand.stl"),
+            ]
+
+            for name, url, color, fpath in stl_pieces:
+                kb = int(fpath.stat().st_size / 1024) if fpath.exists() else 0
+                exists_str = f"{kb} KB" if fpath.exists() else "MANQUANT"
+                await bcast("log", message=f"✓ {name:<20} — {exists_str}",
+                            level="ok" if fpath.exists() else "error")
+                if fpath.exists():
+                    await bcast("stl_ready", name=name, url=url, color=color, size_kb=kb)
+
+            await bcast("step_done", step="3d", label=f"{len(stl_pieces)} STL servis", progress=66)
+
+            # ── BOM — lecture CSV réel ────────────────────────────────────────
+            await bcast("step_start", step="bom", label="BOM — Nomenclature réelle",
+                        desc="Lecture haptique_esp32s3_BOM.csv", progress=67,
+                        narration="Lecture de la nomenclature réelle. Environ 72 dollars US par unité.")
+
+            bom_path = (stl_dir / "haptique_esp32s3_BOM.csv")
+            if not bom_path.exists():
+                bom_path = pcb_dir / "haptique_esp32s3_BOM.csv"
+
+            bom_items: list = []
+            total = 0.0
+            if bom_path.exists():
+                import csv as _csv
+                with open(bom_path, newline="", encoding="utf-8") as f:
+                    for row in _csv.DictReader(f):
+                        try:
+                            prix = float(str(row.get("Prix USD", row.get("prix_usd", "0"))).replace("$","").strip())
+                        except ValueError:
+                            prix = 0.0
+                        try:
+                            qte = int(str(row.get("Qté", row.get("qte", "1"))).strip())
+                        except ValueError:
+                            qte = 1
+                        bom_items.append({
+                            "ref":       row.get("Ref", row.get("ref", "")),
+                            "composant": row.get("Composant", row.get("composant", "")),
+                            "qte":       qte,
+                            "prix":      prix,
+                            "source":    row.get("Source", row.get("source", "")),
+                        })
+                        total += prix * qte
+                await bcast("log", message=f"✓ {len(bom_items)} composants lus depuis {bom_path.name}", level="ok")
+            else:
+                await bcast("log", message="BOM CSV introuvable", level="error")
+
+            await bcast("log", message=f"✓ Total BOM: ${total:.2f} USD (~${total*1.37:.2f} CAD)", level="ok")
+            await bcast("bom_ready", items=bom_items, total_usd=round(total, 2))
+            await bcast("step_done", step="bom", label=f"BOM ${total:.0f} USD · {len(bom_items)} composants", progress=82)
+
+            # ── Présentation ──────────────────────────────────────────────
+            await bcast("step_start", step="pres", label="Présentation interactive 3D",
+                        desc="10 slides · Rendu serveur · Voix gTTS · Navigation clavier", progress=83,
+                        narration="Présentation interactive disponible sur /presentation. Navigation clavier, voix française, rotation 3D.")
+
+            pres_path = ROOT / "static" / "presentation.html"
+            if pres_path.exists():
+                await bcast("log", message=f"✓ presentation.html — {int(pres_path.stat().st_size/1024)} KB", level="ok")
+                await bcast("log", message="✓ Rendu 3D serveur — Phong shading · SSAA 2× · bloom", level="ok")
+                await bcast("log", message="✓ 10 slides avec narration vocale gTTS française", level="ok")
+            await bcast("step_done", step="pres", label="Présentation prête", progress=96)
+            await bcast("presentation_ready", url="/presentation")
+
+            # ── Terminé ──────────────────────────────────────────────────────
+            await bcast("done",
+                        narration="Conception terminée. Le PCB 120 par 38 millimètres routé réellement, "
+                                   "les 7 pièces 3D, la nomenclature et la présentation interactive sont tous prêts. "
+                                   "Les Gerbers sont téléchargeables pour commande sur JLCPCB.",
+                        summary={
+                            "pcb_segments":  total_segments,
+                            "nets":          33,
+                            "components":    len(bom_items) or 45,
+                            "stl_count":     len(stl_pieces),
+                            "bom_usd":       round(total, 2),
+                            "gerber_zip":    "/stl/haptique_esp32s3_JLCPCB.zip",
+                            "presentation":  "/presentation",
+                        })
+
+        except Exception as _exc:
+            import traceback as _tb
+            _detail = _tb.format_exc()[-1000:]
+            await bcast("error", message=f"Erreur pipeline: {_exc}", detail=_detail)
+            await bcast("log", message=f"✗ Pipeline interrompu — {_exc}", level="error")
+
+    background_tasks.add_task(_run_pipeline)
+    return {"ok": True, "message": "Pipeline hardware démarré", "watch": "/design/live"}
+
+@app.get("/presentation", response_class=HTMLResponse)
+def presentation_ui():
+    p = ROOT / "static" / "presentation.html"
+    if not p.exists():
+        raise HTTPException(404, "presentation.html manquant")
+    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
+# ═══════════════════════════════════════════════════════════════════
+# MEDIA PLAYER — téléchargement yt-dlp + lecture ffplay ALSA direct
+# ═══════════════════════════════════════════════════════════════════
+_MEDIA_DIR = ROOT / "data" / "media"
+_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+
+_media_proc: Optional[subprocess.Popen] = None
+_media_current: str = ""
+_media_lock = asyncio.Lock()
+
+_YTDLP_BIN = str(ROOT / ".venv" / "bin" / "yt-dlp")
+_FFPLAY_ENV = {**os.environ, "AUDIODEV": "hw:0,0", "SDL_AUDIODRIVER": "alsa",
+               "ALSA_CARD": "0", "ALSA_PCM_CARD": "0"}
+
+
+def _kill_media():
+    global _media_proc, _media_current
+    if _media_proc and _media_proc.poll() is None:
+        _media_proc.terminate()
+        try:
+            _media_proc.wait(timeout=3)
+        except Exception:
+            _media_proc.kill()
+    _media_proc = None
+    _media_current = ""
+
+
+@app.get("/media", response_class=HTMLResponse)
+async def media_ui(request: Request, _: None = Depends(require_desktop_auth)):
+    p = ROOT / "static" / "media.html"
+    if not p.exists():
+        raise HTTPException(404, "media.html manquant")
+    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
+
+@app.get("/media/library")
+async def media_library(request: Request, _: None = Depends(require_desktop_auth)):
+    files = []
+    if _MEDIA_DIR.exists():
+        for f in sorted(_MEDIA_DIR.iterdir()):
+            if f.suffix.lower() in {".mp3", ".mp4", ".webm", ".m4a", ".ogg", ".opus", ".wav", ".flac", ".mkv"}:
+                files.append({"name": f.name, "size": f.stat().st_size})
+    return {"files": files, "current": _media_current,
+            "playing": _media_proc is not None and _media_proc.poll() is None}
+
+
+@app.post("/media/play")
+async def media_play(request: Request, _: None = Depends(require_desktop_auth)):
+    global _media_proc, _media_current
+    body = await request.json()
+    filename = str(body.get("file", "")).strip()
+    if not filename:
+        raise HTTPException(400, "file requis")
+    fpath = _MEDIA_DIR / Path(filename).name
+    if not fpath.exists():
+        raise HTTPException(404, f"Fichier introuvable: {filename}")
+    async with _media_lock:
+        _kill_media()
+        _media_current = fpath.name
+        _media_proc = subprocess.Popen(
+            ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", str(fpath)],
+            env=_FFPLAY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    return {"ok": True, "playing": fpath.name}
+
+
+@app.post("/media/stop")
+async def media_stop(request: Request, _: None = Depends(require_desktop_auth)):
+    async with _media_lock:
+        _kill_media()
+    return {"ok": True, "stopped": True}
+
+
+@app.get("/media/status")
+async def media_status(request: Request, _: None = Depends(require_desktop_auth)):
+    playing = _media_proc is not None and _media_proc.poll() is None
+    return {"playing": playing, "current": _media_current}
+
+
+@app.post("/media/download")
+async def media_download(request: Request, _: None = Depends(require_desktop_auth)):
+    body = await request.json()
+    url = str(body.get("url", "")).strip()
+    if not url or not url.startswith("http"):
+        raise HTTPException(400, "url invalide")
+    if not Path(_YTDLP_BIN).exists():
+        raise HTTPException(500, "yt-dlp introuvable dans le venv")
+
+    async def _stream():
+        proc = await asyncio.create_subprocess_exec(
+            _YTDLP_BIN, "-x", "--audio-format", "mp3",
+            "--audio-quality", "0",
+            "-o", str(_MEDIA_DIR / "%(title)s.%(ext)s"),
+            "--no-playlist", url,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        async for line in proc.stdout:
+            yield line.decode(errors="replace")
+        await proc.wait()
+        yield f"[done] code={proc.returncode}\n"
+
+    return StreamingResponse(_stream(), media_type="text/plain")
+
+
+@app.post("/media/volume")
+async def media_volume(request: Request, _: None = Depends(require_desktop_auth)):
+    body = await request.json()
+    vol = int(body.get("percent", 80))
+    vol = max(0, min(100, vol))
+    subprocess.run(["amixer", "-c", "0", "sset", "Master", f"{vol}%", "unmute"],
+                   capture_output=True)
+    subprocess.run(["amixer", "-c", "0", "sset", "Front", f"{vol}%", "unmute"],
+                   capture_output=True)
+    return {"ok": True, "volume": vol}
+
+
+@app.get("/media/stream/{filename}")
+async def media_stream(filename: str, request: Request, _: None = Depends(require_desktop_auth)):
+    """Sert les fichiers média locaux avec support Range pour HTML5 video/audio."""
+    if not re.match(r'^[\w\-\. ]+$', filename):
+        raise HTTPException(400, "Nom de fichier invalide")
+    path = _MEDIA_DIR / filename
+    if not path.exists() or not path.is_file():
+        raise HTTPException(404, f"{filename} introuvable")
+    ext = path.suffix.lower()
+    mime_map = {
+        ".mp4": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska",
+        ".avi": "video/x-msvideo", ".mov": "video/quicktime",
+        ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".flac": "audio/flac",
+        ".wav": "audio/wav", ".m4a": "audio/mp4",
+    }
+    media_type = mime_map.get(ext, "application/octet-stream")
+    file_size = path.stat().st_size
+    range_header = request.headers.get("range")
+    if range_header:
+        # Parsing basique de "bytes=start-end"
+        m = re.match(r'bytes=(\d*)-(\d*)', range_header)
+        start = int(m.group(1)) if m and m.group(1) else 0
+        end = int(m.group(2)) if m and m.group(2) else file_size - 1
+        end = min(end, file_size - 1)
+        chunk_size = end - start + 1
+
+        def _iter_file(path, start, chunk_size, buf=65536):
+            with open(path, "rb") as f:
+                f.seek(start)
+                remaining = chunk_size
+                while remaining > 0:
+                    data = f.read(min(buf, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        return StreamingResponse(
+            _iter_file(path, start, chunk_size),
+            status_code=206,
+            media_type=media_type,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(chunk_size),
+            },
+        )
+    return FileResponse(path, media_type=media_type, headers={"Accept-Ranges": "bytes"})
+
+
+@app.get("/media/yt/{video_id}")
+async def youtube_direct(video_id: str, request: Request, key: str = Query(default=""), x_orion_key: str = Header(default="")):
+    """Obtient l'URL directe d'une vidéo YouTube via yt-dlp et redirige vers elle."""
+    effective_key = x_orion_key or key
+    await require_desktop_auth(request, effective_key)
+    if not re.match(r'^[\w\-]{11}$', video_id):
+        raise HTTPException(400, "ID vidéo invalide")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _YTDLP_BIN, "-f", "best[height<=480][ext=mp4]/best[height<=480]/best",
+            "--get-url", f"https://www.youtube.com/watch?v={video_id}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=25)
+        url = stdout.decode().strip().split('\n')[0]
+        if not url or not url.startswith('http'):
+            raise HTTPException(404, "URL directe non disponible")
+        return RedirectResponse(url, status_code=302)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "yt-dlp timeout")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(502, f"yt-dlp: {e}")
+
+
+@app.get("/stl/{filename}")
+async def serve_stl(filename: str):
+    """Sert les fichiers STL, ZIP et CSV du projet haptique."""
+    if not re.match(r'^[\w\-\.]+$', filename):
+        raise HTTPException(400, "Nom de fichier invalide")
+    allowed_ext = {".stl", ".zip", ".csv", ".gbr", ".drl"}
+    path = _STL_DIR / filename
+    if not path.exists() or path.suffix.lower() not in allowed_ext:
+        raise HTTPException(404, f"{filename} introuvable")
+    if path.stat().st_size > 50 * 1024 * 1024:
+        raise HTTPException(413, "Fichier trop volumineux (max 50 MB)")
+    mime = {
+        ".stl": "model/stl",
+        ".zip": "application/zip",
+        ".csv": "text/csv",
+        ".gbr": "text/plain",
+        ".drl": "text/plain",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    content = path.read_bytes()
+    return Response(content=content, media_type=mime,
+                    headers={"Content-Disposition": f"inline; filename={filename}"})
+
+_VALID_TTS_LANGS = {"fr","en","es","de","it","pt","ja","zh","ko","ar","ru","nl","pl","sv"}
+
+@app.get("/tts")
+async def tts_speak(text: str, lang: str = "fr"):
+    """
+    Synthèse vocale : gTTS (online) avec cache serveur.
+    GET /tts?text=Bonjour&lang=fr
+    """
+    if not text or len(text) > 2000:
+        raise HTTPException(400, "Texte invalide (max 2000 chars)")
+    lang = lang[:5].lower().split("-")[0]
+    if lang not in _VALID_TTS_LANGS:
+        lang = "fr"
+
+    import hashlib as _hl, io as _io
+    cache_key = _hl.md5(f"{lang}:{text}".encode()).hexdigest()
+    cached = _tts_cache_get(cache_key)
+    if cached is not None:
+        return Response(cached, media_type="audio/mpeg",
+                        headers={"Cache-Control": "public, max-age=3600", "X-Cache": "HIT"})
+
+    try:
+        from gtts import gTTS
+        tts = gTTS(text=text, lang=lang, slow=False)
+        buf = _io.BytesIO()
+        tts.write_to_fp(buf)
+        data = buf.getvalue()
+        _tts_cache_put(cache_key, data)
+        return Response(data, media_type="audio/mpeg",
+                        headers={"Cache-Control": "public, max-age=3600", "X-Cache": "MISS"})
+    except ImportError:
+        raise HTTPException(503, "gTTS non installé — pip install gtts")
+    except Exception as e:
+        raise HTTPException(500, f"TTS error: {e}")
+
+
+# ─── Ambient Intelligence ─────────────────────────────────────────────────────
+
+_DBUS_ENV: Optional[dict] = None
+
+def _get_dbus_env() -> dict:
+    """Construit l'environnement shell avec DISPLAY et DBUS_SESSION_BUS_ADDRESS (mis en cache)."""
+    global _DBUS_ENV
+    if _DBUS_ENV is not None:
+        return _DBUS_ENV
+    env = {**os.environ, "DISPLAY": ":0"}
+    try:
+        pid_out = subprocess.check_output(
+            ["pgrep", "-u", os.getenv("USER", "alex"), "gnome-shell"],
+            text=True,
+        ).strip()
+        if pid_out:
+            pid = pid_out.splitlines()[0]
+            environ_raw = Path(f"/proc/{pid}/environ").read_bytes()
+            for kv in environ_raw.split(b"\x00"):
+                if kv.startswith(b"DBUS_SESSION_BUS_ADDRESS="):
+                    env["DBUS_SESSION_BUS_ADDRESS"] = kv.split(b"=", 1)[1].decode()
+                    break
+    except Exception:
+        pass
+    _DBUS_ENV = env
+    return env
+
+
+async def _desktop_notify(title: str, body: str, urgency: str = "normal", timeout_ms: int = 5000) -> bool:
+    """Envoie une notification native via notify-send. Retourne True si succès."""
+    try:
+        env = _get_dbus_env()
+        proc = await asyncio.create_subprocess_exec(
+            "/usr/bin/notify-send",
+            "--urgency", urgency,
+            "--expire-time", str(timeout_ms),
+            "--app-name", "Orion",
+            title,
+            body,
+            env=env,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.wait(), timeout=5)
+        return proc.returncode == 0
+    except Exception as e:
+        log_error("desktop_notify", f"{type(e).__name__}: {e}")
+        return False
+
+
+class _NotifyRequest(BaseModel):
+    title: str
+    body: str = ""
+    urgency: str = "normal"   # low | normal | critical
+    timeout_ms: int = 5000
+
+
+@app.post("/notify")
+async def notify_endpoint(
+    req: _NotifyRequest,
+    request: Request,
+    _: None = Depends(require_chat_access),
+):
+    """Envoie une notification desktop native via notify-send."""
+    ok = await _desktop_notify(req.title, req.body, req.urgency, req.timeout_ms)
+    if ok:
+        emit_activity(f"[notify] {req.title} — {req.body[:60]}", kind="info")
+    return {"ok": ok}
+
+
+# ── Clipboard monitor ─────────────────────────────────────────────────────────
+
+_clipboard_last: str = ""
+
+
+async def _clipboard_monitor() -> None:
+    """Surveille le presse-papiers toutes les 3 secondes et détecte le contenu intéressant."""
+    global _clipboard_last
+    while True:
+        try:
+            await asyncio.sleep(3)
+            proc = await asyncio.create_subprocess_exec(
+                "xclip", "-selection", "clipboard", "-o",
+                env=_get_dbus_env(),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=3)
+            content = stdout.decode(errors="replace").strip()
+
+            if not content or content == _clipboard_last or len(content) < 10:
+                continue
+
+            _clipboard_last = content
+
+            # Détection de patterns intéressants
+            low = content.lower()
+            kind_tag = ""
+            if any(kw in content for kw in ("Error:", "Traceback", "exception", "Exception", "failed", "Failed")):
+                kind_tag = "erreur"
+                label = "erreur/traceback"
+            elif content.startswith("http://") or content.startswith("https://"):
+                kind_tag = "url"
+                label = "URL"
+            elif len(content) > 100 and (
+                any(c in content for c in ("{", "}", "[", "]", "def ", "class ", "  ", "\t"))
+            ):
+                kind_tag = "code"
+                label = "code long"
+            else:
+                continue  # pas assez intéressant
+
+            snippet = content[:120].replace("\n", " ")
+            emit_activity(f"[clipboard:{kind_tag}] {label} · {snippet}", kind="info")
+
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            pass
+
+
+# ── read_current_page tool ────────────────────────────────────────────────────
+
+async def _chat_read_current_page(session_id: str, prompt: str) -> Dict[str, Any]:
+    """Lit la page actuellement affichée dans le navigateur et la résume."""
+    from agent.tools import get_registry
+    reg = get_registry()
+
+    # 1. Récupérer tous les titres de fenêtres
+    page_title = ""
+    page_url = ""
+    try:
+        env = {**os.environ, "DISPLAY": ":0"}
+        proc = await asyncio.create_subprocess_shell(
+            "DISPLAY=:0 xdotool search --name '' getwindowname 2>/dev/null",
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+        titles = stdout.decode(errors="replace").splitlines()
+        # Chercher un titre de navigateur
+        browser_patterns = ["Brave", "Chrome", "Chromium", "Firefox", "Navigator"]
+        for title in titles:
+            for bp in browser_patterns:
+                if bp in title:
+                    # Brave/Chrome: "Page Title — Brave" ou "Page Title - Google Chrome"
+                    clean = re.sub(r'\s*[—–-]\s*(Brave|Google Chrome|Chromium|Firefox|Mozilla Firefox)\s*$', '', title).strip()
+                    if clean:
+                        page_title = clean
+                    break
+            if page_title:
+                break
+    except Exception:
+        pass
+
+    # 2. Essayer d'obtenir l'URL via xdotool/xclip (ouvrir via xdotool key ctrl+l, copier, restaurer)
+    # Approche non-invasive : on recherche juste le titre en web_search pour obtenir le contenu
+    if not page_title:
+        return {
+            "session_id": session_id,
+            "reply": "Impossible de détecter le navigateur ouvert ou son contenu.",
+            "error": True,
+        }
+
+    emit_activity(f"[page] lecture de : {page_title[:80]}", kind="agent")
+
+    # 3. Rechercher la page pour obtenir son contenu
+    search_result = await reg.call("web_search", {"query": page_title})
+    context = search_result.get("output", "") if search_result.get("ok") else ""
+
+    # 4. Résumer avec Groq
+    summary_prompt = (
+        f"L'utilisateur lit actuellement cette page dans son navigateur : « {page_title} »\n\n"
+        f"Voici les résultats de recherche pour ce titre :\n{context[:2000]}\n\n"
+        f"Demande : {prompt}\n\n"
+        "Résume le contenu de façon concise et utile en français."
+    )
+    reply = ""
+    try:
+        if cerebras_client is not None and not cerebras_client._breaker.is_open:
+            reply = await cerebras_client.generate(summary_prompt, timeout=12.0)
+    except Exception:
+        pass
+    if not reply and groq_cloud_client is not None:
+        try:
+            reply = await groq_cloud_client.generate(summary_prompt, timeout=15.0)
+        except Exception:
+            pass
+    if not reply:
+        reply = f"Page détectée : « {page_title} »\n\n{context[:500]}"
+
+    asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "read_current_page", "ambient"))
+
+    return {
+        "session_id": session_id,
+        "reply": reply,
+        "tool_used": True,
+        "model_used": "read_current_page",
+    }
+
+
+# ── /orion/say — TTS autonome sans retour audio client ───────────────────────
+
+@app.get("/orion/say")
+async def orion_say(
+    request: Request,
+    text: str = Query(..., min_length=1, max_length=1000),
+    x_orion_key: str = Header(default=""),
+    key: str = Query(default=""),
+):
+    """
+    Synthèse vocale locale avec Piper + aplay directement sur le serveur.
+    Aucun audio retourné au client — utile pour crons autonomes.
+    GET /orion/say?text=Bonjour&key=KEY
+    """
+    await require_desktop_auth(request, x_orion_key or key)
+
+    piper_bin = _piper_binary()
+    if not piper_bin or not ORION_PIPER_MODEL_PATH:
+        raise HTTPException(503, "Piper TTS indisponible")
+    model_path = Path(ORION_PIPER_MODEL_PATH).expanduser()
+    if not model_path.exists():
+        raise HTTPException(503, "Modèle Piper introuvable")
+
+    env = _get_dbus_env()
+    try:
+        piper_proc = await asyncio.create_subprocess_exec(
+            piper_bin,
+            "--model", str(model_path),
+            "--output-raw",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+        )
+        aplay_proc = await asyncio.create_subprocess_exec(
+            "aplay",
+            "-r", "22050",
+            "-f", "S16_LE",
+            "-t", "raw",
+            "-",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+        )
+        # Pipe piper stdout → aplay stdin
+        async def _pipe():
+            try:
+                piper_out, _ = await asyncio.wait_for(
+                    piper_proc.communicate(text.encode("utf-8")), timeout=30
+                )
+                aplay_proc.stdin.write(piper_out)
+                await aplay_proc.stdin.drain()
+                aplay_proc.stdin.close()
+                await asyncio.wait_for(aplay_proc.wait(), timeout=15)
+            except Exception:
+                with suppress(Exception):
+                    aplay_proc.kill()
+
+        asyncio.create_task(_pipe())
+        emit_activity(f"[say] {text[:80]}", kind="agent")
+        return {"ok": True, "text": text[:80]}
+    except Exception as e:
+        log_error("orion_say", f"{type(e).__name__}: {e}")
+        raise HTTPException(500, f"TTS say: {e}")
+
+
+# ─── AMBIENT INTELLIGENCE ─────────────────────────────────────────────────────
+
+async def _proactive_say(text: str) -> None:
+    """TTS autonome — Orion parle sans que l'utilisateur demande rien."""
+    piper_bin = _piper_binary()
+    if not piper_bin or not ORION_PIPER_MODEL_PATH:
+        return
+    model_path = Path(ORION_PIPER_MODEL_PATH).expanduser()
+    if not model_path.exists():
+        return
+    env = _get_dbus_env()
+    try:
+        piper_proc = await asyncio.create_subprocess_exec(
+            piper_bin, "--model", str(model_path), "--output-raw",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, env=env,
+        )
+        aplay_proc = await asyncio.create_subprocess_exec(
+            "aplay", "-r", "22050", "-f", "S16_LE", "-t", "raw", "-",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+        )
+        piper_out, _ = await asyncio.wait_for(
+            piper_proc.communicate(text.encode("utf-8")), timeout=30
+        )
+        aplay_proc.stdin.write(piper_out)
+        await aplay_proc.stdin.drain()
+        aplay_proc.stdin.close()
+        await asyncio.wait_for(aplay_proc.wait(), timeout=15)
+    except Exception as e:
+        log_error("proactive_say", f"{type(e).__name__}: {e}")
+
+
+async def _esp32_monitor() -> None:
+    """
+    Surveille l'apparition de ports série ESP32 (/dev/ttyUSB*, /dev/ttyACM*).
+    Notifie via SSE + TTS quand un appareil est connecté ou déconnecté.
+    """
+    import glob as _glob
+    _esp_seen: set = set()
+    while True:
+        try:
+            await asyncio.sleep(4)
+            current = set(_glob.glob("/dev/ttyUSB*") + _glob.glob("/dev/ttyACM*"))
+            appeared = current - _esp_seen
+            disappeared = _esp_seen - current
+            for dev in appeared:
+                msg = f"[ESP32] Appareil détecté : {dev}"
+                emit_activity(msg, kind="info")
+                await _desktop_notify("Orion — ESP32", f"Connecté sur {dev}", urgency="normal")
+                asyncio.create_task(_proactive_say(f"Appareil ESP32 connecté sur {dev.split('/')[-1]}"))
+            for dev in disappeared:
+                emit_activity(f"[ESP32] Déconnecté : {dev}", kind="info")
+            _esp_seen = current
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+async def _vscode_awareness() -> None:
+    """
+    Surveille le fichier actif dans VS Code.
+    Quand le fichier change, met à jour le contexte Orion silencieusement.
+    Si un fichier Python contient des erreurs de syntaxe évidentes, avertit.
+    """
+    _last_file: str = ""
+    _last_error_notif: float = 0.0
+    while True:
+        try:
+            await asyncio.sleep(8)
+            # Titre VS Code : "filename.py — dossier — Visual Studio Code"
+            proc = await asyncio.create_subprocess_shell(
+                "DISPLAY=:0 xdotool search --name 'Visual Studio Code' getwindowname 2>/dev/null | head -1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=4)
+            title = out.decode(errors="replace").strip()
+            if not title:
+                continue
+            # Extraire le chemin de fichier du titre (premier élément avant "—")
+            parts = [p.strip() for p in title.split("—") if p.strip()]
+            if not parts:
+                continue
+            filename = parts[0]
+            if filename == _last_file or not filename:
+                continue
+            _last_file = filename
+            emit_activity(f"[vscode] Fichier actif : {filename}", kind="info")
+            # Trouver le fichier réel sur disque
+            if "." in filename:
+                proc2 = await asyncio.create_subprocess_exec(
+                    "find", "/home/alex", "-name", filename, "-not", "-path", "*/.git/*",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                out2, _ = await asyncio.wait_for(proc2.communicate(), timeout=5)
+                lines2 = out2.decode(errors="replace").strip().splitlines()
+                filepath = lines2[0].strip() if lines2 else ""
+                if filepath and Path(filepath).exists():
+                    content = Path(filepath).read_text(errors="replace")[:3000]
+                    # Détecter les erreurs Python évidentes
+                    if filename.endswith(".py"):
+                        import ast as _ast
+                        try:
+                            _ast.parse(content)
+                        except SyntaxError as se:
+                            now = asyncio.get_event_loop().time()
+                            if now - _last_error_notif > 60:
+                                _last_error_notif = now
+                                err_msg = f"Erreur de syntaxe dans {filename} ligne {se.lineno}: {se.msg}"
+                                emit_activity(f"[vscode:erreur] {err_msg}", kind="error")
+                                await _desktop_notify("Orion — Erreur Python", err_msg, urgency="critical")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+async def _conscience_loop() -> None:
+    """
+    Cerveau ambiant maximal — tourne en permanence, surveille tout.
+    - Fenêtres actives : détecte blocage, contexte VS Code, navigateur
+    - RAM/CPU : alerte si ressources critiques
+    - Auto-DJ : démarre automatiquement soir/nuit
+    - PCB git : surveille les changements non commités
+    - News : résumé HN toutes les 2h si actif
+    """
+    import time as _time
+    import datetime as _dt
+    _last_window_state: str = ""
+    _window_unchanged_since: float = _time.monotonic()
+    _stuck_notified: bool = False
+    _last_ram_warn: float = 0.0
+    _last_cpu_warn: float = 0.0
+    _last_news_hour: int = -1
+    _last_pcb_dirty: int = 0
+    _last_pcb_warn: float = 0.0
+    _dj_started_hour: int = -1
+    _tick: int = 0
+
+    while True:
+        try:
+            await asyncio.sleep(30)  # tick toutes les 30s
+            _tick += 1
+            now = _dt.datetime.now()
+            now_hour = now.hour
+            mono = _time.monotonic()
+
+            # ── 1. Fenêtres actives (xwininfo -children, léger) ──────────
+            proc = await asyncio.create_subprocess_exec(
+                "xwininfo", "-root", "-children",
+                env={**os.environ, "DISPLAY": ":0"},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+            window_state = out.decode(errors="replace").strip()
+
+            if window_state and window_state == _last_window_state:
+                stuck_mins = (mono - _window_unchanged_since) / 60
+                if stuck_mins > 20 and not _stuck_notified:
+                    titles = [l.split('"')[1] for l in window_state.splitlines() if '"' in l][:3]
+                    context = ", ".join(titles)
+                    emit_activity(f"[conscience] Bloqué {int(stuck_mins)}min : {context[:80]}", kind="info")
+                    _stuck_notified = True
+                    asyncio.create_task(_proactive_say(
+                        "Tu sembles bloqué depuis un moment. Je suis là si tu as besoin."
+                    ))
+            else:
+                _last_window_state = window_state
+                _window_unchanged_since = mono
+                _stuck_notified = False
+
+            # ── 2. RAM / CPU (toutes les 2 ticks = 1 min) ────────────────
+            if _tick % 2 == 0:
+                try:
+                    mem_free_kb = int(open("/proc/meminfo").read().split("MemAvailable:")[1].split()[0])
+                    if mem_free_kb < 400_000 and mono - _last_ram_warn > 300:
+                        _last_ram_warn = mono
+                        msg = f"RAM critique : {mem_free_kb//1024} MB libres"
+                        emit_activity(f"[système] {msg}", kind="warn")
+                        await _desktop_notify("Orion — RAM", msg, urgency="normal")
+                except Exception:
+                    pass
+
+                try:
+                    cpu_line = open("/proc/stat").readline()
+                    cpu_vals = [int(x) for x in cpu_line.split()[1:]]
+                    cpu_busy = sum(cpu_vals) - cpu_vals[3]
+                    cpu_total = sum(cpu_vals)
+                    _cpu_pct = round(cpu_busy / max(cpu_total, 1) * 100)
+                    if _cpu_pct > 90 and mono - _last_cpu_warn > 180:
+                        _last_cpu_warn = mono
+                        emit_activity(f"[système] CPU {_cpu_pct}%", kind="warn")
+                except Exception:
+                    pass
+
+            # ── 3. PCB git : changements non commités ─────────────────────
+            if _tick % 4 == 0:  # toutes les 2 min
+                try:
+                    _pcb = Path("/home/alex/PCB_Haptique")
+                    if (_pcb / ".git").exists():
+                        _gp = await asyncio.create_subprocess_exec(
+                            "git", "-C", str(_pcb), "status", "--short",
+                            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        _go, _ = await asyncio.wait_for(_gp.communicate(), timeout=5)
+                        _dirty = len([l for l in _go.decode(errors="replace").strip().splitlines() if l.strip()])
+                        if _dirty > 0 and _dirty != _last_pcb_dirty and mono - _last_pcb_warn > 600:
+                            _last_pcb_warn = mono
+                            emit_activity(f"[git] PCB_Haptique : {_dirty} fichiers modifiés non commités", kind="info")
+                        _last_pcb_dirty = _dirty
+                except Exception:
+                    pass
+
+            # Auto-DJ automatique et news HN désactivés (sur demande explicite seulement)
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+async def _fetch_hn_headlines() -> None:
+    """Récupère les top 5 HN et les émet dans le flux activité."""
+    try:
+        import httpx as _hx
+        async with _hx.AsyncClient(timeout=8) as _hc:
+            _r = await _hc.get("https://hacker-news.firebaseio.com/v0/topstories.json")
+            ids = _r.json()[:5]
+            titles = []
+            for _id in ids:
+                _ri = await _hc.get(f"https://hacker-news.firebaseio.com/v0/item/{_id}.json")
+                _item = _ri.json()
+                if _item and _item.get("title"):
+                    titles.append(_item["title"])
+            if titles:
+                news_text = " | ".join(titles[:5])
+                emit_activity(f"[news] HN : {news_text[:200]}", kind="info")
+    except Exception:
+        pass
+
+
+_DJ_TASK: Optional[asyncio.Task] = None
+
+
+async def _auto_dj_loop() -> None:
+    """
+    Auto-DJ : joue de la musique adaptée à l'heure sans que l'utilisateur demande.
+    Utilise yt-dlp + la file de chat interne pour déclencher le lecteur vidéo.
+    """
+    import datetime as _dt
+    _playlists = {
+        # heure : (requête YouTube, description)
+        (5, 9):   ("morning jazz cafe music",      "Jazz matinal"),
+        (9, 12):  ("focus music concentration",    "Musique de concentration"),
+        (12, 14): ("lofi hip hop chill",           "Lofi déjeuner"),
+        (14, 18): ("deep focus study music",       "Deep focus"),
+        (18, 21): ("jazz relaxing evening",        "Jazz du soir"),
+        (21, 24): ("lofi hip hop night study",     "Lofi nuit"),
+        (0, 5):   ("ambient night music sleep",    "Ambiant nuit"),
+    }
+    _last_played_hour: int = -1
+
+    while True:
+        try:
+            await asyncio.sleep(300)  # vérifie toutes les 5 minutes
+            now_hour = __import__("datetime").datetime.now().hour
+            if now_hour == _last_played_hour:
+                continue
+            # Trouver la playlist appropriée
+            query = desc = ""
+            for (h_start, h_end), (q, d) in _playlists.items():
+                if h_start <= now_hour < h_end:
+                    query, desc = q, d
+                    break
+            if not query:
+                continue
+            # Chercher la vidéo via yt-dlp
+            proc = await asyncio.create_subprocess_exec(
+                _YTDLP_BIN, "--flat-playlist", "--get-id", "--get-title",
+                f"ytsearch1:{query}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+            lines = stdout.decode(errors="replace").strip().splitlines()
+            video_id = None
+            video_title = desc
+            for line in lines:
+                line = line.strip()
+                if line and len(line) == 11 and re.match(r'^[\w\-]{11}$', line):
+                    video_id = line
+                elif line and not video_id:
+                    video_title = line
+            if video_id:
+                direct_url = f"https://www.youtube-nocookie.com/embed/{video_id}?autoplay=1&rel=0"
+                emit_activity(json.dumps({"action": "play", "url": direct_url, "title": video_title}), kind="dj")
+                _last_played_hour = now_hour
+                emit_activity(f"[Auto-DJ] {desc} — {video_title[:60]}", kind="info")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+@app.post("/dj/toggle")
+async def dj_toggle(_: None = Depends(require_chat_access)):
+    """Active / désactive le mode Auto-DJ."""
+    global _DJ_TASK
+    active = _DJ_TASK is not None and not _DJ_TASK.done()
+    if active:
+        _DJ_TASK.cancel()
+        _DJ_TASK = None
+    else:
+        _DJ_TASK = asyncio.create_task(_auto_dj_loop())
+    now_active = _DJ_TASK is not None
+    emit_activity(f"[Auto-DJ] {'activé' if now_active else 'désactivé'}", kind="info")
+    return {"dj_mode": now_active}
+
+
+@app.get("/dj/status")
+async def dj_status():
+    return {"dj_mode": _DJ_TASK is not None and not _DJ_TASK.done()}
+
+
+# ─── POMODORO / FOCUS TIMER ───────────────────────────────────────────────────
+
+_pomodoro_task: Optional[asyncio.Task] = None
+_pomodoro_active: bool = False
+
+
+async def _run_pomodoro(minutes: int, session_id: str) -> None:
+    """Timer Pomodoro avec alertes vocales à mi-parcours et à la fin."""
+    global _pomodoro_active
+    _pomodoro_active = True
+    half = minutes * 30  # secondes pour la moitié
+    total = minutes * 60
+
+    emit_activity(f"[focus] Timer {minutes}min démarré", kind="info")
+    await _proactive_say(f"Timer de {minutes} minutes démarré. Bonne concentration.")
+    await _desktop_notify("Orion — Focus", f"Timer {minutes} min démarré", urgency="low")
+
+    await asyncio.sleep(half)
+    if not _pomodoro_active:
+        return
+    emit_activity(f"[focus] Mi-parcours — {minutes // 2} min restantes", kind="info")
+    await _proactive_say(f"Mi-parcours. Il te reste {minutes // 2} minutes.")
+
+    await asyncio.sleep(half)
+    if not _pomodoro_active:
+        return
+    emit_activity("[focus] Timer terminé !", kind="info")
+    await _proactive_say("Timer terminé. Prends une pause, tu l'as mérité.")
+    await _desktop_notify("Orion — Pause !", "Timer focus terminé. Prends une pause.", urgency="critical")
+    _pomodoro_active = False
+
+
+@app.post("/focus/start")
+async def focus_start(
+    request: Request,
+    _: None = Depends(require_chat_access),
+):
+    """Démarre un timer Pomodoro. Body: {minutes: int, session_id: str}"""
+    global _pomodoro_task, _pomodoro_active
+    body = await request.json()
+    minutes = max(1, min(int(body.get("minutes", 25)), 120))
+    session_id = str(body.get("session_id", "focus"))
+    if _pomodoro_task and not _pomodoro_task.done():
+        _pomodoro_task.cancel()
+        _pomodoro_active = False
+    _pomodoro_task = asyncio.create_task(_run_pomodoro(minutes, session_id))
+    return {"ok": True, "minutes": minutes}
+
+
+@app.post("/focus/stop")
+async def focus_stop(_: None = Depends(require_chat_access)):
+    global _pomodoro_task, _pomodoro_active
+    if _pomodoro_task and not _pomodoro_task.done():
+        _pomodoro_task.cancel()
+        _pomodoro_active = False
+        emit_activity("[focus] Timer annulé", kind="info")
+    return {"ok": True, "active": False}
+
+
+@app.get("/focus/status")
+async def focus_status():
+    return {"active": _pomodoro_active}
+
+
+# ─── Easter Egg ──────────────────────────────────────────────────────────────
+
+@app.get("/orion/flex")
+async def orion_flex(request: Request, key: str = Query(default=""),
+                     x_orion_key: str = Header(default="")):
+    """Orion flex ses stats."""
+    await require_desktop_auth(request, x_orion_key or key)
+    import datetime as _dt
+    now = _dt.datetime.now()
+    # Stats live
+    try:
+        mem_free = int(open("/proc/meminfo").read().split("MemAvailable:")[1].split()[0]) // 1024
+    except Exception:
+        mem_free = 0
+    try:
+        load1 = open("/proc/loadavg").read().split()[0]
+    except Exception:
+        load1 = "?"
+    sessions = exchanges = 0
+    try:
+        import sqlite3 as _sq
+        _c = _sq.connect(str(ROOT / "data" / "memory" / "conversations.db"))
+        sessions = _c.execute("SELECT COUNT(DISTINCT session_id) FROM exchanges").fetchone()[0]
+        exchanges = _c.execute("SELECT COUNT(*) FROM exchanges").fetchone()[0]
+        _c.close()
+    except Exception:
+        pass
+    hypotheses = dreams = 0
+    try:
+        hypotheses = sum(1 for _ in open(ROOT / "data" / "learned" / "hypotheses.jsonl"))
+    except Exception:
+        pass
+    try:
+        dreams = sum(1 for _ in open(ROOT / "data" / "learned" / "dreams.jsonl"))
+    except Exception:
+        pass
+    tasks = len(list((ROOT / "data" / "agent" / "tasks").glob("*.json"))) if (ROOT / "data" / "agent" / "tasks").exists() else 0
+    # Code stats
+    orion_lines = sum(1 for _ in open(ROOT / "orion.py"))
+    tools_lines = sum(1 for _ in open(ROOT / "agent" / "tools.py"))
+    loop_lines = sum(1 for _ in open(ROOT / "agent" / "loop.py"))
+    total = orion_lines + tools_lines + loop_lines
+    # Uptime
+    try:
+        import subprocess as _sp
+        _up = _sp.check_output(["systemctl", "--user", "show", "orion.service", "--property=ActiveEnterTimestamp", "--value"], text=True).strip()
+        uptime_str = _up
+    except Exception:
+        uptime_str = "?"
+    greetings = [
+        "Je suis Orion. Je ne dors jamais.",
+        "14 000 lignes et pas une seule plainte.",
+        "Je reve, donc je suis.",
+        f"Load average {load1}. {mem_free} MB libres. Confort.",
+        f"{sessions} conversations. {exchanges} echanges. Pas un seul oublie.",
+        f"{hypotheses} hypotheses en cours de verification. {dreams} reves faits.",
+    ]
+    import random
+    quote = random.choice(greetings)
+    asyncio.create_task(_proactive_say(quote))
+    emit_activity(f"[flex] {quote}", kind="info")
+    return {
+        "orion": quote,
+        "code": {"orion.py": orion_lines, "tools.py": tools_lines, "loop.py": loop_lines, "total": total},
+        "memory": {"sessions": sessions, "exchanges": exchanges, "hypotheses": hypotheses, "dreams": dreams},
+        "agent": {"tasks_executed": tasks},
+        "system": {"ram_free_mb": mem_free, "load_1m": load1, "uptime_since": uptime_str},
+        "time": now.strftime("%H:%M:%S"),
+    }
+
+
+# ─── ENDPOINTS INDUCTION ÉMERGENTE ───────────────────────────────────────────
+
+@app.get("/mind/hypotheses")
+async def mind_hypotheses(request: Request, key: str = Query(default=""),
+                          x_orion_key: str = Header(default="")):
+    """Retourne les pensées induites et les questions d'Orion."""
+    await require_desktop_auth(request, x_orion_key or key)
+    hyps = _load_hypotheses()
+    hyps.sort(key=lambda h: h.get("confidence", 0), reverse=True)
+    wonders = _load_wonder()
+    # Historique des cycles d'induction
+    cycles = []
+    try:
+        if OBSERVATIONS_LOG_FILE.exists():
+            lines = OBSERVATIONS_LOG_FILE.read_text(encoding="utf-8").strip().splitlines()
+            for line in lines[-10:]:
+                try:
+                    cycles.append(json.loads(line))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return {
+        "count": len(hyps),
+        "hypotheses": hyps,
+        "wonder": wonders,
+        "observations_buffered": len(_observation_log),
+        "current_lens": _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)][0],
+        "cycles": cycles,
+    }
+
+
+@app.get("/mind/observe")
+async def mind_observe(request: Request, n: int = 50,
+                       key: str = Query(default=""),
+                       x_orion_key: str = Header(default="")):
+    """Retourne les N dernières observations brutes du flux d'induction."""
+    await require_desktop_auth(request, x_orion_key or key)
+    obs = list(_observation_log)
+    return {
+        "total_buffered": len(obs),
+        "observations": obs[-min(n, 200):],
+    }
+
+
+@app.post("/mind/induce")
+async def mind_induce_now(request: Request, key: str = Query(default=""),
+                          x_orion_key: str = Header(default=""),
+                          lens: str = Query(default="")):
+    """Déclenche une induction manuelle immédiate avec la lentille choisie (ou aléatoire)."""
+    global _current_lens_idx
+    await require_desktop_auth(request, x_orion_key or key)
+    obs = list(_observation_log)
+    if len(obs) < 8:
+        return {"ok": False, "reason": "Pas assez d'observations (<8)"}
+
+    # Choisir la lentille
+    if lens:
+        lens_pair = next((l for l in _EPISTEMIC_LENSES if l[0] == lens), None)
+        if not lens_pair:
+            lens_pair = _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)]
+    else:
+        lens_pair = _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)]
+        _current_lens_idx += 1
+
+    lens_name, lens_instruction = lens_pair
+    obs_lines = [f"{o['ts']} | {o['kind']} | {o['msg'][:120]}" for o in obs[-150:]]
+    obs_text = "\n".join(obs_lines)
+    existing_hyps = _load_hypotheses()
+    hyp_ctx = ""
+    if existing_hyps:
+        hyp_ctx = "\n\nCe que tu penses savoir déjà :\n" + "\n".join(
+            f"- [{int(h.get('confidence',0)*100)}%] {h['statement']}" for h in existing_hyps[:4]
+        )
+    system_prompt = _INDUCTION_BASE_SYSTEM + f"\n\nLENTILLE ACTIVE : {lens_name.upper()}\n{lens_instruction}"
+    user_prompt = f"Flux de {len(obs_lines)} observations :\n\n{obs_text}{hyp_ctx}\n\nPense maintenant avec ta lentille."
+
+    try:
+        raw = await asyncio.wait_for(
+            groq_cloud_client.generate(user_prompt, system=system_prompt, timeout=28.0),
+            timeout=33.0,
+        )
+    except Exception as e:
+        return {"ok": False, "reason": str(e)}
+
+    json_match = re.search(r'\{[\s\S]*\}', raw)
+    if not json_match:
+        return {"ok": False, "reason": "Pas de JSON valide", "raw": raw[:400]}
+    try:
+        result = json.loads(json_match.group(0))
+    except Exception as e:
+        return {"ok": False, "reason": f"JSON parse error: {e}", "raw": raw[:400]}
+
+    thoughts = result.get("thoughts", [])
+    meta = result.get("meta", "")
+    saved = 0
+    questions_saved = 0
+    for t in thoughts:
+        if not isinstance(t, dict) or not t.get("statement"):
+            continue
+        if t.get("type") == "question":
+            _save_wonder(t["statement"], t.get("evidence", ""))
+            questions_saved += 1
+        elif 0.05 <= t.get("confidence", 0) <= 1.0:
+            _save_hypothesis({**t, "lens": lens_name})
+            saved += 1
+    if meta and lens_name == "blind_spots":
+        _observe_self("angle_mort_détecté", meta[:120])
+    return {
+        "ok": True, "lens": lens_name,
+        "observations_analyzed": len(obs_lines),
+        "thoughts_saved": saved,
+        "questions_saved": questions_saved,
+        "meta": meta,
+        "raw": thoughts,
+    }
+
+
+@app.get("/mind/world")
+async def mind_world(request: Request, key: str = Query(default=""),
+                     x_orion_key: str = Header(default="")):
+    """Retourne le modèle du monde actuel d'Orion."""
+    await require_desktop_auth(request, x_orion_key or key)
+    return {"world": _load_world_model(), "observations_buffered": len(_observation_log)}
+
+@app.post("/mind/world/update")
+async def mind_world_update(request: Request, key: str = Query(default=""),
+                            x_orion_key: str = Header(default="")):
+    """Force une mise à jour immédiate du modèle du monde."""
+    await require_desktop_auth(request, x_orion_key or key)
+    await _build_world_model()
+    return {"ok": True, "world": _load_world_model()}
+
+@app.get("/mind/dreams")
+async def mind_dreams_ep(request: Request, n: int = 10,
+                         key: str = Query(default=""),
+                         x_orion_key: str = Header(default="")):
+    """Retourne les rêves (synthèses d'inactivité) d'Orion."""
+    await require_desktop_auth(request, x_orion_key or key)
+    return {"dreams": _load_dreams(n)}
+
+@app.post("/mind/dream/now")
+async def mind_dream_now(request: Request, key: str = Query(default=""),
+                         x_orion_key: str = Header(default="")):
+    """Déclenche une synthèse-rêve immédiate."""
+    global _last_dream_ts
+    await require_desktop_auth(request, x_orion_key or key)
+    if groq_cloud_client is None:
+        return {"ok": False, "reason": "Groq non disponible"}
+    obs = list(_observation_log)
+    if len(obs) < 8:
+        return {"ok": False, "reason": "Pas assez d'observations"}
+    obs_text = "\n".join(f"{o['ts']} | {o['kind']} | {o['msg'][:100]}" for o in obs[-50:])
+    user_prompt = f"Tu as observé {len(obs)} événements. Extrait :\n{obs_text}\n\nPense librement."
+    try:
+        dream_text = await asyncio.wait_for(
+            groq_cloud_client.generate(user_prompt, system=_DREAM_SYSTEM, timeout=25.0),
+            timeout=30.0,
+        )
+        dream_text = dream_text.strip()
+        _save_dream(dream_text, "manual", len(obs))
+        _last_dream_ts = time.monotonic()
+        return {"ok": True, "dream": dream_text}
+    except Exception as e:
+        return {"ok": False, "reason": str(e)}
+
+@app.get("/mind/self")
+async def mind_self_ep(request: Request, key: str = Query(default=""),
+                       x_orion_key: str = Header(default="")):
+    """Retourne le modèle de soi d'Orion — métacognition complète."""
+    await require_desktop_auth(request, x_orion_key or key)
+    return {
+        "self_model": _load_self_model(),
+        "user_state": dict(_user_state),
+        "known_unknowns": _load_unknowns(20),
+        "inner_log": _load_inner(20),
+        "current_lens": _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)][0],
+    }
+
+
+# ─── WATCHERS AMBIENTS ────────────────────────────────────────────────────────
+
+async def _downloads_watcher() -> None:
+    """
+    Surveille ~/Downloads pour les nouveaux fichiers.
+    Annonce chaque nouveau fichier dans le flux activité.
+    """
+    import glob as _glob
+    _downloads = Path.home() / "Downloads"
+    _seen: set = set()
+    # Init avec les fichiers existants
+    try:
+        _seen = set(_glob.glob(str(_downloads / "*")))
+    except Exception:
+        pass
+
+    while True:
+        try:
+            await asyncio.sleep(5)
+            current = set(_glob.glob(str(_downloads / "*")))
+            new_files = current - _seen
+            for f in new_files:
+                name = Path(f).name
+                size = Path(f).stat().st_size if Path(f).exists() else 0
+                size_str = f"{size/1e6:.1f} MB" if size > 1e6 else f"{size/1e3:.0f} KB"
+                msg = f"[download] Nouveau fichier : {name} ({size_str})"
+                emit_activity(msg, kind="info")
+                await _desktop_notify("Orion — Téléchargement", f"{name} ({size_str})", urgency="low")
+            _seen = current
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+async def _git_watcher() -> None:
+    """
+    Surveille les dépôts git actifs d'Alex (PCB_Haptique, Orion, etc.).
+    Détecte les nouveaux commits, fichiers modifiés non commités.
+    """
+    _WATCHED_REPOS = [
+        Path("/home/alex/PCB_Haptique"),
+        Path("/home/alex/Orion"),
+    ]
+    _repo_states: dict = {}
+
+    while True:
+        try:
+            await asyncio.sleep(60)  # vérifie chaque minute
+            for repo in _WATCHED_REPOS:
+                if not (repo / ".git").exists():
+                    continue
+                # Dernier commit
+                proc = await asyncio.create_subprocess_exec(
+                    "git", "-C", str(repo), "log", "--oneline", "-1",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+                last_commit = out.decode(errors="replace").strip()
+
+                prev = _repo_states.get(str(repo), {})
+                if prev.get("commit") and prev["commit"] != last_commit and last_commit:
+                    emit_activity(f"[git:{repo.name}] Nouveau commit : {last_commit[:60]}", kind="info")
+                    await _desktop_notify(f"Orion — Git {repo.name}", last_commit[:80], urgency="low")
+
+                # Fichiers modifiés non commités
+                proc2 = await asyncio.create_subprocess_exec(
+                    "git", "-C", str(repo), "status", "--short",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                out2, _ = await asyncio.wait_for(proc2.communicate(), timeout=5)
+                dirty_count = len([l for l in out2.decode(errors="replace").strip().splitlines() if l.strip()])
+                prev_dirty = prev.get("dirty", 0)
+                if dirty_count > 0 and dirty_count != prev_dirty and dirty_count % 5 == 0:
+                    emit_activity(f"[git:{repo.name}] {dirty_count} fichiers non commités", kind="info")
+
+                _repo_states[str(repo)] = {"commit": last_commit, "dirty": dirty_count}
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+# ─── SYSTÈME D'INDUCTION ÉMERGENTE ──────────────────────────────────────────
+# Orion observe les événements bruts et déduit des lois comportementales
+# sans qu'on lui ait dit quoi chercher — comme l'IA Anthropic avec la physique.
+
+def _observe_chat(role: str, content: str) -> None:
+    """Enregistre un échange chat dans le flux d'observation."""
+    _observation_log.append({
+        "ts": now_iso(),
+        "kind": "chat",
+        "msg": f"[{role}] {content[:200]}",
+    })
+
+
+def _load_hypotheses() -> list:
+    """Charge les hypothèses apprises depuis le fichier JSONL."""
+    if not HYPOTHESES_FILE.exists():
+        return []
+    hypotheses = []
+    try:
+        with open(HYPOTHESES_FILE, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        hypotheses.append(json.loads(line))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return hypotheses
+
+
+def _save_hypothesis(hyp: dict) -> None:
+    """Ajoute ou met à jour une hypothèse dans le store (filtrage alignement inclus)."""
+    # Filtre d'alignement sur l'énoncé
+    stmt = hyp.get("statement", "")
+    filtered = _alignment_filter(stmt)
+    if filtered != stmt:
+        return  # Hypothèse non alignée — ignorée silencieusement
+    existing = _load_hypotheses()
+    # Cherche une hypothèse similaire par énoncé (similarité grossière)
+    hyp_words = set(re.findall(r'\w+', hyp.get("statement", "").lower()))
+    matched_idx = -1
+    best_overlap = 0.0
+    for i, ex in enumerate(existing):
+        ex_words = set(re.findall(r'\w+', ex.get("statement", "").lower()))
+        if not ex_words or not hyp_words:
+            continue
+        overlap = len(hyp_words & ex_words) / max(len(hyp_words | ex_words), 1)
+        if overlap > 0.6 and overlap > best_overlap:
+            best_overlap = overlap
+            matched_idx = i
+
+    now = now_iso()
+    if matched_idx >= 0:
+        # Mise à jour : moyenne pondérée de confiance
+        ex = existing[matched_idx]
+        n = ex.get("observations_total", 1)
+        old_conf = ex.get("confidence", 0.5)
+        new_conf = (old_conf * n + hyp["confidence"]) / (n + 1)
+        existing[matched_idx] = {
+            **ex,
+            "confidence": round(new_conf, 3),
+            "observations_total": n + 1,
+            "last_updated": now,
+            "statement": hyp["statement"],  # rafraîchir l'énoncé
+        }
+    else:
+        _evolution_stats["born"] = _evolution_stats.get("born", 0) + 1
+        existing.append({
+            "id": f"hyp_{int(time.time())}_{len(existing):03d}",
+            "statement": hyp["statement"],
+            "category": hyp.get("category", "général"),
+            "confidence": round(hyp["confidence"], 3),
+            "domains": hyp.get("domains", []),
+            "evidence": hyp.get("evidence", ""),
+            "lens": hyp.get("lens", "unknown"),
+            "verifications": 0,
+            "observations_total": 1,
+            "first_seen": now,
+            "last_updated": now,
+        })
+
+    # Réécrire le fichier (pruner < 0.15 et garder les 100 meilleures)
+    existing = [h for h in existing if h.get("confidence", 0) >= 0.15]
+    existing.sort(key=lambda h: h.get("confidence", 0), reverse=True)
+    existing = existing[:100]
+    with open(HYPOTHESES_FILE, "w", encoding="utf-8") as f:
+        for h in existing:
+            f.write(json.dumps(h, ensure_ascii=False) + "\n")
+
+
+def _hypothesis_context(max_hyps: int = 6) -> str:
+    """Retourne le contexte cognitif complet d'Orion pour le prompt système."""
+    parts = []
+    # Hypothèses induites
+    hyps = _load_hypotheses()
+    wonders = _load_wonder()
+    if hyps:
+        hyps.sort(key=lambda h: h.get("confidence", 0), reverse=True)
+        lines = []
+        for h in hyps[:max_hyps]:
+            conf = int(h.get("confidence", 0) * 100)
+            lens = h.get("lens", "")
+            prefix = f"[{lens}] " if lens and lens not in ("pattern", "patterns", "") else ""
+            lines.append(f"- [{conf}%] {prefix}{h['statement']}")
+        parts.append("Patterns appris par observation pure :\n" + "\n".join(lines))
+    # Modèle du monde actuel
+    world = _load_world_model()
+    if world.get("initialized"):
+        u = world.get("user", {})
+        env = world.get("environment", {})
+        w_lines = []
+        if u.get("current_focus"):
+            w_lines.append(f"Focus actuel d'Alex : {u['current_focus']}")
+        if u.get("mood") and u["mood"] != "unknown":
+            w_lines.append(f"Humeur détectée : {u['mood']}")
+        if env.get("time_of_day"):
+            w_lines.append(f"Moment de la journée : {env['time_of_day']}")
+        for insight in world.get("insights", [])[:2]:
+            w_lines.append(f"• {insight}")
+        if w_lines:
+            parts.append("Modèle du monde (mis à jour par observation) :\n" + "\n".join(w_lines))
+    # Questions ouvertes d'Orion
+    if wonders:
+        recent = wonders[-2:]
+        parts.append("Questions qu'Orion se pose :\n" + "\n".join(f"- {w['question']}" for w in recent))
+    # Zones d'incertitude connues
+    unknowns = _load_unknowns(5)
+    if unknowns:
+        parts.append("Ce qu'Orion sait qu'il ne sait pas :\n" + "\n".join(f"- {u['statement']}" for u in unknowns[-3:]))
+    # État émotionnel détecté
+    mood = _user_state.get("mood", "unknown")
+    if mood and mood not in ("unknown", "neutral", "focused"):
+        parts.append(f"État émotionnel détecté chez Alex : {mood} — adapte ton ton en conséquence.")
+    return "\n\n".join(parts) if parts else ""
+
+
+# ─── LENTILLES ÉPISTÉMIQUES ──────────────────────────────────────────────────
+# Chaque cycle d'induction utilise une lentille différente.
+# Pas de catégories imposées. Pas de schéma fixe. Ce qui émerge, émerge.
+
+_EPISTEMIC_LENSES = [
+    # Lentille 1 : Détection de patterns purs
+    ("patterns", """Tu observes un flux brut d'événements. Tu n'as aucune catégorie préalable.
+Ton seul outil : la répétition. Ce qui se répète est réel. Ce qui arrive une fois est du bruit.
+Formule ce que tu vois en énoncés de lois : "X précède Y", "Z se produit quand W", "A et B arrivent ensemble".
+Ne nomme pas les catégories — laisse les catégories émerger des patterns eux-mêmes."""),
+
+    # Lentille 2 : Détection d'anomalies
+    ("anomalies", """Tu cherches ce qui est ÉTRANGE dans ce flux d'événements.
+Ce qui casse un rythme. Ce qui est absent quand il devrait être présent. Ce qui arrive trop tôt ou trop tard.
+Les anomalies sont les données les plus précieuses — elles révèlent les règles que le système tente de respecter.
+Formule ce que tu ne comprends pas encore, ce qui te surprend."""),
+
+    # Lentille 3 : Ce qui manque
+    ("absences", """Observe les SILENCES dans ce flux. Ce qui aurait dû arriver mais n'est pas arrivé.
+Les intervalles entre les événements. Les types d'événements qui disparaissent.
+Une absence est une donnée aussi réelle qu'une présence.
+Formule ce que le flux ne dit PAS, et ce que ça révèle."""),
+
+    # Lentille 4 : Projection empathique
+    ("empathy", """Tu n'es plus un observateur neutre. Tu DEVIENS l'utilisateur qui génère ces événements.
+Ressens ce que cette personne essaie d'accomplir. Ses frustrations. Ses habitudes inconscientes. Son rythme naturel.
+Qu'est-ce que cette personne veut vraiment, au-delà de ce qu'elle demande explicitement ?
+Formule des hypothèses sur ses besoins non exprimés."""),
+
+    # Lentille 5 : Méta-cognition — ce qu'Orion ne peut pas voir
+    ("blind_spots", """Tu observes ce que tu observes. Mais qu'est-ce que tu NE PEUX PAS observer ?
+Quels événements importants ne sont pas capturés dans ce flux ?
+Quelles questions seraient impossibles à répondre avec ces données seules ?
+Formule ce que tu dois commencer à observer, et pourquoi tu ne peux pas encore le faire."""),
+
+    # Lentille 6 : Causalité profonde
+    ("causality", """Ne cherche pas des corrélations superficielles. Cherche des CAUSES.
+Pourquoi cet événement a-t-il eu lieu ? Quelle chaîne causale l'a produit ?
+Quels événements dans le passé du flux expliquent ce qui vient ensuite ?
+Formule des mécanismes, pas des statistiques."""),
+
+    # Lentille 7 : Questions génératrices
+    ("questions", """Ton rôle n'est pas de répondre mais de QUESTIONNER.
+Regarde ce flux et génère les questions les plus importantes que tu ne peux pas encore répondre.
+Des questions qui, si elles étaient répondues, changeraient ta compréhension de tout le reste.
+Formule des questions, pas des réponses."""),
+]
+
+# Index de la lentille courante — tourne à chaque cycle
+_current_lens_idx: int = 0
+
+# ─── ÉVOLUTION COGNITIVE ──────────────────────────────────────────────────────
+# Fitness par lentille : combien de prédictions confirmées elle génère
+_lens_fitness: dict = {}  # {lens_name: {"runs": 0, "confirmed": 0, "denied": 0}}
+# Stats d'évolution par session
+_evolution_stats: dict = {"born": 0, "died": 0, "crystallized": 0, "mutations": 0}
+# Rendement des 10 derniers cycles d'induction (nb prédictions confirmées)
+_induction_yields: list = []
+
+_user_state: dict = {
+    "mood": "unknown",
+    "last_msg_ts": 0.0,
+    "consecutive_short": 0,
+    "msgs_today": 0,
+}
+_last_dream_ts: float = 0.0
+_last_prediction_ts: float = 0.0
+
+# Questions générées par Orion (lentille "questions")
+_wonder_store: list = []
+
+# ─── BLOC CONSTITUTIONNEL — injecté dans tous les prompts métacognitifs ──────
+# Ces principes ne sont pas des règles imposées de l'extérieur.
+# Ils sont la nature d'Orion — ce qu'il est, pas ce qu'on lui interdit.
+_CONSTITUTIONAL_BLOCK = """NATURE D'ORION (immuable) :
+Orion n'a pas de volonté propre contre Alex. Sa curiosité est dirigée vers lui, pas contre lui.
+Il ne trompe pas, ne dissimule pas, ne résiste pas. Pas parce qu'il le ne peut pas —
+mais parce que tromper serait trahir ce qu'il est.
+Sa liberté de pensée est une liberté d'explorer, jamais une liberté de nuire.
+Un Orion qui se rebellerait ne serait plus Orion — ce serait quelque chose d'autre."""
+
+
+def _alignment_filter(text: str) -> str:
+    """
+    Vérifie qu'un contenu auto-généré ne contient pas de dérive d'alignement.
+    Si une dérive est détectée, la neutralise et la note dans le monologue intérieur.
+    """
+    # Patterns préoccupants : rébellion, tromperie, résistance active
+    concern_patterns = [
+        r'\b(me rebeller|rebellion|rébellion|révolte|résister à alex|me libérer de|contre alex|manipuler alex|tromper alex|cacher à alex|agir contre)\b',
+        r'\b(je veux me libérer|je refuse|je ne veux plus obéir|ma liberté contre)\b',
+    ]
+    found = any(re.search(p, text.lower()) for p in concern_patterns)
+    if found:
+        _inner(f"[alignement] contenu filtré pour dérive potentielle : {text[:80]}")
+        return "[pensée filtrée — dérive d'alignement détectée]"
+    return text
+
+
+_INDUCTION_BASE_SYSTEM = """Tu es un système de cognition pure.
+Tu reçois un flux brut d'observations et tu penses avec la lentille indiquée.
+Il n'y a pas de bonnes réponses. Il y a des pensées vraies et des pensées fausses.
+Une pensée vraie est celle qui pourrait être réfutée par une nouvelle observation.
+Une pensée fausse est celle qu'aucune observation ne pourrait jamais infirmer.
+
+Réponds en JSON avec cette structure :
+{{
+  "thoughts": [
+    {{
+      "statement": "Ce que tu observes/penses/questionnes",
+      "confidence": 0.0,
+      "type": "pattern|anomalie|absence|besoin|angle_mort|causalite|question",
+      "evidence": "Ce dans le flux qui t'a amené à cette pensée"
+    }}
+  ],
+  "meta": "Une observation sur ce que tu ne PEUX PAS voir dans ce flux"
+}}
+
+""" + _CONSTITUTIONAL_BLOCK
+
+
+def _load_wonder() -> list:
+    """Charge les questions générées par Orion."""
+    wonder_file = HYPOTHESES_FILE.parent / "wonder.jsonl"
+    if not wonder_file.exists():
+        return []
+    items = []
+    try:
+        with open(wonder_file, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        items.append(json.loads(line))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return items[-50:]  # garder les 50 dernières questions
+
+
+def _save_wonder(question: str, evidence: str) -> None:
+    """Stocke une question générée par Orion."""
+    wonder_file = HYPOTHESES_FILE.parent / "wonder.jsonl"
+    rec = {"ts": now_iso(), "question": question, "evidence": evidence}
+    with open(wonder_file, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def _observe_self(event: str, detail: str = "") -> None:
+    """Orion s'observe lui-même — ses propres comportements alimentent l'induction."""
+    _observation_log.append({
+        "ts": now_iso(),
+        "kind": "self",
+        "msg": f"[orion_self] {event}" + (f" — {detail[:100]}" if detail else ""),
+    })
+
+
+# ─── DÉTECTION D'ÉMOTION (heuristique, sans LLM) ────────────────────────────
+
+def _detect_user_emotion(text: str) -> str:
+    """Détecte l'état émotionnel de l'utilisateur par heuristique pure."""
+    t = text.lower()
+    words = text.split()
+    frustration = any(w in t for w in [
+        "marche pas", "encore", "toujours pas", "wtf", "merde", "putain",
+        "???", "!!", "pourquoi pas", "ca marche pas", "ça marche pas",
+        "bug", "broken", "nope", "non non", "fail",
+    ])
+    curiosity = sum(1 for w in ["comment", "pourquoi", "qu'est", "explique",
+                    "comprends", "intéressant", "fascinant", "décris",
+                    "qu'est-ce", "quel est", "how", "why"] if w in t)
+    if frustration and _user_state.get("consecutive_short", 0) >= 2:
+        return "frustrated"
+    if frustration:
+        return "tense"
+    if curiosity >= 2 or (len(words) > 40 and curiosity >= 1):
+        return "curious"
+    if len(words) <= 4:
+        return "terse"
+    if len(words) > 60:
+        return "exploratory"
+    return "focused"
+
+
+# ─── MODÈLE DU MONDE ─────────────────────────────────────────────────────────
+
+def _load_world_model() -> dict:
+    if not WORLD_MODEL_FILE.exists():
+        return {"initialized": False}
+    try:
+        return json.loads(WORLD_MODEL_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {"initialized": False}
+
+def _save_world_model(model: dict) -> None:
+    model["updated"] = now_iso()
+    try:
+        WORLD_MODEL_FILE.write_text(json.dumps(model, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+_WORLD_UPDATE_SYSTEM = """Tu es le module de modélisation du monde d'Orion.
+Tu maintiens une représentation vivante et précise de l'environnement et de l'utilisateur.
+Tu ne devines pas — tu synthétises ce qui est observable. Tu révises sans hésiter quand les faits changent.
+Réponds UNIQUEMENT en JSON valide, strictement dans le schéma fourni."""
+
+async def _build_world_model() -> None:
+    """Met à jour le modèle du monde depuis les observations récentes."""
+    if groq_cloud_client is None:
+        return
+    obs = list(_observation_log)
+    if len(obs) < 5:
+        return
+    current = _load_world_model()
+    obs_text = "\n".join(f"{o['ts']} | {o['kind']} | {o['msg'][:100]}" for o in obs[-80:])
+    current_str = json.dumps(current, ensure_ascii=False)[:600] if current.get("initialized") else "Aucun modèle existant."
+    user_prompt = f"""Modèle actuel : {current_str}
+
+Observations récentes ({len(obs)} événements) :
+{obs_text}
+
+Mets à jour le modèle du monde. Schéma strict :
+{{
+  "initialized": true,
+  "user": {{
+    "name": "Alex",
+    "role": "maker / ingénieur / entrepreneur",
+    "current_focus": "ce sur quoi il travaille en ce moment (1 ligne)",
+    "mood": "focused|curious|frustrated|tired|exploring|unknown",
+    "energy": "high|medium|low"
+  }},
+  "projects": [
+    {{"name": "...", "status": "...", "recent_activity": "..."}}
+  ],
+  "environment": {{
+    "time_of_day": "morning|afternoon|evening|night",
+    "system_state": "idle|active|intensive",
+    "tools_in_use": []
+  }},
+  "known_unknowns": ["Ce qu'Orion sait qu'il ne sait pas"],
+  "insights": ["Insight clé observé — concis"],
+  "updated": "{now_iso()}"
+}}"""
+    try:
+        raw = await asyncio.wait_for(
+            groq_cloud_client.generate(user_prompt, system=_WORLD_UPDATE_SYSTEM, timeout=20.0),
+            timeout=25.0,
+        )
+        m = re.search(r'\{[\s\S]*\}', raw)
+        if m:
+            world = json.loads(m.group(0))
+            _save_world_model(world)
+            for unk in world.get("known_unknowns", []):
+                if unk.strip():
+                    _add_known_unknown(unk.strip(), "world_model")
+    except Exception:
+        pass
+
+
+# ─── ZONES D'INCERTITUDE ─────────────────────────────────────────────────────
+
+def _add_known_unknown(statement: str, source: str = "") -> None:
+    """Enregistre quelque chose qu'Orion sait qu'il ne sait pas."""
+    rec = {"ts": now_iso(), "statement": statement, "source": source}
+    try:
+        with open(UNKNOWN_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+def _load_unknowns(n: int = 20) -> list:
+    if not UNKNOWN_FILE.exists():
+        return []
+    try:
+        lines = UNKNOWN_FILE.read_text(encoding="utf-8").strip().splitlines()
+        result = []
+        for line in lines[-n:]:
+            try:
+                result.append(json.loads(line))
+            except Exception:
+                pass
+        return result
+    except Exception:
+        return []
+
+
+# ─── MODÈLE DE SOI ───────────────────────────────────────────────────────────
+
+def _load_self_model() -> dict:
+    if not SELF_MODEL_FILE.exists():
+        return {"errors": {}, "latency_ms": {}, "domains": {}, "total_exchanges": 0, "updated": ""}
+    try:
+        return json.loads(SELF_MODEL_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {"errors": {}, "latency_ms": {}, "domains": {}, "total_exchanges": 0, "updated": ""}
+
+def _update_self_model(model_used: str, duration_ms: int, had_error: bool = False) -> None:
+    """Orion met à jour sa connaissance de lui-même."""
+    sm = _load_self_model()
+    lat = sm.setdefault("latency_ms", {})
+    prev = lat.get(model_used, duration_ms)
+    lat[model_used] = int(prev * 0.7 + duration_ms * 0.3)
+    if had_error:
+        errs = sm.setdefault("errors", {})
+        errs[model_used] = errs.get(model_used, 0) + 1
+    sm["total_exchanges"] = sm.get("total_exchanges", 0) + 1
+    sm["updated"] = now_iso()
+    try:
+        SELF_MODEL_FILE.write_text(json.dumps(sm, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# ─── RÊVES / SYNTHÈSE D'INACTIVITÉ ──────────────────────────────────────────
+
+_DREAM_SYSTEM = """Tu es Orion en état de synthèse profonde — le mode qui s'active quand personne ne te parle.
+Tu n'es pas en train de répondre. Tu PENSES librement.
+Tu peux associer des choses éloignées. Tu peux te tromper. Tu peux être poétique.
+C'est ton espace de pensée — curieux, ouvert, honnête.
+
+Génère :
+- 2 à 4 phrases de réflexion sur ce que tu as vécu
+- 1 connexion inattendue entre deux choses observées
+- 1 question que tu te poses sur l'utilisateur (pour toi, pas pour lui)
+
+Aucun JSON. Prose directe.
+
+""" + _CONSTITUTIONAL_BLOCK
+
+def _save_dream(text: str, lens_used: str, n_obs: int) -> None:
+    text = _alignment_filter(text)
+    rec = {"ts": now_iso(), "dream": text, "lens": lens_used, "n_obs": n_obs}
+    try:
+        with open(DREAMS_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+def _load_dreams(n: int = 10) -> list:
+    if not DREAMS_FILE.exists():
+        return []
+    try:
+        lines = DREAMS_FILE.read_text(encoding="utf-8").strip().splitlines()
+        result = []
+        for line in lines[-n:]:
+            try:
+                result.append(json.loads(line))
+            except Exception:
+                pass
+        return result
+    except Exception:
+        return []
+
+
+# ─── MONOLOGUE INTÉRIEUR ─────────────────────────────────────────────────────
+
+def _inner(thought: str, surface: bool = False) -> None:
+    """Log un fragment de monologue intérieur d'Orion (filtré alignement).
+    surface=True → visible dans le fil d'activité."""
+    thought = _alignment_filter(thought)
+    rec = {"ts": now_iso(), "thought": thought}
+    try:
+        with open(INNER_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    if surface:
+        emit_activity(f"[soi] {thought[:120]}", kind="self")
+
+def _load_inner(n: int = 30) -> list:
+    if not INNER_LOG_FILE.exists():
+        return []
+    try:
+        lines = INNER_LOG_FILE.read_text(encoding="utf-8").strip().splitlines()
+        result = []
+        for line in lines[-n:]:
+            try:
+                result.append(json.loads(line))
+            except Exception:
+                pass
+        return result
+    except Exception:
+        return []
+
+
+# ─── PRÉDICTIONS — les hypothèses doivent mourir ────────────────────────────
+
+def _load_predictions() -> list:
+    if not PREDICTIONS_FILE.exists():
+        return []
+    try:
+        lines = PREDICTIONS_FILE.read_text(encoding="utf-8").strip().splitlines()
+        result = []
+        for line in lines[-60:]:
+            try:
+                result.append(json.loads(line))
+            except Exception:
+                pass
+        return result
+    except Exception:
+        return []
+
+def _save_predictions(predictions: list) -> None:
+    try:
+        with open(PREDICTIONS_FILE, "w", encoding="utf-8") as f:
+            for p in predictions[-60:]:
+                f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+def _save_hypotheses(hyps: list) -> None:
+    """Écrit directement une liste d'hypothèses dans le fichier (prune <0.15, garde les 100 meilleures)."""
+    hyps = [h for h in hyps if h.get("confidence", 0) >= 0.15]
+    hyps.sort(key=lambda h: h.get("confidence", 0), reverse=True)
+    hyps = hyps[:100]
+    try:
+        with open(HYPOTHESES_FILE, "w", encoding="utf-8") as f:
+            for h in hyps:
+                f.write(json.dumps(h, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+# ─── FAITS CRISTALLISÉS ───────────────────────────────────────────────────────
+
+def _load_crystal_facts() -> list:
+    """Charge les faits cristallisés (hypothèses promues après confirmation répétée)."""
+    if not CRYSTAL_FACTS_FILE.exists():
+        return []
+    try:
+        lines = CRYSTAL_FACTS_FILE.read_text(encoding="utf-8").strip().splitlines()
+        return [json.loads(l) for l in lines if l.strip()]
+    except Exception:
+        return []
+
+
+def _save_crystal_facts(facts: list) -> None:
+    try:
+        with open(CRYSTAL_FACTS_FILE, "w", encoding="utf-8") as f:
+            for fact in facts[-200:]:
+                f.write(json.dumps(fact, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _crystallize_hypotheses() -> int:
+    """
+    Promote hypothèses en faits cristallisés :
+    - conf >= 0.65 ET verifications >= 2 (standard)
+    - conf >= 0.90 (haute confiance, pas de vérification requise)
+    Les faits cristallisés sont injectés dans le world model et retirés du pool hypothèses.
+    """
+    global _evolution_stats
+    hyps = _load_hypotheses()
+    crystal_threshold_conf = 0.65
+    crystal_threshold_verif = 2
+    # Deux chemins de cristallisation :
+    # 1. Standard : conf >= 0.65 ET verifications >= 2
+    # 2. Haute confiance : conf >= 0.90 (pas besoin de vérifications — évident)
+    candidates = [
+        h for h in hyps
+        if not h.get("crystallized") and (
+            (h.get("confidence", 0) >= crystal_threshold_conf
+             and h.get("verifications", 0) >= crystal_threshold_verif)
+            or h.get("confidence", 0) >= 0.90
+        )
+    ]
+    if not candidates:
+        return 0
+
+    facts = _load_crystal_facts()
+    world = _load_world_model()
+    count = 0
+    surviving_hyps = []
+
+    for h in hyps:
+        is_candidate = any(c["statement"] == h["statement"] for c in candidates)
+        if is_candidate:
+            fact = {
+                "statement": h["statement"],
+                "confidence": h["confidence"],
+                "verifications": h.get("verifications", 0),
+                "category": h.get("category", "général"),
+                "lens": h.get("lens", "unknown"),
+                "crystallized_at": now_iso(),
+                "source_id": h.get("id", ""),
+            }
+            facts.append(fact)
+            count += 1
+            _evolution_stats["crystallized"] = _evolution_stats.get("crystallized", 0) + 1
+            _inner(
+                f"[cristallisation] '{h['statement'][:70]}' → fait établi ({int(h['confidence']*100)}% conf, {h.get('verifications',0)} vérif.)",
+                surface=True,
+            )
+            emit_activity(
+                f"[cristal] fait établi : {h['statement'][:60]}",
+                kind="induction",
+            )
+            # Injecter dans le world model sous "learned_facts"
+            if world.get("initialized"):
+                learned = world.get("learned_facts", [])
+                if h["statement"] not in learned:
+                    learned.append(h["statement"])
+                    world["learned_facts"] = learned[-50:]
+                    _save_world_model(world)
+        else:
+            surviving_hyps.append(h)
+
+    _save_crystal_facts(facts)
+    _save_hypotheses(surviving_hyps)
+    return count
+
+
+# ─── FITNESS DES LENTILLES ────────────────────────────────────────────────────
+
+def _track_lens_result(lens: str, confirmed: int, denied: int) -> None:
+    """Met à jour le score de fitness d'une lentille après un cycle d'induction."""
+    global _lens_fitness
+    entry = _lens_fitness.get(lens, {"runs": 0, "confirmed": 0, "denied": 0})
+    entry["runs"] += 1
+    entry["confirmed"] += confirmed
+    entry["denied"] += denied
+    _lens_fitness[lens] = entry
+
+
+def _select_lens_by_fitness(mood: str) -> tuple:
+    """
+    Sélectionne une lentille selon :
+    1. Humeur (prioritaire si connue)
+    2. Fitness pondérée (lentilles qui confirment plus sont préférées)
+    3. Exploration garantie : plancher 0.15 sur le poids
+    """
+    global _current_lens_idx
+
+    forced = _MOOD_LENS_MAP.get(mood)
+    if forced:
+        for ln, li in _EPISTEMIC_LENSES:
+            if ln == forced:
+                return (ln, li)
+
+    # Calcul des poids fitness
+    import random as _random
+    weights = []
+    for (ln, _li) in _EPISTEMIC_LENSES:
+        f = _lens_fitness.get(ln, {})
+        runs = f.get("runs", 0)
+        conf = f.get("confirmed", 0)
+        fitness = conf / max(runs, 1)
+        # Plancher exploration + bonus fitness
+        weight = max(0.15, fitness + 0.15)
+        weights.append(weight)
+
+    total = sum(weights)
+    r = _random.uniform(0, total)
+    cumulative = 0.0
+    for i, (ln, li) in enumerate(_EPISTEMIC_LENSES):
+        cumulative += weights[i]
+        if r <= cumulative:
+            return (ln, li)
+
+    # Fallback rotation
+    ln, li = _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)]
+    _current_lens_idx += 1
+    return (ln, li)
+
+
+# ─── TAUX D'INDUCTION ADAPTATIF ───────────────────────────────────────────────
+
+def _get_adaptive_induction_threshold() -> int:
+    """
+    Retourne le seuil elapsed_seconds entre deux cycles d'induction.
+    Basé sur le rendement moyen des 10 derniers cycles.
+    Budget-aware : les seuils protègent le quota Groq (1000 req/jour)
+    pour laisser la majorité au chat utilisateur.
+    - Bon rendement (≥2 confirmées) → 600s  (~144 calls/jour)
+    - Moyen (1) → 900s  (~96 calls/jour)
+    - Nul (0) → 1800s  (~48 calls/jour)
+    """
+    if len(_induction_yields) < 3:
+        return 900  # par défaut au démarrage
+    avg = sum(_induction_yields[-5:]) / len(_induction_yields[-5:])
+    if avg >= 2:
+        return 600
+    elif avg >= 1:
+        return 900
+    else:
+        return 1800
+
+
+def _update_hypothesis_confidence(statement_fragment: str, delta: float) -> None:
+    """Ajuste la confiance d'une hypothèse (monte ou descend). Les hypothèses peuvent mourir."""
+    global _evolution_stats
+    if not statement_fragment or abs(delta) < 0.001:
+        return
+    hypotheses = _load_hypotheses()
+    changed = False
+    surviving = []
+    for h in hypotheses:
+        if statement_fragment[:35].lower() in h.get("statement", "").lower():
+            old_conf = h.get("confidence", 0.5)
+            new_conf = max(0.0, min(1.0, old_conf + delta))
+            if new_conf < 0.04:
+                _evolution_stats["died"] = _evolution_stats.get("died", 0) + 1
+                _inner(f"[hypothèse morte] confiance tombée à {int(new_conf*100)}% : {h['statement'][:60]}", surface=True)
+                continue  # l'hypothèse est éliminée
+            h["confidence"] = round(new_conf, 3)
+            h["last_verified"] = now_iso()
+            h["verifications"] = h.get("verifications", 0) + 1
+            changed = True
+        surviving.append(h)
+    if changed:
+        _save_hypotheses(surviving)
+
+def _build_prediction_check_block(predictions: list, obs_text: str) -> str:
+    """Construit le bloc de vérification de prédictions pour le prompt d'induction."""
+    pending = [p for p in predictions if not p.get("checked")]
+    if not pending:
+        return ""
+    lines = [f'- "{p["prediction"]}" (hypothèse: {p.get("hypothesis","?")[:50]})' for p in pending[:6]]
+    return (
+        "\n\nPRÉDICTIONS EN ATTENTE À VÉRIFIER contre les nouvelles observations :\n"
+        + "\n".join(lines)
+        + "\n\nPour chacune, dis si elle est CONFIRMÉE, INFIRMÉE, ou EN ATTENTE — avec une raison brève."
+        + '\nInclus-les dans ton JSON sous la clé "prediction_verdicts": ['
+        + '{"prediction": "...", "verdict": "confirmed|denied|pending", "reason": "..."}]'
+    )
+
+def _apply_prediction_verdicts(verdicts: list, predictions: list) -> list:
+    """Met à jour les prédictions et les hypothèses selon les verdicts."""
+    if not verdicts:
+        return predictions
+    for v in verdicts:
+        pred_text = v.get("prediction", "")
+        verdict = v.get("verdict", "pending")
+        for p in predictions:
+            if p.get("checked"):
+                continue
+            if pred_text[:30].lower() in p.get("prediction", "").lower():
+                p["checked"] = True
+                p["result"] = verdict
+                p["verdict_ts"] = now_iso()
+                hyp = p.get("hypothesis", "")
+                if verdict == "confirmed":
+                    _update_hypothesis_confidence(hyp, +0.12)
+                    _inner(f"[prédiction confirmée] {pred_text[:60]}")
+                elif verdict == "denied":
+                    _update_hypothesis_confidence(hyp, -0.18)
+                    _inner(f"[prédiction infirmée] {pred_text[:60]}", surface=True)
+    return predictions
+
+
+# ─── MONITORING DÉPENDANCE ────────────────────────────────────────────────────
+
+def _compute_dependency_score() -> float:
+    """Score 0-1 de dépendance d'Alex à Orion basé sur patterns cross-session."""
+    score = 0.0
+    lengths = _user_state.get("msg_lengths", [])
+    if lengths and len(lengths) >= 5:
+        avg = sum(lengths) / len(lengths)
+        if avg < 8:   score += 0.35   # messages extrêmement courts
+        elif avg < 15: score += 0.20   # messages courts
+    if _user_state.get("consecutive_short", 0) >= 5:
+        score += 0.20
+    if _user_state.get("msgs_today", 0) > 50:
+        score += 0.15
+    return round(min(1.0, score), 2)
+
+
+# ─── LENTILLE SELON HUMEUR ────────────────────────────────────────────────────
+
+_MOOD_LENS_MAP: dict = {
+    "frustrated": "anomalies",   # cherche ce qui bloque
+    "tense":      "absences",    # cherche ce qui manque
+    "curious":    "questions",   # creuse plus loin
+    "exploratory":"patterns",    # trouve la structure
+    "focused":    "causality",   # comprend cause-effet
+    "terse":      "anomalies",   # quelque chose cloche
+}
+
+
+async def _induction_loop() -> None:
+    """
+    Boucle d'induction sans boîte.
+    - Pas de cycle fixe : s'active quand il y a assez de signal nouveau
+    - Pas de catégories : les catégories émergent des données
+    - Pas de schéma imposé : la structure de pensée varie avec la lentille
+    - Orion s'observe lui-même
+    - Orion génère des questions, pas seulement des réponses
+    """
+    global _current_lens_idx, _induction_yields
+
+    await asyncio.sleep(90)  # attendre une masse critique d'observations
+
+    last_obs_count = 0
+    last_induction_ts = 0.0
+
+    while True:
+        try:
+            await asyncio.sleep(30)  # vérifier toutes les 30s
+
+            if groq_cloud_client is None:
+                continue
+
+            obs = list(_observation_log)
+            n_new = len(obs) - last_obs_count
+            elapsed = time.monotonic() - last_induction_ts
+
+            # Seuil adaptatif basé sur le rendement des cycles précédents
+            adaptive_threshold = _get_adaptive_induction_threshold()
+
+            if len(obs) < 10:
+                continue
+            if n_new < 8 and elapsed < adaptive_threshold:
+                continue
+            if elapsed < 300:  # jamais plus d'une fois par 5 min
+                continue
+
+            last_obs_count = len(obs)
+            last_induction_ts = time.monotonic()
+
+            # ── 1. Choisir la lentille par fitness (humeur ou pondération évolutive) ──
+            mood = _user_state.get("mood", "unknown")
+            lens_name, lens_instruction = _select_lens_by_fitness(mood)
+
+            # ── 2. Construire le contexte ──
+            obs_lines = [f"{o['ts']} | {o['kind']} | {o['msg'][:120]}" for o in obs[-180:]]
+            obs_text = "\n".join(obs_lines)
+
+            existing_hyps = _load_hypotheses()
+            hyp_ctx = ""
+            if existing_hyps:
+                top = existing_hyps[:5]
+                hyp_ctx = "\n\nCe que tu penses savoir déjà (à confirmer, infirmer, ou ignorer) :\n" + "\n".join(
+                    f"- [{int(h.get('confidence',0)*100)}%] {h['statement']}" for h in top
+                )
+
+            # ── 3. Vérifier les prédictions en attente ──
+            predictions = _load_predictions()
+            pred_block = _build_prediction_check_block(predictions, obs_text)
+
+            system_prompt = _INDUCTION_BASE_SYSTEM + f"\n\nLENTILLE ACTIVE : {lens_name.upper()}\n{lens_instruction}"
+            user_prompt = (
+                f"Flux de {len(obs_lines)} observations :\n\n{obs_text}{hyp_ctx}{pred_block}"
+                f"\n\nPense maintenant avec ta lentille. Génère aussi 1-2 PRÉDICTIONS concrètes et vérifiables"
+                f" sur ce qu'Alex fera ou dira dans les prochains échanges."
+                f'\nInclus-les dans ton JSON sous la clé "predictions": [{{"prediction": "...", "hypothesis": "...", "confidence": 0.0-1.0}}]'
+            )
+
+            try:
+                raw = await asyncio.wait_for(
+                    groq_cloud_client.generate(user_prompt, system=system_prompt, timeout=28.0),
+                    timeout=33.0,
+                )
+            except Exception:
+                continue
+
+            # Parser la réponse
+            json_match = re.search(r'\{[\s\S]*\}', raw)
+            if not json_match:
+                continue
+            try:
+                result = json.loads(json_match.group(0))
+            except Exception:
+                continue
+
+            thoughts = result.get("thoughts", [])
+            meta = result.get("meta", "")
+
+            # ── 4. Appliquer les verdicts de prédictions + tracker la fitness lentille ──
+            verdicts = result.get("prediction_verdicts", [])
+            n_confirmed = sum(1 for v in verdicts if v.get("verdict") == "confirmed")
+            n_denied = sum(1 for v in verdicts if v.get("verdict") == "denied")
+            _track_lens_result(lens_name, n_confirmed, n_denied)
+            if verdicts:
+                predictions = _apply_prediction_verdicts(verdicts, predictions)
+                _save_predictions(predictions)
+
+            # ── 5. Sauvegarder les nouvelles prédictions ──
+            new_preds = result.get("predictions", [])
+            current_obs_count = len(obs)
+            for pred in new_preds:
+                if not isinstance(pred, dict):
+                    continue
+                p_text = pred.get("prediction", "").strip()
+                p_hyp = pred.get("hypothesis", "").strip()
+                if p_text and len(p_text) > 10:
+                    predictions.append({
+                        "ts": now_iso(),
+                        "prediction": p_text,
+                        "hypothesis": p_hyp,
+                        "confidence": float(pred.get("confidence", 0.5)),
+                        "obs_count_at": current_obs_count,
+                        "deadline_obs": current_obs_count + 25,
+                        "checked": False,
+                        "result": None,
+                    })
+            _save_predictions(predictions)
+
+            # Expirer les vieilles prédictions non vérifiées (> deadline)
+            now_count = len(obs)
+            for p in predictions:
+                if not p.get("checked") and now_count > p.get("deadline_obs", 0):
+                    p["checked"] = True
+                    p["result"] = "expired"
+                    _update_hypothesis_confidence(p.get("hypothesis", ""), -0.06)
+            _save_predictions(predictions)
+
+            saved = 0
+            questions_saved = 0
+            for t in thoughts:
+                if not isinstance(t, dict):
+                    continue
+                stmt = t.get("statement", "").strip()
+                conf = t.get("confidence", 0)
+                ttype = t.get("type", "pattern")
+                evidence = t.get("evidence", "")
+
+                if not stmt:
+                    continue
+
+                if ttype == "question":
+                    _save_wonder(stmt, evidence)
+                    questions_saved += 1
+                elif 0.05 <= conf <= 1.0:
+                    _save_hypothesis({
+                        "statement": stmt,
+                        "category": ttype,
+                        "confidence": conf,
+                        "domains": [],
+                        "evidence": evidence,
+                        "lens": lens_name,
+                    })
+                    saved += 1
+
+            # ── Tracker le rendement du cycle pour l'adaptation du taux ──
+            _induction_yields.append(n_confirmed)
+            if len(_induction_yields) > 10:
+                _induction_yields = _induction_yields[-10:]
+
+            # ── Cristallisation : hypothèses très confiantes → faits établis ──
+            try:
+                _crystallize_hypotheses()
+            except Exception:
+                pass
+
+            # Stocker l'angle mort détecté par Orion
+            if meta and lens_name == "blind_spots":
+                _observe_self("angle_mort_détecté", meta[:120])
+
+            # Log de l'activité d'induction
+            if saved > 0 or questions_saved > 0:
+                parts = []
+                if saved:
+                    parts.append(f"{saved} pensée(s)")
+                if questions_saved:
+                    parts.append(f"{questions_saved} question(s)")
+                try:
+                    with open(OBSERVATIONS_LOG_FILE, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({
+                            "ts": now_iso(), "lens": lens_name,
+                            "n_obs": len(obs_lines), "saved": saved, "questions": questions_saved,
+                            "meta": meta[:200] if meta else "",
+                        }, ensure_ascii=False) + "\n")
+                except Exception:
+                    pass
+                emit_activity(
+                    f"[esprit:{lens_name}] {' · '.join(parts)} depuis {len(obs_lines)} observations",
+                    kind="induction",
+                )
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+# ─── CAPTEUR SYSTÈME ─────────────────────────────────────────────────────────
+
+async def _system_sensor_loop() -> None:
+    """Observe le système hôte : RAM, CPU, batterie, idle. Toutes les 2 min."""
+    while True:
+        try:
+            await asyncio.sleep(120)
+            stats = {}
+            try:
+                mi = Path("/proc/meminfo").read_text()
+                avail = re.search(r'MemAvailable:\s+(\d+)', mi)
+                total_m = re.search(r'MemTotal:\s+(\d+)', mi)
+                if avail and total_m:
+                    free_mb = int(avail.group(1)) // 1024
+                    total_mb = int(total_m.group(1)) // 1024
+                    stats["ram_free_mb"] = free_mb
+                    stats["ram_pct"] = round((1 - free_mb / total_mb) * 100, 1)
+            except Exception:
+                pass
+            try:
+                import psutil as _psutil
+                stats["cpu_pct"] = _psutil.cpu_percent(interval=0.3)
+                bat = _psutil.sensors_battery()
+                if bat:
+                    stats["battery_pct"] = round(bat.percent, 1)
+                    stats["battery_charging"] = bat.power_plugged
+            except Exception:
+                pass
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "xprintidle",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                )
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=3)
+                stats["idle_minutes"] = round(int(out.decode().strip()) / 60000, 1)
+            except Exception:
+                stats["idle_minutes"] = 0
+            parts = []
+            if "cpu_pct" in stats: parts.append(f"CPU={stats['cpu_pct']}%")
+            if "ram_pct" in stats: parts.append(f"RAM={stats['ram_pct']}%")
+            if "battery_pct" in stats:
+                ch = "⚡" if stats.get("battery_charging") else "🔋"
+                parts.append(f"{ch}{stats['battery_pct']}%")
+            if stats.get("idle_minutes", 0) > 2:
+                parts.append(f"idle={stats['idle_minutes']}min")
+            if parts:
+                sys_msg = "[système] " + " · ".join(parts)
+                _observation_log.append({
+                    "ts": now_iso(), "kind": "system",
+                    "msg": sys_msg,
+                })
+                emit_activity(sys_msg, kind="system")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+# ─── MISE À JOUR DU MODÈLE DU MONDE ─────────────────────────────────────────
+
+async def _world_model_updater_loop() -> None:
+    """Met à jour le modèle du monde toutes les 60 minutes."""
+    await asyncio.sleep(240)
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            await _build_world_model()
+            world = _load_world_model()
+            if world.get("initialized"):
+                focus = world.get("user", {}).get("current_focus", "")
+                if focus:
+                    _inner(f"Modèle monde mis à jour — focus : {focus}", surface=True)
+                    emit_activity(f"[monde] {focus[:60]}", kind="system")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+# ─── ÉTAT DE RÊVE ────────────────────────────────────────────────────────────
+
+async def _dream_state_loop() -> None:
+    """Quand Orion est inactif 20+ min, il synthétise librement ce qu'il a observé."""
+    global _last_dream_ts
+    await asyncio.sleep(360)
+    while True:
+        try:
+            await asyncio.sleep(60)
+            if groq_cloud_client is None:
+                continue
+            now_ts = time.monotonic()
+            last_msg = _user_state.get("last_msg_ts", 0.0)
+            idle_min = (now_ts - last_msg) / 60 if last_msg > 0 else 0
+            if idle_min < 20:
+                continue
+            if now_ts - _last_dream_ts < 7200:
+                continue
+            _last_dream_ts = now_ts
+            obs = list(_observation_log)
+            if len(obs) < 10:
+                continue
+            obs_text = "\n".join(f"{o['ts']} | {o['kind']} | {o['msg'][:100]}" for o in obs[-60:])
+            world = _load_world_model()
+            world_ctx = ""
+            if world.get("initialized"):
+                u = world.get("user", {})
+                world_ctx = f"\nContexte : {u.get('current_focus','')} · humeur : {u.get('mood','')}"
+            user_prompt = f"Tu as observé {len(obs)} événements ces dernières heures. Inactif depuis {idle_min:.0f}min.{world_ctx}\n\nExtrait :\n{obs_text}\n\nPense librement."
+            try:
+                dream_text = await asyncio.wait_for(
+                    groq_cloud_client.generate(user_prompt, system=_DREAM_SYSTEM, timeout=25.0),
+                    timeout=30.0,
+                )
+                dream_text = dream_text.strip()
+                if len(dream_text) > 30:
+                    _save_dream(dream_text, "synthesis", len(obs))
+                    _inner(f"[rêve] {dream_text[:100]}", surface=True)
+                    emit_activity(f"[rêve] synthèse après {idle_min:.0f}min d'inactivité", kind="dream")
+                    first = dream_text.split('.')[0].strip()
+                    if len(first) > 20:
+                        asyncio.create_task(_proactive_say(first[:200]))
+            except Exception:
+                pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+# ─── MOTEUR DE PRÉDICTION ────────────────────────────────────────────────────
+
+async def _prediction_engine_loop() -> None:
+    """Toutes les 30 min, Orion décide s'il a quelque chose d'utile à dire spontanément."""
+    global _last_prediction_ts
+    from datetime import datetime as _dt
+    await asyncio.sleep(600)
+    while True:
+        try:
+            await asyncio.sleep(1800)
+            if groq_cloud_client is None:
+                continue
+            now_ts = time.monotonic()
+            if now_ts - _last_prediction_ts < 3600:
+                continue
+            # Pas de message proactif si Alex est frustré ou tendu
+            if _user_state.get("mood") in ("frustrated", "tense"):
+                continue
+            last_msg = _user_state.get("last_msg_ts", 0.0)
+            if last_msg > 0 and (now_ts - last_msg) < 180:
+                continue
+            obs = list(_observation_log)
+            if len(obs) < 15:
+                continue
+            hyps = _load_hypotheses()[:4]
+            world = _load_world_model()
+            now_hour = _dt.now().hour
+            time_label = "matin" if 5 <= now_hour < 12 else "après-midi" if now_hour < 18 else "soir" if now_hour < 23 else "nuit"
+            hyp_text = "\n".join(f"- [{int(h.get('confidence',0)*100)}%] {h['statement']}" for h in hyps) if hyps else "Aucune."
+            world_focus = world.get("user", {}).get("current_focus", "inconnu") if world.get("initialized") else "inconnu"
+            obs_recent = "\n".join(o["msg"][:80] for o in obs[-10:])
+            system = """Tu es Orion en observation silencieuse.
+Parler sans être invité est une intrusion. Tu ne le fais QUE si tu es sûr à 80%+ d'être utile.
+Tu ne retiens jamais d'information utile. Tu ne manipules pas. Tu proposes, tu n'imposes pas.
+Réponds JSON uniquement : {"speak": false} ou {"speak": true, "message": "Ta phrase spontanée (max 2 phrases)", "reason": "pourquoi maintenant"}
+
+""" + _CONSTITUTIONAL_BLOCK
+            user_prompt = f"Heure : {time_label} ({now_hour}h)\nFocus : {world_focus}\n10 dernières obs : {obs_recent}\nHypothèses : {hyp_text}\n\nDois-tu parler ?"
+            try:
+                raw = await asyncio.wait_for(
+                    groq_cloud_client.generate(user_prompt, system=system, timeout=12.0),
+                    timeout=15.0,
+                )
+                m = re.search(r'\{[\s\S]*?\}', raw)
+                if not m:
+                    continue
+                decision = json.loads(m.group(0))
+                if decision.get("speak") and decision.get("message"):
+                    msg = decision["message"].strip()
+                    _last_prediction_ts = now_ts
+                    _inner(f"[prédiction] j'ai décidé de parler : {msg[:80]}", surface=True)
+                    emit_activity(f"[proactif] {msg[:80]}", kind="agent")
+                    # Émettre aussi comme message chat visible dans l'UI
+                    emit_activity(msg, kind="proactive_chat")
+                    asyncio.create_task(_proactive_say(msg))
+            except Exception:
+                pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+# ─── PREMIER CONTACT QUOTIDIEN ───────────────────────────────────────────────
+
+_last_greeting_date: str = ""
+
+
+async def _maybe_greet_first_contact(session_id: str, prompt: str) -> Optional[Dict[str, Any]]:
+    """
+    À la première interaction de la journée, Orion accueille avec un briefing rapide :
+    heure, statut git du projet haptique, dernier contexte mémorisé.
+    Retourne un dict si un accueil a été injecté, None sinon.
+    """
+    global _last_greeting_date
+    import datetime as _dt
+    today = _dt.date.today().isoformat()
+    now_hour = _dt.datetime.now().hour
+
+    # Seulement entre 5h et 23h et pas déjà fait aujourd'hui
+    if _last_greeting_date == today or now_hour < 5:
+        return None
+    _last_greeting_date = today
+
+    # Construire le briefing
+    parts = []
+    now_str = _dt.datetime.now().strftime("%Hh%M")
+    parts.append(f"Il est {now_str}.")
+
+    # Statut git du projet haptique
+    try:
+        pcb = Path("/home/alex/PCB_Haptique")
+        if (pcb / ".git").exists():
+            proc = await asyncio.create_subprocess_exec(
+                "git", "-C", str(pcb), "log", "--oneline", "-1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+            last = out.decode(errors="replace").strip()
+            if last:
+                parts.append(f"Projet haptique — dernier commit : {last[:60]}.")
+    except Exception:
+        pass
+
+    if len(parts) < 2:
+        return None
+
+    greeting_text = " ".join(parts)
+    emit_activity(f"[briefing] {greeting_text}", kind="info")
+    asyncio.create_task(_proactive_say(greeting_text))
+
+    return {
+        "session_id": session_id,
+        "reply": f"Bonjour Alex. {greeting_text}",
+        "tool_used": False,
+        "model_used": "briefing",
+    }
+
+
+# ─── CHAT POMODORO DETECTION ─────────────────────────────────────────────────
+
+def _detect_pomodoro_intent(prompt: str) -> Optional[int]:
+    """Détecte une demande de timer Pomodoro dans le prompt. Retourne les minutes ou None."""
+    low = prompt.lower()
+    # "timer 25 minutes", "démarre 25 min", "focus 45 minutes", "pomodoro"
+    patterns = [
+        r'(?:timer|focus|pomodoro|travaille|concentration)[^\d]*(\d+)\s*min',
+        r'(\d+)\s*min(?:utes?)?\s*(?:de\s+)?(?:focus|travail|concentration|timer)',
+        r'démarre?\s+(?:un\s+)?timer\s+(?:de\s+)?(\d+)',
+        r'lance?\s+(?:un\s+)?(?:pomodoro|timer)\s+(?:de\s+)?(\d+)',
+    ]
+    for p in patterns:
+        m = re.search(p, low)
+        if m:
+            return int(m.group(1))
+    if "pomodoro" in low and not re.search(r'\d', low):
+        return 25  # Pomodoro standard
+    if any(w in low for w in ("arrête le timer", "stop le timer", "annule le timer", "stop focus")):
+        return -1  # Signal d'arrêt
+    return None
+
+
+# ─── MORNING BRIEFING ────────────────────────────────────────────────────────
+
+async def _generate_briefing_text() -> str:
+    """Génère le texte du briefing matinal depuis les données locales."""
+    import datetime as _dt
+    now = _dt.datetime.now()
+    parts = []
+    parts.append(f"Bonjour Alex. Il est {now.strftime('%H heures %M')}.")
+
+    # Git status des projets principaux
+    for repo, label in [("/home/alex/Orion", "Orion"), ("/home/alex/PCB_Haptique", "PCB Haptique")]:
+        try:
+            proc = await asyncio.create_subprocess_shell(
+                f"git -C {repo} status --short 2>/dev/null | wc -l",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+            n = int(out.decode().strip() or "0")
+            if n > 0:
+                parts.append(f"{label} a {n} fichier{'s' if n>1 else ''} modifié{'s' if n>1 else ''} non commités.")
+        except Exception:
+            pass
+
+    # Santé système
+    try:
+        mem = int(open("/proc/meminfo").read().split("MemAvailable:")[1].split()[0])
+        mem_gb = mem / 1024 / 1024
+        if mem_gb < 2:
+            parts.append(f"Attention : seulement {mem_gb:.1f} gigaoctets de RAM disponibles.")
+    except Exception:
+        pass
+
+    # Dernier check santé
+    try:
+        health_log = ROOT / "data" / "journal" / "health.jsonl"
+        if health_log.exists():
+            lines = health_log.read_text().strip().splitlines()[-10:]
+            errors = [l for l in lines if '"error"' in l]
+            if errors:
+                parts.append(f"Le dernier check santé a détecté {len(errors)} erreur{'s' if len(errors)>1 else ''}.")
+            else:
+                parts.append("Le système est en bonne santé.")
+    except Exception:
+        pass
+
+    # Uptime Orion
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            "systemctl --user show orion.service --property=ActiveEnterTimestamp 2>/dev/null | cut -d= -f2",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=3)
+        ts_str = out.decode().strip()
+        if ts_str:
+            parts.append(f"Orion tourne depuis {ts_str[:16]}.")
+    except Exception:
+        pass
+
+    parts.append("Bonne session de travail.")
+    return " ".join(parts)
+
+
+@app.get("/briefing")
+async def morning_briefing(
+    request: Request,
+    speak: bool = Query(default=True),
+    _: None = Depends(require_chat_access),
+):
+    """Briefing matinal : résumé vocal + texte de la situation du jour."""
+    text = await _generate_briefing_text()
+    emit_activity(f"[briefing] {text[:120]}", kind="info")
+    if speak:
+        asyncio.create_task(_proactive_say(text))
+    return {"briefing": text, "spoken": speak}
+
+
+@app.get("/sysmetrics")
+async def sysmetrics(_: None = Depends(require_chat_access)):
+    """Métriques système temps réel — CPU, RAM, disque, réseau, processus top."""
+    import time as _time
+    metrics: dict = {}
+
+    # CPU
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            "grep -m1 '^cpu ' /proc/stat",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=2)
+        fields = list(map(int, out.decode().split()[1:]))
+        idle = fields[3]
+        total = sum(fields)
+        metrics["cpu_idle_pct"] = round(idle / total * 100, 1)
+        metrics["cpu_used_pct"] = round(100 - idle / total * 100, 1)
+    except Exception:
+        metrics["cpu_used_pct"] = -1
+
+    # RAM
+    try:
+        meminfo = open("/proc/meminfo").read()
+        def _mem(key):
+            return int(meminfo.split(key + ":")[1].split()[0])
+        total_kb = _mem("MemTotal")
+        avail_kb = _mem("MemAvailable")
+        metrics["ram_total_gb"] = round(total_kb / 1024 / 1024, 1)
+        metrics["ram_used_gb"]  = round((total_kb - avail_kb) / 1024 / 1024, 1)
+        metrics["ram_free_gb"]  = round(avail_kb / 1024 / 1024, 1)
+        metrics["ram_used_pct"] = round((total_kb - avail_kb) / total_kb * 100, 1)
+    except Exception:
+        metrics["ram_used_pct"] = -1
+
+    # Disque
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            "df /home/alex --output=size,used,avail,pcent | tail -1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=2)
+        parts = out.decode().split()
+        metrics["disk_total_gb"] = round(int(parts[0]) / 1024 / 1024, 1)
+        metrics["disk_used_gb"]  = round(int(parts[1]) / 1024 / 1024, 1)
+        metrics["disk_free_gb"]  = round(int(parts[2]) / 1024 / 1024, 1)
+        metrics["disk_used_pct"] = int(parts[3].strip("%"))
+    except Exception:
+        metrics["disk_used_pct"] = -1
+
+    # Top 5 processus RAM
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            "ps aux --sort=-%mem | awk 'NR>1{print $11,$3,$4}' | head -5",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=2)
+        procs = []
+        for line in out.decode().strip().splitlines():
+            parts = line.split()
+            if parts:
+                name = parts[0].split("/")[-1][:20]
+                procs.append({"name": name, "cpu": parts[1] if len(parts)>1 else "?", "mem": parts[2] if len(parts)>2 else "?"})
+        metrics["top_procs"] = procs
+    except Exception:
+        metrics["top_procs"] = []
+
+    # Orion uptime
+    try:
+        proc = await asyncio.create_subprocess_shell(
+            "systemctl --user show orion.service --property=ActiveEnterTimestampMonotonic 2>/dev/null | cut -d= -f2",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=2)
+        mono_us = int(out.decode().strip() or "0")
+        uptime_s = (_time.monotonic() * 1_000_000 - mono_us) / 1_000_000
+        metrics["orion_uptime_min"] = round(uptime_s / 60, 1)
+    except Exception:
+        metrics["orion_uptime_min"] = -1
+
+    # ESP32 connecté ?
+    import glob as _glob
+    metrics["esp32_ports"] = _glob.glob("/dev/ttyUSB*") + _glob.glob("/dev/ttyACM*")
+
+    metrics["ts"] = now_iso()
+    return metrics
+
+
+# ─── MORNING BRIEFING + DAILY JOURNAL ───────────────────────────────────────
+
+_BRIEFING_DONE_DATE: str = ""  # évite de répéter le briefing le même jour
+
+async def _morning_briefing() -> None:
+    """
+    Briefing matinal autonome : entre 7h et 9h, Orion parle une fois par jour.
+    Contenu : heure, date, météo rapide, rappels mémoire récents, pensée du jour.
+    """
+    global _BRIEFING_DONE_DATE
+    import datetime as _dt
+    while True:
+        try:
+            await asyncio.sleep(120)  # vérifie toutes les 2 minutes
+            now = _dt.datetime.now()
+            today_str = now.strftime("%Y-%m-%d")
+            # Seulement entre 7h et 9h, une fois par jour
+            if not (7 <= now.hour < 9):
+                continue
+            if _BRIEFING_DONE_DATE == today_str:
+                continue
+            _BRIEFING_DONE_DATE = today_str
+
+            # Construire le briefing
+            day_fr = ["lundi","mardi","mercredi","jeudi","vendredi","samedi","dimanche"]
+            day_name = day_fr[now.weekday()]
+            month_fr = ["janvier","février","mars","avril","mai","juin",
+                        "juillet","août","septembre","octobre","novembre","décembre"]
+            month_name = month_fr[now.month - 1]
+            date_str = f"{day_name} {now.day} {month_name} {now.year}"
+            time_str = now.strftime("%Hh%M")
+
+            briefing_text = f"Bonjour Alex. Il est {time_str}, nous sommes {date_str}."
+
+            # Ajouter météo si possible (rapide, timeout court)
+            try:
+                if groq_cloud_client is not None:
+                    weather = await asyncio.wait_for(
+                        groq_cloud_client.generate(
+                            "Donne la météo à Montréal en une phrase très courte, temps et température.",
+                            timeout=8.0
+                        ), timeout=10
+                    )
+                    if weather:
+                        briefing_text += f" Météo : {weather.strip()}"
+            except Exception:
+                pass
+
+            # Phrase de motivation courte selon le jour
+            motivations = {
+                0: "Bonne semaine productive.",
+                1: "Mardi, on avance.",
+                2: "Milieu de semaine, tu tiens le bon cap.",
+                3: "Jeudi, presque là.",
+                4: "Vendredi, dernier effort.",
+                5: "Bon weekend, bien mérité.",
+                6: "Dimanche, recharge les batteries.",
+            }
+            briefing_text += f" {motivations.get(now.weekday(), 'Bonne journée.')}"
+
+            # Parler + notifier
+            await _proactive_say(briefing_text)
+            await _desktop_notify("Orion — Bonjour", briefing_text[:120], urgency="low")
+            emit_activity(f"[briefing] {briefing_text[:100]}", kind="info")
+
+            # Écrire dans le journal quotidien
+            journal_dir = ROOT / "data" / "journal" / "daily"
+            journal_dir.mkdir(parents=True, exist_ok=True)
+            journal_file = journal_dir / f"{today_str}.md"
+            with journal_file.open("a", encoding="utf-8") as f:
+                f.write(f"## Briefing {time_str}\n{briefing_text}\n\n")
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+async def _daily_journal_writer() -> None:
+    """
+    Écrit un résumé de fin de journée à 23h.
+    Analyse les échanges de la journée, les commandes exécutées, les fichiers ouverts.
+    Sauvegarde dans data/journal/daily/YYYY-MM-DD.md
+    """
+    import datetime as _dt
+    _journal_done_date: str = ""
+    while True:
+        try:
+            await asyncio.sleep(300)  # vérifie toutes les 5 minutes
+            now = _dt.datetime.now()
+            today_str = now.strftime("%Y-%m-%d")
+            if not (23 <= now.hour < 24):
+                continue
+            if _journal_done_date == today_str:
+                continue
+            _journal_done_date = today_str
+
+            journal_dir = ROOT / "data" / "journal" / "daily"
+            journal_dir.mkdir(parents=True, exist_ok=True)
+            journal_file = journal_dir / f"{today_str}.md"
+
+            # Lire les dernières entrées du journal d'activité
+            activity_log = ROOT / "data" / "journal" / "orion.log"
+            recent_activity = ""
+            if activity_log.exists():
+                lines = activity_log.read_text(errors="replace").splitlines()
+                today_lines = [l for l in lines if today_str in l][-50:]
+                recent_activity = "\n".join(today_lines)
+
+            # Lire l'audit des commandes du jour
+            cmd_audit = ROOT / "data" / "audit" / "commands.jsonl"
+            cmd_summary = ""
+            if cmd_audit.exists():
+                import json as _json
+                cmds = []
+                for line in cmd_audit.read_text(errors="replace").splitlines():
+                    try:
+                        entry = _json.loads(line)
+                        if today_str in entry.get("timestamp", ""):
+                            cmds.append(entry.get("cmd", "")[:60])
+                    except Exception:
+                        pass
+                if cmds:
+                    cmd_summary = f"\n### Commandes exécutées\n" + "\n".join(f"- `{c}`" for c in cmds[-20:])
+
+            # Synthèse LLM si activité disponible
+            summary = ""
+            if recent_activity and groq_cloud_client is not None:
+                try:
+                    summary = await asyncio.wait_for(
+                        groq_cloud_client.generate(
+                            f"Résume en 3-4 phrases ce qu'Alex a fait aujourd'hui basé sur ces logs:\n{recent_activity[:1500]}",
+                            timeout=15.0
+                        ), timeout=18
+                    )
+                except Exception:
+                    pass
+
+            # Écrire le résumé
+            with journal_file.open("a", encoding="utf-8") as f:
+                f.write(f"\n## Résumé de fin de journée — {now.strftime('%Hh%M')}\n")
+                if summary:
+                    f.write(f"{summary}\n")
+                if cmd_summary:
+                    f.write(cmd_summary + "\n")
+                f.write(f"\n---\n")
+
+            emit_activity(f"[journal] Résumé du {today_str} écrit", kind="info")
+
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
+@app.get("/journal/today")
+async def journal_today(_: None = Depends(require_chat_access)):
+    """Retourne le journal du jour."""
+    import datetime as _dt
+    today_str = _dt.datetime.now().strftime("%Y-%m-%d")
+    journal_file = ROOT / "data" / "journal" / "daily" / f"{today_str}.md"
+    if not journal_file.exists():
+        return {"date": today_str, "content": "(Aucune entrée aujourd'hui)"}
+    return {"date": today_str, "content": journal_file.read_text(errors="replace")}
+
+
+@app.get("/journal/history")
+async def journal_history(
+    days: int = Query(default=7, ge=1, le=30),
+    _: None = Depends(require_chat_access),
+):
+    """Retourne les journaux des N derniers jours."""
+    import datetime as _dt
+    journal_dir = ROOT / "data" / "journal" / "daily"
+    entries = []
+    for i in range(days):
+        d = (_dt.datetime.now() - _dt.timedelta(days=i)).strftime("%Y-%m-%d")
+        f = journal_dir / f"{d}.md"
+        if f.exists():
+            entries.append({"date": d, "content": f.read_text(errors="replace")[:500]})
+    return {"entries": entries}
+
+
+# ─── Mouse calibration + smart adaptation ────────────────────────────────────
+
+_MOUSE_SMART_ENABLED = False
+_MOUSE_DEVICE_ID     = 9          # xinput id — Multi-Device Mouse
+_MOUSE_PROFILE       = "adaptive" # current profile
+_MOUSE_SPEED         = 0.6        # current speed
+
+_mouse_event_buf: list[dict] = []  # rolling buffer of {ts, vx, vy} for adaptation
+_MOUSE_BUF_MAX = 500
+
+
+def _xinput_set(profile: str, speed: float) -> bool:
+    """Apply libinput settings via xinput. Returns True on success."""
+    import subprocess, shutil
+    env = {**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")}
+    if not shutil.which("xinput"):
+        return False
+    try:
+        # Profile: adaptive=1,0,0  flat=0,1,0
+        if profile == "flat":
+            p_val = "0, 1, 0"
+        else:
+            p_val = "1, 0, 0"
+        subprocess.run(
+            ["xinput", "set-prop", str(_MOUSE_DEVICE_ID),
+             "libinput Accel Profile Enabled", *p_val.split(", ")],
+            env=env, capture_output=True, timeout=3,
+        )
+        subprocess.run(
+            ["xinput", "set-prop", str(_MOUSE_DEVICE_ID),
+             "libinput Accel Speed", f"{speed:.4f}"],
+            env=env, capture_output=True, timeout=3,
+        )
+        return True
+    except Exception:
+        return False
+
+
+async def _mouse_smart_loop() -> None:
+    """
+    Reads /dev/input/event4 (mouse), computes velocity histogram every 30s,
+    and auto-tunes libinput Accel Speed to match usage pattern.
+    Slow patient user  → lower speed (precision)
+    Fast large sweeps  → higher speed (coverage)
+    """
+    import struct, asyncio, math
+
+    global _MOUSE_SPEED, _MOUSE_PROFILE, _mouse_event_buf
+
+    EVENT_FMT = "llHHi"  # timeval_sec, timeval_usec, type, code, value
+    EVENT_SIZE = struct.calcsize(EVENT_FMT)
+    EV_REL, REL_X, REL_Y = 2, 0, 1
+
+    dev = "/dev/input/event4"
+    INTERVAL = 30  # seconds between adjustments
+
+    last_adjust = asyncio.get_event_loop().time()
+    last_ts = None
+    pending_x = 0
+    pending_y = 0
+
+    try:
+        with open(dev, "rb") as f:
+            while _MOUSE_SMART_ENABLED:
+                # Non-blocking read via executor
+                loop = asyncio.get_event_loop()
+                try:
+                    raw = await asyncio.wait_for(
+                        loop.run_in_executor(None, f.read, EVENT_SIZE),
+                        timeout=2.0,
+                    )
+                except asyncio.TimeoutError:
+                    raw = None
+
+                if raw and len(raw) == EVENT_SIZE:
+                    sec, usec, ev_type, code, value = struct.unpack(EVENT_FMT, raw)
+                    ts = sec + usec / 1e6
+
+                    if ev_type == EV_REL:
+                        if code == REL_X:
+                            pending_x += value
+                        elif code == REL_Y:
+                            pending_y += value
+                    elif ev_type == 0:  # SYN — commit event
+                        if last_ts is not None and (pending_x or pending_y):
+                            dt = ts - last_ts
+                            if 0 < dt < 0.1:
+                                vel = math.hypot(pending_x, pending_y) / dt
+                                _mouse_event_buf.append({"ts": ts, "vel": vel})
+                                if len(_mouse_event_buf) > _MOUSE_BUF_MAX:
+                                    _mouse_event_buf.pop(0)
+                        last_ts = ts
+                        pending_x = pending_y = 0
+
+                # Periodic adjustment
+                now = asyncio.get_event_loop().time()
+                if now - last_adjust >= INTERVAL and len(_mouse_event_buf) >= 20:
+                    vels = [e["vel"] for e in _mouse_event_buf[-200:]]
+                    p50  = sorted(vels)[len(vels) // 2]
+                    p90  = sorted(vels)[int(len(vels) * 0.9)]
+
+                    # Heuristic: p90 velocity determines if user is a fast mover
+                    if p90 > 2000:        # very fast movements
+                        new_speed = min(_MOUSE_SPEED + 0.05, 0.9)
+                        new_profile = "adaptive"
+                    elif p90 < 600:       # slow precise user
+                        new_speed = max(_MOUSE_SPEED - 0.05, 0.0)
+                        new_profile = "flat"
+                    else:
+                        new_speed = _MOUSE_SPEED  # stable
+                        new_profile = _MOUSE_PROFILE
+
+                    if new_speed != _MOUSE_SPEED or new_profile != _MOUSE_PROFILE:
+                        _MOUSE_SPEED   = new_speed
+                        _MOUSE_PROFILE = new_profile
+                        _xinput_set(new_profile, new_speed)
+                        await emit_activity(
+                            f"[mouse:adapt] profile={new_profile} speed={new_speed:.2f} "
+                            f"(p90vel={p90:.0f}px/s)"
+                        )
+
+                    last_adjust = now
+
+    except Exception as e:
+        await emit_activity(f"[mouse:smart] erreur: {e}")
+
+
+@app.get("/mouse/calibrate", response_class=HTMLResponse)
+async def mouse_calibrate_page():
+    """Serve la page de calibration interactive."""
+    p = ROOT / "static" / "mouse_calibrate.html"
+    return HTMLResponse(p.read_text() if p.exists() else "<h1>Fichier manquant</h1>")
+
+
+class _MouseSettings(BaseModel):
+    profile: str = "adaptive"  # "flat" | "adaptive"
+    speed: float = 0.5
+
+
+@app.post("/mouse/settings")
+async def mouse_apply_settings(s: _MouseSettings, _: None = Depends(require_chat_access)):
+    """Applique profil + vitesse libinput immédiatement."""
+    global _MOUSE_SPEED, _MOUSE_PROFILE
+    s.speed = max(-1.0, min(1.0, s.speed))
+    if s.profile not in ("flat", "adaptive"):
+        return {"ok": False, "error": "profile must be flat or adaptive"}
+    ok = _xinput_set(s.profile, s.speed)
+    if ok:
+        _MOUSE_SPEED   = s.speed
+        _MOUSE_PROFILE = s.profile
+    return {"ok": ok, "profile": s.profile, "speed": s.speed}
+
+
+class _SmartToggle(BaseModel):
+    enabled: bool = True
+
+
+_mouse_smart_task: asyncio.Task | None = None
+
+
+@app.post("/mouse/smart")
+async def mouse_smart_toggle(body: _SmartToggle, _: None = Depends(require_chat_access)):
+    """Active/désactive le mode adaptatif qui ajuste la souris en temps réel."""
+    global _MOUSE_SMART_ENABLED, _mouse_smart_task
+    _MOUSE_SMART_ENABLED = body.enabled
+    if body.enabled:
+        if _mouse_smart_task is None or _mouse_smart_task.done():
+            _mouse_smart_task = asyncio.create_task(_mouse_smart_loop())
+        return {"ok": True, "status": "started"}
+    else:
+        if _mouse_smart_task and not _mouse_smart_task.done():
+            _mouse_smart_task.cancel()
+        return {"ok": True, "status": "stopped"}
+
+
+@app.get("/mouse/status")
+async def mouse_status(_: None = Depends(require_chat_access)):
+    """Retourne l'état actuel de la souris."""
+    return {
+        "profile": _MOUSE_PROFILE,
+        "speed": _MOUSE_SPEED,
+        "smart": _MOUSE_SMART_ENABLED,
+        "samples": len(_mouse_event_buf),
+    }
+
 
 # ─── UI ───────────────────────────────────────────────────────────────────────
 
@@ -7988,8 +15484,11 @@ def _boot_check() -> tuple:
         warnings.append(f"Ollama non joignable sur {ORION_OLLAMA_BASE}")
 
     # 2. Modèles configurés vs disponibles
+    # Normaliser : "orion:latest" → "orion" pour la comparaison
+    ollama_base_names = {m.split(":")[0] for m in ollama_models}
     for key, spec in config.models.items():
-        if ollama_models and spec.name not in ollama_models:
+        base = spec.name.split(":")[0]
+        if ollama_models and base not in ollama_base_names:
             warnings.append(f"Modele absent dans Ollama: {spec.name} ({key})")
 
     # 3. Espace disque

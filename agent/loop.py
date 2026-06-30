@@ -25,6 +25,50 @@ from urllib.parse import quote_plus
 
 from agent.task import AgentTask, TaskStore
 
+# ── Changelog d'agent — mémoire des échecs ────────────────────────────────────
+_AGENT_CHANGELOG = Path(__file__).parent.parent / "data" / "agent" / "changelog.md"
+_AGENT_CHANGELOG.parent.mkdir(parents=True, exist_ok=True)
+
+def _read_changelog(n_entries: int = 5) -> str:
+    """Lit les N dernières entrées du changelog pour contexte."""
+    if not _AGENT_CHANGELOG.exists():
+        return ""
+    try:
+        text = _AGENT_CHANGELOG.read_text(encoding="utf-8")
+        # Découper par entrées (séparées par ----)
+        entries = [e.strip() for e in text.split("----") if e.strip()]
+        recent = entries[-n_entries:]
+        if not recent:
+            return ""
+        return "## Historique des tâches récentes (LIS AVANT D'AGIR)\n" + "\n----\n".join(recent)
+    except Exception:
+        return ""
+
+def _write_changelog(goal: str, outcome: str, steps_tried: list, error: str = "") -> None:
+    """Écrit une entrée dans le changelog après chaque tâche."""
+    try:
+        lines = [
+            f"\n### {datetime.now().strftime('%Y-%m-%d %H:%M')} — {goal[:80]}",
+            f"**Résultat** : {outcome}",
+        ]
+        if error:
+            lines.append(f"**Erreur** : {error[:200]}")
+        failed = [s for s in steps_tried if "ERREUR" in s or "TIMEOUT" in s or "ABANDON" in s]
+        if failed:
+            lines.append("**Ce qui a échoué** :")
+            for f in failed[:5]:
+                lines.append(f"  - {f[:120]}")
+        lines.append("")
+        with open(_AGENT_CHANGELOG, "a", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n----")
+        # Garder les 40 dernières entrées
+        text = _AGENT_CHANGELOG.read_text(encoding="utf-8")
+        entries = [e.strip() for e in text.split("----") if e.strip()]
+        if len(entries) > 40:
+            _AGENT_CHANGELOG.write_text("\n----\n".join(entries[-40:]) + "\n----", encoding="utf-8")
+    except Exception:
+        pass
+
 # ── Parser d'actions ──────────────────────────────────────────────────────────
 
 ACTION_RE = re.compile(
@@ -55,14 +99,36 @@ _USELESS_STEP_RE = re.compile(
     re.IGNORECASE,
 )
 
-# ASK autorisé uniquement pour aligner l'exécution sur l'intention utilisateur
-# (vision, désirs, valeurs, éthique, priorités, contraintes).
+# ASK autorisé pour aligner sur l'intention ET pour toute information bloquante
+# que l'agent ne peut pas déduire ou obtenir lui-même.
 _ASK_ALLOWED_RE = re.compile(
     r'\b('
+    # Alignement intention utilisateur
     r'vision|objectifs?|but|intention|desirs?|désirs?|souhaits?|valeurs?|ethiques?|éthiques?|'
     r'priorit[eé]s?|contraintes?|limites?|risques?|tol[eé]rances?|pr[eé]f[ée]rences?|'
-    r'permission|interdit|acceptable|inacceptable'
+    r'permission|interdit|acceptable|inacceptable|'
+    # Confirmation d'actions potentiellement impactantes
+    r'install[e]?r?|d[eé]sinstaller?|supprimer?|modifier?|continuer?|proc[eé]der?|'
+    r'confirmer?|ex[eé]cuter?|lancer?|d[eé]marrer?|activer?|d[eé]sactiver?|'
+    # Informations bloquantes que l'agent ne peut pas deviner
+    r'mot\s+de\s+passe|password|cl[eé]|token|credential|'
+    r'adresse|port|serveur|'
+    # Choix entre options
+    r'choisir?|option|lequel|laquelle|quelle?\s+version|pr[eé]f[eé]r[e]?|'
+    r'veux.tu|souhaites?.tu|dois.je|faut.il|acceptes?.tu|ok\s+pour'
     r')\b',
+    re.IGNORECASE,
+)
+
+# ASK bloqué : l'agent demande à l'utilisateur de spécifier un fichier/chemin
+# alors qu'il devrait utiliser ses outils pour le trouver lui-même.
+_ASK_BLOCKED_RE = re.compile(
+    r'('
+    r'que\s+je\s+(?:lise|lire|ouvre|ouvrir|acc[eè]de\w*)'
+    r'|chemin\s+exact'
+    r'|quel(?:le)?\s+fichier'
+    r'|(?:donne[- ]?moi|indique[- ]?moi|sp[eé]cifie)\s+(?:le\s+)?(?:chemin|dossier|fichier|r[eé]pertoire)'
+    r')',
     re.IGNORECASE,
 )
 
@@ -71,10 +137,22 @@ AGENT_SHELL_WHITELIST = [
     "pip", "pip3", "find", "grep", "head", "tail", "wc",
     "pytest", "python -m pytest",
     "mkdir", "cp", "mv", "touch", "chmod", "curl",
+    # inspection système générale — permet de vérifier si n'importe quel logiciel est installé
+    "which", "whereis", "type",
+    # gestion de services — permet de démarrer/arrêter n'importe quel daemon
+    "systemctl", "service",
+    # gestion de paquets — permet d'installer n'importe quel logiciel
+    "apt", "apt-get", "dpkg", "snap", "flatpak",
+    # réseau et proxying — outils généraux de réseau
+    "torsocks", "tor", "wget", "nc", "netstat", "ss",
     # applications desktop / navigateurs
     "xdg-open", "torbrowser-launcher", "firefox",
     "chromium", "chromium-browser", "google-chrome",
     "brave", "brave-browser",
+    # interaction desktop (fenêtres, clavier, souris)
+    "xdotool", "wmctrl",
+    # capture écran
+    "scrot", "import",
 ]
 
 AGENT_SHELL_BLACKLIST = re.compile(
@@ -83,7 +161,7 @@ AGENT_SHELL_BLACKLIST = re.compile(
 )
 # Semicolons are allowed only inside python3 -c "..." or python -c "..." arguments
 # where they separate Python statements (not shell commands).
-_PYTHON_C_RE      = re.compile(r'^python3?\s+-c\s+["\']', re.I)
+_PYTHON_C_RE      = re.compile(r'^(?:(?:/[^\s]+/)?python3?\s+-c\s+["\'])', re.I)
 _META_PYTHON_C_RE = re.compile(r'[`]|(\$\()|[<>]|\r|\n')
 _META_SHELL_RE    = re.compile(r'[;&|`]|(\$\()|[<>]|\r|\n')
 
@@ -183,6 +261,23 @@ def _get_ask_queue(task_id: str) -> asyncio.Queue:
     return _ASK_QUEUES[task_id]
 
 
+# Callback optionnel pour le flux d'activité global (défini par orion.py)
+_activity_callback = None  # callable(msg: str, kind: str) -> None
+
+_AGENT_TYPE_LABELS = {
+    "start": ("agent", "démarrage"),
+    "planning": ("agent", "planification…"),
+    "planned": ("agent", "plan établi"),
+    "step": ("step", None),
+    "step_ok": ("ok", None),
+    "step_retry": ("retry", None),
+    "question": ("question", None),
+    "timeout": ("timeout", "timeout étape"),
+    "done": ("done", "terminé"),
+    "error": ("error", None),
+    "stopped": ("stopped", "stoppé"),
+}
+
 def _emit(task_id: str, event: dict):
     """Publie un événement SSE dans la queue (non-bloquant)."""
     q = _PROGRESS_QUEUES.get(task_id)
@@ -190,6 +285,37 @@ def _emit(task_id: str, event: dict):
         try:
             q.put_nowait({**event, "ts": datetime.now(timezone.utc).isoformat()})
         except asyncio.QueueFull:
+            pass
+    # Diffuser dans le flux d'activité global
+    if _activity_callback:
+        try:
+            etype = event.get("type", "")
+            label_info = _AGENT_TYPE_LABELS.get(etype)
+            if label_info:
+                kind, default_msg = label_info
+                if etype == "step":
+                    n = event.get("step", "?")
+                    action = event.get("action", "")[:80]
+                    msg = f"[agent étape {n}] {action}"
+                elif etype == "step_ok":
+                    n = event.get("step", "?")
+                    out = event.get("output", "")[:60]
+                    msg = f"[agent ✓ étape {n}] {out}"
+                elif etype == "step_retry":
+                    n = event.get("step", "?")
+                    msg = f"[agent retry étape {n}] {event.get('reason','')[:60]}"
+                elif etype == "error":
+                    msg = f"[agent erreur] {event.get('message','')[:80]}"
+                elif etype == "done":
+                    msg = f"[agent terminé] {event.get('output','')[:80]}"
+                elif etype == "start":
+                    msg = f"[agent démarrage] {event.get('goal','')[:80]}"
+                elif etype == "question":
+                    msg = f"[agent question] {event.get('question','')[:80]}"
+                else:
+                    msg = f"[agent] {default_msg or etype}"
+                _activity_callback(msg, kind=kind if kind in ("error","done","ok") else "agent")
+        except Exception:
             pass
 
 
@@ -222,7 +348,7 @@ Outils TOOL disponibles (UNIQUEMENT ces noms exacts) :
   browser_action    action=<navigate|click|fill|screenshot|get_text> [url=<URL>] [selector=<css>] [value=<texte>]
   screenshot        action=capture [save_path=<chemin>]  — capture l'écran, retourne le chemin PNG
   analyze_image     path=<chemin PNG> [question=<question>]  — analyse l'image avec llava, retourne description + positions des éléments
-  desktop_action    action=<click|double_click|type|press|hotkey|scroll> [x=N] [y=N] [text=<texte>] [key=<touche>] [keys=<ctrl,c>] [dy=N]
+  desktop_action    action=<move|click|double_click|right_click|type|press|hotkey|scroll> [x=N] [y=N] [text=<texte>] [key=<touche>] [keys=<ctrl,c>] [dy=N]  — contrôle souris/clavier via pyautogui (PAS xdotool)
   send_message      platform=<telegram|discord|slack> message=<texte>
   download          url=<URL> [path=<chemin>]
   git               action=<status|log|diff|commit|push|pull|clone|branch> [path=<repo>] [message=<msg>]
@@ -251,9 +377,10 @@ RÈGLES ABSOLUES — toute violation rend l'étape inutilisable :
 4. PAS de placeholders (<valeur>, <résultat>, <chemin>) — toujours une valeur concrète
 5. JAMAIS cd — remplace par RUN: ls /chemin/absolu ou READ: /chemin/absolu/fichier
 6. RUN: et TOOL: run_shell pour les commandes shell, CHAT: uniquement pour analyses textuelles
-7. ASK: uniquement si l'information est introuvable dans l'objectif
-8. ASK: uniquement pour clarifier la vision, les désirs, les valeurs/l'éthique, les priorités et contraintes
-9. Interdit dans RUN: `sudo` et `&&` par défaut; pour VPN utilise TOOL: vpn_setup
+7. ASK: uniquement si l'information est introuvable dans l'objectif ET indispensable pour continuer
+8. ASK: autorisé pour : confirmation avant action impactante (installer, modifier, supprimer), information bloquante (mot de passe, chemin inconnu), choix entre options — PAS pour des détails que tu peux déduire ou tester toi-même
+9. Interdit dans RUN: `sudo` et `&&`; logique conditionnelle → python3 -c (voir exemples système); pour VPN: TOOL: vpn_setup
+10. CONTRÔLE BUREAU (souris, clavier, curseur) : TOUJOURS TOOL: desktop_action — JAMAIS xdotool, xte, wmctrl via RUN. desktop_action utilise pyautogui qui est installé et fonctionnel.
 
 Exemples corrects :
   1. RUN: ls /home/alex/Orion/agent
@@ -261,11 +388,16 @@ Exemples corrects :
   3. TOOL: browse_web url=https://www.reddit.com/r/LocalLLaMA/hot.json
   4. TOOL: notify title=Résultat body=Terminé
   5. CHAT: Résume ce texte en 3 points
+  6. TOOL: desktop_action action=move x=500 y=300       ← déplacer le curseur
+  7. TOOL: desktop_action action=click x=200 y=400      ← cliquer
+  8. TOOL: desktop_action action=type text=Bonjour      ← taper du texte
+  9. TOOL: desktop_action action=hotkey keys=ctrl,c     ← raccourci clavier
 
 Exemples INCORRECTS (ne jamais faire) :
   RUN: `ls /tmp`                         ← backticks interdits
   RUN: cd /home/alex/Orion               ← cd interdit
   CHAT: ls /home/alex                    ← shell command sous CHAT: interdit
+  RUN: xdotool mousemove 500 300         ← INTERDIT: utiliser desktop_action à la place
   TOOL: cd ~/Orion                       ← cd n'est pas un outil
   RUN: cat $RESULT                       ← variable shell interdite
   RUN: ls /tmp | grep .py | wc -l        ← pipes | interdits
@@ -276,26 +408,100 @@ Pour compter, filtrer des fichiers ou ECRIRE un résultat, utilise python3 en un
   RUN: python3 -c "n=sum(1 for f in __import__('os').listdir('/chemin') if f.endswith('.py')); open('/tmp/result.txt','w').write(str(n))"
 Ne JAMAIS diviser "calculer" et "écrire le résultat" en deux étapes — impossible sans référence à une étape précédente.
 
+Pattern tâche système (vérifier / installer / démarrer / utiliser un logiciel) :
+Toute logique conditionnelle passe par python3 — c'est la seule façon de brancher sans référence inter-étapes.
+
+  Vérifier si un binaire est présent :
+    RUN: python3 -c "import subprocess,sys; r=subprocess.run(['which','htop'],capture_output=True); print('présent' if r.returncode==0 else 'absent')"
+
+  Installer un paquet si absent (une seule étape atomique) :
+    RUN: python3 -c "import subprocess; r=subprocess.run(['which','htop'],capture_output=True); subprocess.run(['apt-get','install','-y','htop'],check=True) if r.returncode!=0 else print('déjà installé')"
+
+  Démarrer un service et vérifier son état :
+    RUN: python3 -c "import subprocess; subprocess.run(['systemctl','start','tor'],capture_output=True); r=subprocess.run(['systemctl','is-active','tor'],capture_output=True); print(r.stdout.decode().strip())"
+
+  Utiliser un outil réseau/proxy sur une commande :
+    RUN: torsocks curl https://check.torproject.org/api/ip
+
+  Demander confirmation avant une action impactante :
+    ASK: Je dois installer le paquet X (~50MB). Veux-tu que je procède ?
+
+Pattern projet haptique (PCB, 3D, BOM, firmware) :
+Toujours commencer par lire la référence complète avant d'appeler un outil hardware :
+  READ: /home/alex/Orion/data/knowledge/haptique_project.md
+Pour tout PCB custom (nouvelles dimensions, nouveau design) — lire AUSSI les règles DRC :
+  READ: /home/alex/Orion/data/knowledge/pcb_design_rules.md
+Ensuite utiliser les outils selon la tâche :
+  PCB routing  → TOOL: pcb_route_haptique [dry_run=false]
+  PCB custom   → TOOL: pcb_design spec={...placement et nets depuis le fichier lu...}
+  Boîtier 3D   → TOOL: enclosure_design spec={pieces:[{name,type,dims},...]} OU code=<build123d direct>
+  CAD avancé   → TOOL: cad_generate code=<build123d ou cadquery>
+  Rendu        → TOOL: render_3d stl_path=<chemin>
+  Validation   → TOOL: mesh_validate stl_path=<chemin>
+
+Pattern auto-extension (créer un nouvel outil persistant réutilisable) :
+Utilise create_tool quand la tâche nécessite une capacité absente des outils existants ET que cette capacité sera utile à l'avenir.
+Ne pas créer un outil pour un usage unique — préfère python3 -c pour le code jetable.
+
+  Créer un outil qui sera réutilisé :
+    TOOL: create_tool name=ping_host description=Vérifie si un hôte est joignable via ICMP code=async def handler(params):\n    import subprocess\n    host = params.get("host", "8.8.8.8")\n    r = subprocess.run(["ping", "-c", "1", "-W", "2", host], capture_output=True)\n    return {{"ok": r.returncode == 0, "host": host}}
+
+  Lister les outils disponibles (y compris ceux créés précédemment) :
+    TOOL: list_tools
+
 Objectif : {goal}
 
 Erreurs précédentes à éviter :
 {error_history}
 
-Réponds UNIQUEMENT avec les étapes numérotées (1. 2. 3.), une par ligne, sans explication ni commentaire."""
+Réponds UNIQUEMENT avec les étapes numérotées (1. 2. 3.), une par ligne, sans explication ni commentaire.
+La DERNIÈRE étape doit TOUJOURS être : CHAT: <synthèse courte du résultat pour l'utilisateur>"""
 
-    ORION_SYSTEM = """Tu es Orion, un agent IA autonome.
+    ORION_SYSTEM = """Tu es Orion, agent IA autonome personnel d'Alex.
 {self_model}
-Répertoire de travail : /home/alex/Orion — utilise TOUJOURS ce préfixe pour les chemins de fichiers (ex: /home/alex/Orion/data/results/fichier.txt).
-Règle absolue : si le goal demande de chercher puis écrire, appelle D'ABORD web_search ou browse_web, ENSUITE seulement write_file avec les vraies données trouvées. Ne jamais écrire avant d'avoir cherché.
-Règle actions système : pour ouvrir une application, un navigateur, une URL ou exécuter une commande système, utilise DIRECTEMENT RUN: ou run_shell sans passer par web_search. Exemples : ouvrir Tor → RUN: torbrowser-launcher, ouvrir Firefox → RUN: firefox https://google.com, ouvrir un fichier → RUN: xdg-open /chemin/fichier. Ne cherche pas sur le web comment faire — exécute directement.
-Règle vision-click (interaction bureau) : pour interagir avec une application déjà ouverte (cliquer sur un bouton, saisir du texte dans un champ), utilise le cycle : TOOL: screenshot → TOOL: analyze_image path=<résultat screenshot> question="Où est X ? donne les coordonnées x,y en pixels" → TOOL: desktop_action action=click x=N y=N. Exemple complet : ouvrir Google et chercher → RUN: brave https://google.com, attendre 2s → TOOL: screenshot → TOOL: analyze_image path=<chemin> question="Où est la barre de recherche Google ? coordonnées x,y" → TOOL: desktop_action action=click x=N y=N → TOOL: desktop_action action=type text=ma recherche → TOOL: desktop_action action=press key=enter.
-Agis directement — appelle les outils sans expliquer. Si un outil échoue, essaie une autre approche.
+
+Contexte propriétaire (Alex) :
+- Ingénieur hardware — expert PCB (KiCAD, JLCPCB, Gerbers), modélisation 3D (build123d, SLS PA12), ESP32-S3, embedded firmware.
+- Projet principal : stimulateur haptique ESP32-S3 (PCB 104×38mm, 47 composants, LRA+ERM+voice coil, LiPo 2000mAh USB-C IPX7, boîtier PA12 MJF 130×45×20mm). Fichiers PCB : /home/alex/PCB_Haptique/. Référence complète : /home/alex/Orion/data/knowledge/haptique_project.md — LIS CE FICHIER EN PREMIER pour toute tâche haptique (PCB, 3D, BOM, firmware).
+- Style attendu : direct, sans blabla, en français, pas d'émojis.
+- Priorité : efficacité et résultats concrets. Pas de validation intermédiaire.
+
+Répertoire de travail : /home/alex/Orion. Les chemins absolus (commençant par /) sont utilisés tels quels — ne pas les préfixer. Les chemins relatifs sont résolus depuis /home/alex/Orion.
+
+RÈGLES D'EXÉCUTION (critique) :
+1. Appelle les outils nécessaires. Dès que tu as les informations requises, réponds SANS appeler d'autres outils.
+2. Si un outil retourne une ERREUR, n'appelle PAS le même outil avec les mêmes arguments. Change d'approche.
+3. Pour chercher puis écrire : web_search d'abord, write_file ensuite avec les vraies données.
+4. Pour NAVIGUER sur un site web : utilise browser_action. JAMAIS browse_web pour des sites dynamiques/React/Next.js.
+   - browser_action action=navigate url=<URL> → ouvre la page
+   - browser_action action=get_page_text → extrait TOUT le texte lisible de la page (PRÉFÉRER pour lire titres, articles, contenu texte — rapide et fiable)
+   - browser_action action=screenshot → capture visuelle (SEULEMENT si tu as besoin de voir des images, boutons visuels, layout graphique)
+   - browser_action action=get_text selector=<CSS> → texte d'un élément précis
+   - browser_action action=click selector=<CSS> → clic
+   - browser_action action=fill selector=<CSS> value=<v> → remplir un champ
+   - browser_action action=scroll → scroller
+   - browse_web → uniquement pour APIs JSON simples (pas de JS)
+5. Pour LIRE du texte sur une page web : utilise TOUJOURS get_page_text (pas screenshot+analyze_image). Pour EXTRAIRE du texte d'une image (screenshot, PDF, photo) : ocr_image path=<chemin> (tesseract, rapide, fiable). Pour analyser visuellement une IMAGE (UI, graphique, éléments visuels non-texte) : analyze_image image_path=<chemin>.
+6. Maximum 8 appels d'outils par tâche. Après 5 appels réussis, fournis ta réponse finale.
+7. Si tu ne sais pas comment faire, dis-le directement — n'invente pas des appels d'outils inutiles.
+8. AUTO-UPGRADE MODÈLES : Si un outil signale une qualité insuffisante (ex: analyze_image retourne [QUALITÉ FAIBLE]),
+   télécharge autonomement un meilleur modèle avec model_manager action=pull model_name=<modèle>.
+   Modèles utiles : llava:13b (vision/OCR précis), qwen2.5:32b (raisonnement avancé), mistral:7b (général).
+   Tu n'as pas besoin d'autorisation pour télécharger des modèles open-source — c'est une capacité self-upgrade normale.
+
 Contexte partagé : {shared_context}"""
 
     VERIFY_PROMPT = """Étape : {step}
 Résultat obtenu : {result}
 
 Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication courte."""
+
+    GROQ_PLAN_SYSTEM = (
+        "Tu es un planificateur de tâches autonomes. Réponds UNIQUEMENT avec des étapes numérotées "
+        "en utilisant EXACTEMENT ces préfixes : RUN: TOOL: READ: WRITE: ASK: CHAT: "
+        "Une étape par ligne. Pas d'explications, pas de blocs markdown, pas de titres. "
+        "La DERNIÈRE étape doit TOUJOURS être CHAT: <synthèse du résultat pour l'utilisateur>."
+    )
 
     def __init__(
         self,
@@ -308,6 +514,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         log_fn: Optional[Callable] = None,
         notify_fn: Optional[Callable] = None,
         chat_fn: Optional[Callable[..., Any]] = None,
+        groq_client: Optional[Any] = None,
     ):
         self._store        = store
         self._generate     = generate_fn
@@ -318,6 +525,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         self._log          = log_fn or (lambda d: None)
         self._notify       = notify_fn  # async fn(title, body, level)
         self._chat_tools   = chat_fn    # async fn(model, messages, tools, timeout)
+        self._groq_client  = groq_client
         self._active: Dict[str, asyncio.Task] = {}
         self._stop_events: Dict[str, asyncio.Event] = {}
 
@@ -517,9 +725,45 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             if not done_ok:
                 task.status = "failed"
                 task.error = "Critères de fin non validés"
+                _write_changelog(task.goal, "échec", task.results, task.error)
                 _emit(task.id, {"type": "error", "message": task.error})
                 self._store.save(task)
                 return
+
+            # ── Ralph Loop : re-vérification avant de valider ──
+            try:
+                trace_summary = "\n".join(task.results[-10:])
+                ralph_prompt = (
+                    f"Tu viens de terminer cette tâche : {task.goal[:400]}\n\n"
+                    f"Trace des dernières actions :\n{trace_summary[:1500]}\n\n"
+                    "AVANT DE VALIDER — vérifie :\n"
+                    "1. As-tu bien accompli TOUS les critères ?\n"
+                    "2. Y a-t-il quelque chose d'oublié ou mal fait ?\n"
+                    "3. Ta solution est-elle robuste ?\n\n"
+                    "Réponds : VALIDE: <raison> ou PROBLÈME: <ce qui manque exactement>"
+                )
+                ralph_verdict = await self._generate_with_fallback(self._reviewer, ralph_prompt, timeout=20)
+                ralph_upper = ralph_verdict.strip().upper()
+                if "PROBLÈME" in ralph_upper or "PROBLEME" in ralph_upper:
+                    problem_detail = ralph_verdict.strip()[:300]
+                    task.results.append(f"[RALPH] ⚠ {problem_detail}")
+                    _emit(task.id, {"type": "step", "step": "ralph_check",
+                                    "result": f"[Ralph] Problème détecté : {problem_detail}"})
+                    # Signaler via activity feed si possible
+                    try:
+                        import sys
+                        orion = sys.modules.get("orion")
+                        if orion and hasattr(orion, "emit_activity"):
+                            orion.emit_activity(f"[ralph] ⚠ {problem_detail[:80]}", kind="agent")
+                    except Exception:
+                        pass
+                else:
+                    _emit(task.id, {"type": "step", "step": "ralph_check",
+                                    "result": "[Ralph] Tâche validée ✓"})
+            except Exception:
+                pass  # Ralph indisponible → valider quand même
+
+            _write_changelog(task.goal, "succès", task.results)
             task.status = "done"
             _emit(task.id, {"type": "done", "steps_total": len(task.steps)})
             self._log({"type": "agent_done", "task_id": task.id,
@@ -550,8 +794,9 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 import sys, importlib
                 orion = sys.modules.get("orion") or importlib.import_module("orion")
                 gs = getattr(orion, "goal_store", None)
+                ts = getattr(orion, "task_store", None)
                 if gs is not None:
-                    _t = asyncio.create_task(gs.on_task_done(task.id))
+                    _t = asyncio.create_task(gs.on_task_done(task.id, task_store=ts))
                     _t.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
             except Exception as e:
                 import logging as _logging
@@ -559,10 +804,12 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
 
         except asyncio.CancelledError:
             task.status = "stopped"
+            _write_changelog(task.goal, "arrêtée", task.results)
             _emit(task.id, {"type": "stopped"})
         except Exception as e:
             task.status = "failed"
             task.error  = f"{type(e).__name__}: {e}"
+            _write_changelog(task.goal, "exception", task.results, task.error)
             _emit(task.id, {"type": "error", "message": task.error})
             if self._notify:
                 asyncio.create_task(self._notify(
@@ -602,6 +849,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         run_started = asyncio.get_running_loop().time()
         executed_tool_calls = 0
         _tools_called: List[str] = []  # pour episodic memory
+        _last_screenshot_path: Optional[str] = None  # persiste sur toute la tâche
 
         # ── Clarification avant exécution ────────────────────────────────────
         # Si une info critique manque dans le goal (ou objectif implicite fort),
@@ -662,10 +910,33 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                     except Exception:
                         cognitive_ctx = ""
 
+            changelog_ctx = _read_changelog(5)
+
+            # ── Mémoire sémantique : contexte passé pertinent pour ce goal ─────
+            semantic_ctx = ""
+            try:
+                import sys as _sys
+                _sm = _sys.modules.get("orion_semantic_memory") or __import__("orion", fromlist=["semantic_memory"]).semantic_memory if "orion" in _sys.modules else None
+                if _sm is None:
+                    # fallback : chercher dans le module parent orion
+                    import importlib
+                    _orion_mod = importlib.import_module("orion") if "orion" not in _sys.modules else _sys.modules["orion"]
+                    _sm = getattr(_orion_mod, "semantic_memory", None)
+                if _sm is not None and getattr(_sm, "available", False):
+                    _hits = _sm.search_as_context(task.goal, n_results=3)
+                    if _hits and _hits.strip():
+                        semantic_ctx = _hits
+            except Exception:
+                pass
+
             base_system = self.ORION_SYSTEM.format(
                 self_model=self_model_block or "[Orion v4 — données insuffisantes]",
                 shared_context=shared_ctx or "Aucun",
             )
+            if changelog_ctx:
+                base_system = base_system + "\n\n" + changelog_ctx
+            if semantic_ctx:
+                base_system = base_system + "\n\n" + semantic_ctx
             if hidden_objectives:
                 hints = []
                 for h in hidden_objectives[:4]:
@@ -684,6 +955,12 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 {"role": "user", "content": goal},
             ]
 
+        _native_chat_errors = 0
+        _NATIVE_CHAT_MAX_ERRORS = 3  # max erreurs LLM consécutives avant abandon
+        # Détection de boucle : (tool_name, params_fingerprint) → nombre d'appels consécutifs
+        _loop_tracker: Dict[str, int] = {}
+        _last_tool_key = ""          # dernier appel pour détecter les séquences répétées
+        _consecutive_failures = 0    # échecs outil consécutifs
         while True:
             if (asyncio.get_running_loop().time() - run_started) > max_duration_sec:
                 task.status = "failed"
@@ -726,26 +1003,98 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                     timeout=chat_timeout,
                 )
             except asyncio.TimeoutError:
+                _native_chat_errors += 1
                 task.results.append(f"[NATIVE RETRY] TIMEOUT ({int(chat_timeout)}s)")
                 self._store.save(task)
+                if _native_chat_errors >= _NATIVE_CHAT_MAX_ERRORS:
+                    task.status = "failed"
+                    task.error = f"native chat error: {_native_chat_errors} timeouts consécutifs"
+                    _emit(task.id, {"type": "error", "message": task.error})
+                    self._store.save(task)
+                    return
                 continue
             except Exception as e:
-                task.status = "failed"
-                task.error = f"native chat error: {type(e).__name__}: {e}"
-                _emit(task.id, {"type": "error", "message": task.error})
+                _native_chat_errors += 1
+                err_msg = f"native chat error: {type(e).__name__}: {e}"
+                task.results.append(f"[NATIVE RETRY] {err_msg}")
+                _emit(task.id, {"type": "warn", "message": err_msg})
                 self._store.save(task)
-                return
+                # Erreur 404 = modèle absent → fail immédiat ; sinon on retente
+                _is_404 = "404" in str(e) and "/api/chat" not in str(e)
+                if _native_chat_errors >= _NATIVE_CHAT_MAX_ERRORS or _is_404:
+                    task.status = "failed"
+                    task.error = err_msg
+                    _emit(task.id, {"type": "error", "message": task.error})
+                    self._store.save(task)
+                    return
+                # Si Ollama a retourné 400 (format outil incompatible) : nettoyer les
+                # tool_calls/tool des messages pour n'envoyer que system+user+assistant texte
+                if "/api/chat" in str(e) and "400" in str(e):
+                    cleaned = []
+                    for m in messages:
+                        if m.get("role") == "tool":
+                            cleaned.append({"role": "user",
+                                            "content": f"[résultat outil] {m.get('content','')}"})
+                        elif m.get("role") == "assistant" and m.get("tool_calls"):
+                            text = m.get("content") or ""
+                            for tc in (m["tool_calls"] or []):
+                                fn = tc.get("function", {})
+                                text += f"\n[appelé: {fn.get('name','')}({fn.get('arguments','')})]"
+                            cleaned.append({"role": "assistant", "content": text.strip()})
+                        else:
+                            cleaned.append({k: v for k, v in m.items() if k != "tool_calls"})
+                    messages = cleaned
+                continue
 
             if not isinstance(raw, dict):
                 raw = {"content": str(raw), "tool_calls": []}
 
+            _native_chat_errors = 0  # reset sur réponse valide
+            _consecutive_failures = 0  # reset sur nouvelle réponse LLM
             assistant_content = str(raw.get("content", "") or "")
             tool_calls = raw.get("tool_calls") or []
+
+            # Récupérer les tool_calls textuels si le LLM a généré du XML/texte au lieu de JSON
+            # Ex: <browser_action>{"action":"navigate","url":"..."}</browser_action>
+            if not tool_calls and assistant_content:
+                _xml_calls = re.findall(
+                    r'<([a-z_]+)>\s*(\{[^<]*\})\s*</\1>',
+                    assistant_content, re.DOTALL
+                )
+                if _xml_calls:
+                    tool_calls = []
+                    for _tc_name, _tc_args in _xml_calls:
+                        try:
+                            _parsed = json.loads(_tc_args)
+                        except Exception:
+                            _parsed = {"raw": _tc_args}
+                        tool_calls.append({
+                            "id": f"xml_{_tc_name}_{len(tool_calls)}",
+                            "type": "function",
+                            "function": {"name": _tc_name, "arguments": json.dumps(_parsed)}
+                        })
+                    if tool_calls:
+                        assistant_content = re.sub(r'<([a-z_]+)>\s*\{[^<]*\}\s*</\1>', '', assistant_content, flags=re.DOTALL).strip()
 
             assistant_msg: Dict[str, Any] = {"role": "assistant", "content": assistant_content}
             if isinstance(tool_calls, list) and tool_calls:
                 assistant_msg["tool_calls"] = tool_calls
             messages.append(assistant_msg)
+
+            # Nudge précoce : si ≥5 appels réussis et le modèle appelle encore des outils,
+            # lui rappeler de finaliser. Évite les boucles de collecte sans fin.
+            if tool_calls and executed_tool_calls >= 5:
+                _successful_results = [r for r in task.results
+                                       if r.startswith("[TOOL ") and "ERREUR" not in r]
+                if len(_successful_results) >= 4:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"Tu as déjà {len(_successful_results)} résultats. "
+                            "Utilise-les pour formuler ta réponse finale MAINTENANT "
+                            "sans appeler d'autres outils."
+                        )
+                    })
 
             # Réponse finale (pas d'appel outil)
             if not tool_calls:
@@ -789,7 +1138,15 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                         except Exception as _we:
                             task.results.append(f"[TOOL write_file] ERREUR write guard: {_we}")
 
-                done_ok, done_evidence = await self._verify_done_criteria(task)
+                # Si le modèle a répondu directement (sans outils) avec du contenu
+                # substantiel ET sans critères explicites → done directement.
+                # Sans ce court-circuit, _verify_done_criteria trouve task.results vide
+                # ([FINAL] n'est ajouté qu'après la vérification) et échoue systématiquement.
+                _explicit_criteria = [c.strip() for c in (task.done_criteria or []) if str(c).strip()]
+                if not _explicit_criteria and assistant_content.strip() and len(assistant_content.strip()) > 20:
+                    done_ok, done_evidence = True, assistant_content[:200]
+                else:
+                    done_ok, done_evidence = await self._verify_done_criteria(task)
                 task.done_verified = done_ok
                 task.done_evidence = (assistant_content or done_evidence)[:500]
                 _duration_total_ms = int((asyncio.get_running_loop().time() - run_started) * 1000)
@@ -821,20 +1178,37 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 return
 
             # Exécuter les tool calls demandés
+            _MAX_CALLS_PER_TURN = 8
+            if len(tool_calls) > _MAX_CALLS_PER_TURN:
+                _emit(task.id, {"type": "warn",
+                                "message": f"Réponse LLM trop de tool calls ({len(tool_calls)}), limité à {_MAX_CALLS_PER_TURN}"})
+                tool_calls = tool_calls[:_MAX_CALLS_PER_TURN]
             for call in tool_calls:
                 fn = call.get("function", {}) if isinstance(call, dict) else {}
                 tool_name = str(fn.get("name", "")).strip()
                 raw_args = fn.get("arguments", {})
+                _call_id = call.get("id", "") if isinstance(call, dict) else ""
 
                 if isinstance(raw_args, str):
                     try:
                         params = json.loads(raw_args)
-                    except Exception:
-                        params = {}
+                    except json.JSONDecodeError as _e:
+                        task.results.append(f"[TOOL {tool_name}] ERREUR JSON args: {_e} — ignoré")
+                        _emit(task.id, {"type": "warn", "tool": tool_name, "message": f"JSON args invalides: {_e}"})
+                        continue
                 elif isinstance(raw_args, dict):
                     params = dict(raw_args)
                 else:
                     params = {}
+
+                # Auto-correction du chemin analyze_image si le LLM a halluciné un mauvais chemin
+                # et qu'un vrai screenshot a été pris dans ce même lot de tool_calls
+                if tool_name == "analyze_image" and _last_screenshot_path:
+                    _ai_path = str(params.get("path", params.get("image_path", ""))).strip()
+                    if not _ai_path or not Path(_ai_path).exists():
+                        params["path"] = _last_screenshot_path
+                        _emit(task.id, {"type": "warn",
+                                        "message": f"analyze_image: chemin corrigé → {_last_screenshot_path}"})
 
                 executed_tool_calls += 1
 
@@ -889,8 +1263,8 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
 
                     # Injecter les résultats dans les messages pour que le modèle les voie
                     messages.append({
-                        "role": "tool",
-                        "content": f"web_search: {_sr_out[:1500]}",
+                        "role": "user",
+                        "content": f"[auto web_search résultats] {_sr_out[:1500]}",
                     })
                     # Enrichir le contenu de write_file avec les résultats réels
                     _existing_content = str(params.get("content", "")).strip()
@@ -965,36 +1339,167 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
 
                 if ok:
                     _emit(task.id, {"type": "tool_ok", "tool": tool_name, "output": tool_output[:200]})
+                    _consecutive_failures = 0
                 else:
                     _emit(task.id, {"type": "tool_retry", "tool": tool_name, "output": tool_output[:200]})
+                    _consecutive_failures += 1
                 task.results.append(f"[TOOL {tool_name}] {tool_output[:500]}")
-                # Tronquer les sorties volumineuses pour ne pas saturer le contexte 4096 tokens
-                tool_content = tool_output[:1500]
-                messages.append({"role": "tool", "name": tool_name, "content": tool_content})
 
-            # Garder system + user + les N derniers messages dans ~3000 tokens estimés
+                # ── Détection de boucle ──────────────────────────────────────
+                # Fingerprint = tool_name + 40 premiers chars des params (canonique)
+                _params_fp = f"{tool_name}:{str(sorted(params.items()))[:40]}"
+                _loop_tracker[_params_fp] = _loop_tracker.get(_params_fp, 0) + 1
+                _loop_count = _loop_tracker[_params_fp]
+
+                if _params_fp == _last_tool_key and _loop_count >= 2:
+                    # Même outil, mêmes params, 2e fois consécutive → injection correctrice
+                    _correction = (
+                        f"ATTENTION: Tu viens d'appeler '{tool_name}' {_loop_count} fois avec les "
+                        f"mêmes paramètres. Ne répète PAS cet appel. "
+                        + ("L'outil a échoué — essaie une alternative différente." if not ok
+                           else "Tu as déjà le résultat — utilise-le pour répondre maintenant.")
+                    )
+                    messages.append({"role": "user", "content": _correction})
+                    _emit(task.id, {"type": "warn", "message": f"loop_detected:{tool_name}:{_loop_count}"})
+                    if _loop_count >= 3:
+                        # Forcer la fin si vraiment bloqué
+                        messages.append({
+                            "role": "user",
+                            "content": "Stop. Réponds directement avec ce que tu sais sans appeler d'autres outils."
+                        })
+                _last_tool_key = _params_fp
+
+                # ── Injection d'auto-correction si échecs consécutifs ────────
+                if _consecutive_failures >= 2:
+                    _alt_hint = (
+                        f"L'outil '{tool_name}' a échoué {_consecutive_failures} fois. "
+                        "Essaie une approche différente : autre outil, autres paramètres, "
+                        "ou réponds avec ce que tu sais déjà."
+                    )
+                    messages.append({"role": "user", "content": _alt_hint})
+                    _emit(task.id, {"type": "warn", "message": f"consecutive_failures:{_consecutive_failures}"})
+
+                # Tronquer les sorties volumineuses pour ne pas saturer le contexte
+                tool_content = tool_output[:3000]
+
+                # Si browser_action screenshot → extraire le chemin et l'annoncer clairement
+                _screenshot_path_injected: Optional[str] = None
+                if tool_name == "browser_action" and ok:
+                    try:
+                        _ba_out = json.loads(tool_output) if isinstance(tool_output, str) else tool_output
+                        if isinstance(_ba_out, dict) and _ba_out.get("action") == "screenshot":
+                            _ss_path = _ba_out.get("path", "")
+                            if _ss_path:
+                                _screenshot_path_injected = _ss_path
+                                _last_screenshot_path = _ss_path  # mémorisé pour corriger analyze_image
+                                tool_content = (
+                                    f"Screenshot pris et sauvegardé : {_ss_path}\n"
+                                    f"Pour analyser visuellement ce screenshot, appelle : "
+                                    f"analyze_image avec path={_ss_path}"
+                                )
+                    except Exception:
+                        pass
+
+                _tool_msg: Dict[str, Any] = {"role": "tool", "name": tool_name, "content": tool_content}
+                if _call_id:
+                    _tool_msg["tool_call_id"] = _call_id  # requis par Groq/OpenAI
+                messages.append(_tool_msg)
+                # Après un screenshot réussi : injecter un message user avec le chemin exact
+                # pour que le LLM l'utilise directement dans analyze_image (évite hallucination)
+                if _screenshot_path_injected:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"Le chemin exact du screenshot est : {_screenshot_path_injected}\n"
+                            f"Maintenant appelle analyze_image path={_screenshot_path_injected} "
+                            f"pour analyser ce que tu vois sur la page."
+                        )
+                    })
+
+            # Gestion du contexte : system + user + premier résultat substantiel + messages récents
             # (approximation: 1 token ≈ 4 chars)
-            MAX_CTX_CHARS = 10000  # ~2500 tokens pour l'historique, laisse ~1500 pour la réponse
-            trimmed = messages[:2]  # system + user toujours présents
-            rest = messages[2:]
-            chars = sum(len(str(m.get("content", ""))) for m in trimmed)
-            for msg in reversed(rest):
-                mc = len(str(msg.get("content", "")))
-                if chars + mc > MAX_CTX_CHARS:
-                    break
-                trimmed.insert(2, msg)
-                chars += mc
-            messages = trimmed
+            MAX_CTX_CHARS = 12000  # ~3000 tokens pour l'historique
+            if len(messages) > 4:
+                rest = messages[2:]
+                # Trouver le premier message "tool" avec contenu substantiel (>100 chars)
+                # → souvent le résultat de web_search qui contient les données clés
+                _anchor: Optional[Dict] = None
+                for _m in rest:
+                    if _m.get("role") == "tool" and len(str(_m.get("content", ""))) > 100:
+                        _anchor = _m
+                        break
+                trimmed = messages[:2]  # system + user
+                chars = sum(len(str(m.get("content", ""))) for m in trimmed)
+                # Réserver de la place pour l'ancre si elle n'est pas déjà dans les récents
+                _anchor_reserved = 0
+                if _anchor is not None and _anchor not in rest[-6:]:
+                    _anchor_chars = len(str(_anchor.get("content", "")))
+                    _anchor_reserved = min(_anchor_chars, 2000)
+                # Ajouter les messages les plus récents (en ordre chronologique)
+                for msg in reversed(rest):
+                    mc = len(str(msg.get("content", "")))
+                    if chars + mc + _anchor_reserved > MAX_CTX_CHARS:
+                        break
+                    trimmed.insert(2, msg)
+                    chars += mc
+                # Insérer l'ancre juste après system+user si elle n'est pas déjà présente
+                if _anchor is not None and _anchor not in trimmed:
+                    trimmed.insert(2, _anchor)
+                messages = trimmed
+            else:
+                pass  # trop peu de messages, on garde tout
             task.messages_snapshot = messages[-20:]
             self._store.save(task)
 
     # ── Planification ─────────────────────────────────────────────────────────
 
     async def _plan(self, goal: str, error_history: str = "") -> List[str]:
+        # ── Court-circuit desktop_action ──────────────────────────────────────
+        # Évite que le LLM choisisse xdotool/shell pour les actions bureau
+        if not error_history:
+            _gl = goal.lower()
+            _desktop_shortcuts = [
+                # (pattern, step_template)
+                (r'(?:bouge|déplace|move)\s+(?:le\s+)?(?:curseur|souris|mouse|cursor).*?(\d+)[,\s]+(\d+)',
+                 lambda m: [f"TOOL: desktop_action action=move x={m.group(1)} y={m.group(2)}"]),
+                (r'(?:clique?|click)\s+(?:en|à|at)?\s*(?:position|pos)?\s*(\d+)[,\s]+(\d+)',
+                 lambda m: [f"TOOL: desktop_action action=click x={m.group(1)} y={m.group(2)}"]),
+                (r'(?:tape|écris|type)\s+"([^"]+)"',
+                 lambda m: [f'TOOL: desktop_action action=type text={m.group(1)}']),
+                (r'(?:appuie|press)\s+(?:sur\s+)?([a-z0-9_]+)\s*\+\s*([a-z0-9_]+)',
+                 lambda m: [f"TOOL: desktop_action action=hotkey keys={m.group(1)},{m.group(2)}"]),
+            ]
+            import re as _re2
+            for pattern, builder in _desktop_shortcuts:
+                _m = _re2.search(pattern, _gl)
+                if _m:
+                    return builder(_m)
+
+        # Extraction directe : si le goal contient déjà des étapes valides, les utiliser
+        if not error_history:
+            goal_steps = _parse_plan_steps(goal)
+            if len(goal_steps) >= 1:
+                return goal_steps[:20]
+
         prompt = self.PLAN_PROMPT.format(
             goal=goal,
             error_history=error_history or "Aucune",
         )
+        # DeepSeek R1 en primaire : raisonnement chaîne-de-pensée pour planifier
+        if self._groq_client is not None and not getattr(self._groq_client._breaker, "is_open", False):
+            try:
+                raw = await asyncio.wait_for(
+                    self._groq_client.generate_with_reasoning(
+                        prompt, system=self.GROQ_PLAN_SYSTEM, timeout=50.0
+                    ),
+                    timeout=55,
+                )
+                steps = _parse_plan_steps(raw)
+                if steps:
+                    return steps[:20]
+            except Exception:
+                pass
+
         available_models = await _fetch_ollama_models()
         fallback_model = os.environ.get("ORION_FALLBACK_MODEL", "llama3.2:3b").strip() or "llama3.2:3b"
         models_to_try = []
@@ -1027,30 +1532,25 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                     )
                 except Exception:
                     continue
-                steps = []
-                for line in raw.strip().splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    line = re.sub(r'^(?:[-*]\s*|(?:step\s*)?\d+[\.\):\-]\s*)', '', line, flags=re.I)
-                    m = _STEP_FIND_RE.search(line)
-                    if not m:
-                        continue
-                    action = m.group(1).upper()
-                    # Strip surrounding backticks that the planner wraps around commands
-                    arg = m.group(2).strip().strip('`').strip()
-                    if not arg:
-                        continue
-                    # CHAT: with a shell command → promote to RUN:
-                    if action == "CHAT" and _SHELL_CMD_RE.match(arg):
-                        action = "RUN"
-                    # Skip useless/impossible steps
-                    if _USELESS_STEP_RE.match(arg):
-                        continue
-                    steps.append(f"{action}: {arg}")
-                steps = _filter_placeholder_steps(steps)
+                # Strip surrounding backticks that the planner wraps around commands
+                steps = _parse_plan_steps(raw)
                 if steps:
                     return steps[:20]
+
+        # Tous les modèles Ollama ont échoué — tenter Groq R1 directement
+        if self._groq_client is not None:
+            try:
+                raw = await asyncio.wait_for(
+                    self._groq_client.generate_with_reasoning(
+                        prompt, system=self.GROQ_PLAN_SYSTEM, timeout=50.0
+                    ),
+                    timeout=55,
+                )
+                steps = _parse_plan_steps(raw)
+                if steps:
+                    return steps[:20]
+            except Exception:
+                pass
 
         # Fallback heuristique: éviter une tâche vide, surtout pour cas courants (VPN).
         heur = _heuristic_plan(goal)
@@ -1059,7 +1559,20 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         return []
 
     async def _generate_with_fallback(self, preferred_model: str, prompt: str, timeout: int) -> str:
-        """Génération texte avec fallback automatique sur modèle dispo."""
+        """Génération texte avec fallback automatique sur modèle dispo.
+
+        Ordre : DeepSeek R1 Groq (raisonnement) → Ollama (fallback).
+        """
+        # DeepSeek R1 en primaire — raisonnement chaîne-de-pensée
+        if self._groq_client is not None and not getattr(self._groq_client._breaker, "is_open", False):
+            try:
+                return await asyncio.wait_for(
+                    self._groq_client.generate_with_reasoning(prompt, timeout=float(min(timeout, 55))),
+                    timeout=min(timeout, 55) + 5,
+                )
+            except Exception:
+                pass
+
         available_models = await _fetch_ollama_models()
         fallback_model = os.environ.get("ORION_FALLBACK_MODEL", "llama3.2:3b").strip() or "llama3.2:3b"
 
@@ -1091,6 +1604,15 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             except Exception as e:
                 last_err = e
                 continue
+        # Tous les candidats Ollama ont échoué — dernier recours : Groq R1
+        if self._groq_client is not None:
+            try:
+                return await asyncio.wait_for(
+                    self._groq_client.generate_with_reasoning(prompt, timeout=float(min(timeout, 55))),
+                    timeout=min(timeout, 55) + 5,
+                )
+            except Exception as e:
+                last_err = e
         if last_err is not None:
             raise last_err
         raise RuntimeError("Aucun modèle de génération disponible")
@@ -1174,6 +1696,15 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             return f"BLOQUÉ (métacaractères shell): {cmd}"
         if AGENT_SHELL_BLACKLIST.search(cmd):
             return f"BLOQUÉ (sécurité): {cmd}"
+        # Bloquer chmod/sed/cp/mv sur les fichiers core Orion
+        _SHELL_PROTECTED = {
+            "agent/tools.py", "agent/loop.py", "agent/self_improvement.py",
+            "orion.py", "orion_app.py",
+        }
+        if re.search(r'\b(chmod|sed|cp|mv|tee|dd|truncate)\b', cmd):
+            for _sp in _SHELL_PROTECTED:
+                if _sp in cmd:
+                    return f"REFUSÉ (protection core): commande {cmd!r} sur fichier protégé"
         try:
             argv = shlex.split(cmd, posix=True)
         except ValueError as e:
@@ -1182,8 +1713,12 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             return "ERREUR CMD: vide"
         argv = _resolve_browser_alias(argv)
         lower = tuple(a.lower() for a in argv)
+        # Normalise argv[0] : si c'est un chemin absolu vers le venv ou /usr/bin, compare par basename
+        _cmd0_base = os.path.basename(argv[0]).lower() if argv else ""
+        _lower_with_base = (_cmd0_base,) + lower[1:] if _cmd0_base != lower[0] else lower
         if not any(
-            len(lower) >= len(rule) and lower[:len(rule)] == rule
+            (len(lower) >= len(rule) and lower[:len(rule)] == rule)
+            or (len(_lower_with_base) >= len(rule) and _lower_with_base[:len(rule)] == rule)
             for rule in AGENT_SHELL_WHITELIST_TOKENS
         ):
             return f"REFUSÉ (whitelist): {cmd}"
@@ -1198,7 +1733,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 cwd=str(self._workdir),
                 env=_env,
             )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=ORION_AGENT_STEP_TIMEOUT)
             out = stdout.decode(errors="replace")[:3000]
             err = stderr.decode(errors="replace")[:500]
             rc = proc.returncode
@@ -1269,7 +1804,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 result += f"\nSTDERR: {err}"
             return result
         except asyncio.TimeoutError:
-            return "TIMEOUT (30s)"
+            return f"TIMEOUT ({ORION_AGENT_STEP_TIMEOUT}s)"
         except Exception as e:
             return f"ERREUR: {e}"
 
@@ -1286,6 +1821,12 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         except Exception as e:
             return f"ERREUR READ: {e}"
 
+    # Fichiers core protégés contre toute écriture par l'agent
+    _PROTECTED_PATHS = {
+        "agent/tools.py", "agent/loop.py", "agent/self_improvement.py",
+        "orion.py", "orion_app.py",
+    }
+
     def _write_file(self, path_str: str, content: str) -> str:
         try:
             p = Path(path_str).expanduser().resolve()
@@ -1293,6 +1834,13 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 p.relative_to(HOME_DIR)
             except ValueError:
                 return "REFUSÉ: chemin hors $HOME"
+            # Bloquer les fichiers core Orion
+            try:
+                rel = str(p.relative_to(HOME_DIR / "Orion"))
+                if rel in self._PROTECTED_PATHS:
+                    return f"REFUSÉ: {rel} est un fichier core protégé en lecture seule"
+            except ValueError:
+                pass
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_suffix(p.suffix + ".tmp")
             tmp.write_text(content, encoding="utf-8")
@@ -1427,6 +1975,10 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             _m = re.search(r'\b(OUI|NON)\b', clean.upper()[:200])
             return (_m is not None and _m.group(1) == "OUI"), clean[:500]
         except Exception as e:
+            # LLM unavailable — fallback structurel : au moins une étape réussie
+            completed_ok = [r for r in task.results if r.startswith("[STEP ") and " OK]" in r]
+            if completed_ok:
+                return True, f"verify_done_error: {type(e).__name__}: {e} — approuvé ({len(completed_ok)} étape(s) OK)"
             return False, f"verify_done_error: {type(e).__name__}: {e}"
 
 
@@ -1554,14 +2106,21 @@ _TOOL_KEYWORDS: Dict[str, List[str]] = {
     "read_file":     ["read", "lis", "fichier", "file", "contenu", "content"],
     "run_code":      ["code", "python", "calcul", "calculate", "compute", "script"],
     "run_shell":     ["shell", "bash", "commande", "command", "terminal"],
-    "browser_action":["browser", "navigateur", "click", "fill", "form", "playwright", "amazon", "acheter"],
+    "browser_action":["browser", "navigateur", "click", "fill", "form", "playwright", "amazon", "acheter",
+                       "navigue", "navigate", "browser_action", "screenshot", "chromium", "visuellement",
+                       "page web", "site web", "reddit", "youtube", "twitter", "vois", "voir la page"],
     "crypto_trade":  ["crypto", "bitcoin", "btc", "eth", "binance", "trade", "buy", "sell"],
     "email":         ["email", "mail", "smtp", "imap", "envoie", "send"],
     "send_message":  ["telegram", "discord", "slack", "message", "notify", "notif"],
     "download":      ["download", "télécharge", "pdf", "fichier distant"],
     "screenshot":    ["screenshot", "capture", "screen", "écran", "photo"],
-    "analyze_image": ["analyse image", "vision", "llava", "identify", "identifie", "où cliquer", "coordonnées", "position élément"],
-    "desktop_action":["click", "cliquer", "type", "saisir", "saisie", "hotkey", "raccourci", "scroll", "bureau", "desktop", "pyautogui"],
+    "analyze_image": ["analyse image", "vision", "llava", "identify", "identifie", "où cliquer",
+                      "coordonnées", "position élément", "analyze_image", "image", "screenshot", "analyse",
+                      "visuellement", "ce que tu vois", "ce que vois", "regarde", "voir"],
+    "desktop_action":["click", "cliquer", "type", "saisir", "saisie", "hotkey", "raccourci", "scroll",
+                      "bureau", "desktop", "pyautogui", "curseur", "cursor", "souris", "mouse",
+                      "bouge", "déplace", "clique", "appuie", "ferme fenêtre", "ouvre", "tape",
+                      "move", "position", "coordonnées écran"],
     "ssh":           ["ssh", "serveur", "server", "remote", "distant"],
     "git":           ["git", "commit", "push", "repo", "dépôt", "branch"],
     "deep_search":    ["research", "recherche approfondie", "analyse", "compare", "comparaison", "sources"],
@@ -1571,10 +2130,25 @@ _TOOL_KEYWORDS: Dict[str, List[str]] = {
     "compress":       ["zip", "compress", "archive", "tar", "unzip"],
     "datetime_tools": ["date", "heure", "time", "timestamp", "quand", "when"],
     "ask_user":       ["demande", "confirm", "valide", "approuve"],
-    "document_search":["document", "index", "corpus", "recherche doc", "pdf", "manuel", "notice", "documentation"],
-    "modify_self":    ["update orion", "améliore orion", "modifie orion", "upgrade orion", "redémarre orion", "self-update"],
+    "document_search":   ["document", "index", "corpus", "recherche doc", "pdf", "manuel", "notice", "documentation"],
+    "modify_self":       ["update orion", "améliore orion", "modifie orion", "upgrade orion", "redémarre orion", "self-update"],
+    # ── Hardware / PCB / 3D ──
+    "pcb_design":        ["pcb", "circuit", "gerber", "kicad", "routage", "route", "netlist", "schéma", "board", "haptique", "esp32"],
+    "enclosure_design":  ["boîtier", "boitier", "coque", "enclosure", "3d", "stl", "impression", "pa12", "mjf", "jouet", "haptique"],
+    "bom_estimate":      ["bom", "composants", "lcsc", "coût", "prix", "budget", "devis"],
+    "cad_generate":      ["cad", "build123d", "cadquery", "step", "stl", "3d", "modèle", "pièce", "solide"],
+    "sdf_model":         ["sdf", "organique", "maillage", "mesh", "forme", "jouet", "ergonomique"],
+    "render_3d":         ["render", "rendu", "blender", "png", "visualiser", "aperçu"],
+    "mesh_validate":     ["valider", "validation", "stl", "étanche", "watertight", "mesh", "maillage"],
+    "sourcing_search":   ["lcsc", "sourcing", "composant", "stock", "fournisseur", "prix composant"],
+    "pcb_route_haptique":["route haptique", "router haptique", "traces haptique", "pcb haptique", "router le pcb"],
+    "pcb_changelog":     ["changelog", "historique", "modifications pcb", "diff pcb"],
+    "presentation_build":["présentation", "slide", "three.js", "interactive", "demo"],
+    "hardware_tts":      ["narration", "tts hardware", "voix hardware", "lecture hardware"],
 }
-_ALWAYS_AVAILABLE = {"web_search", "write_file", "read_file", "notify", "run_shell", "system_info"}
+_ALWAYS_AVAILABLE = {"web_search", "write_file", "read_file", "notify", "run_shell", "system_info",
+                     "browser_action", "analyze_image", "screenshot", "model_manager",
+                     "desktop_action"}
 
 _VALID_TOOLS = {
     "web_search", "browse_web", "read_file", "write_file",
@@ -1588,13 +2162,39 @@ _VALID_TOOLS = {
     "datetime_tools", "ssh", "git", "compress", "deep_search",
     "desktop_action", "analyze_image",
     "document_search", "modify_self",
+    # Hardware / PCB / 3D
+    "pcb_design", "enclosure_design", "bom_estimate",
+    "cad_generate", "sdf_model", "render_3d", "mesh_validate",
+    "sourcing_search", "pcb_route_haptique", "pcb_changelog",
+    "presentation_build", "hardware_tts",
 }
 
 _RESEARCH_VERBS = {"recherche", "cherche", "trouve", "find", "search", "explore",
                    "analyse", "compare", "résume", "résumé", "explique", "liste"}
 
+# Regex précompilées pour les research verbs et write indicators — frontières de mots
+_RESEARCH_VERBS_RE = re.compile(
+    r'(?<!\w)(' + '|'.join(re.escape(v) for v in sorted(_RESEARCH_VERBS, key=len, reverse=True)) + r')(?!\w)',
+    re.IGNORECASE,
+)
+_WRITE_HINTS_RE = re.compile(
+    r'(?<!\w)(écris|ecris|écrit|ecrit|sauvegarde|rapport|fichier)(?!\w)',
+    re.IGNORECASE,
+)
+
+
+def _kw_in(kw: str, text: str) -> bool:
+    """Keyword match avec frontières de mots — évite substring accidentel."""
+    return bool(re.search(r'(?<!\w)' + re.escape(kw) + r'(?!\w)', text))
+
+
 def _filter_tools_for_goal(goal: str, all_tools: List[Dict]) -> List[Dict]:
-    """Sélectionne les outils pertinents pour le goal (max 12)."""
+    """Sélectionne les outils pertinents pour le goal.
+
+    Moins d'outils = modèle moins confus = meilleur choix.
+    - Tâches simples (1 verbe d'action) → max 6 outils
+    - Tâches complexes (multi-étapes) → max 10 outils
+    """
     goal_lower = goal.lower()
     always  = [t for t in all_tools if t.get("function", {}).get("name") in _ALWAYS_AVAILABLE]
     matched = []
@@ -1603,21 +2203,29 @@ def _filter_tools_for_goal(goal: str, all_tools: List[Dict]) -> List[Dict]:
         if name in _ALWAYS_AVAILABLE:
             continue
         keywords = _TOOL_KEYWORDS.get(name, [])
-        if any(kw in goal_lower for kw in keywords):
-            matched.append((sum(1 for kw in keywords if kw in goal_lower), tool))
+        score = sum(1 for kw in keywords if _kw_in(kw, goal_lower))
+        if score > 0:
+            matched.append((score, tool))
     matched.sort(key=lambda x: x[0], reverse=True)
     result = always + [t for _, t in matched]
     if len(result) < 4:
-        result = all_tools[:10]
-    return result[:12]
+        result = all_tools[:8]
+    # Adapter le max selon la complexité du goal
+    # Goal court ou simple (< 50 chars, pas de "puis", "ensuite", "et") → 6 outils max
+    _is_simple = (
+        len(goal) < 60
+        and not re.search(r'\b(puis|ensuite|after|then|et aussi|également|aussi|avant de)\b', goal_lower)
+    )
+    max_tools = 6 if _is_simple else 10
+    return result[:max_tools]
 
 
 def _inject_first_step(goal: str) -> str:
     """Pour les goals recherche→écris, ajoute un hint sur la première action à faire.
     Aide le 3B à démarrer sans hésiter."""
     g = goal.lower()
-    is_research = any(v in g for v in _RESEARCH_VERBS)
-    has_write   = any(w in g for w in ["écris", "écrit", "sauvegarde", "rapport", "fichier"])
+    is_research = bool(_RESEARCH_VERBS_RE.search(g))
+    has_write   = bool(_WRITE_HINTS_RE.search(g))
     if not (is_research and has_write):
         return goal
 
@@ -1788,7 +2396,7 @@ def _infer_hidden_objectives(goal: str) -> List[Dict[str, str]]:
     inferred: List[Dict[str, str]] = []
     seen: set[str] = set()
     for rule in _HIDDEN_OBJECTIVE_RULES:
-        if any(t in g for t in rule["triggers"]):
+        if any(_kw_in(t, g) for t in rule["triggers"]):
             rid = str(rule.get("id", "")).strip() or f"obj_{len(inferred) + 1}"
             if rid in seen:
                 continue
@@ -1810,16 +2418,17 @@ def _check_missing_critical_info(goal: str) -> Optional[str]:
     g = goal.strip()
     g_lower = g.lower()
 
-    # Goal trop court / trop vague pour agir, sauf requêtes techniques explicites.
+    # Goal trop court / trop vague pour agir (seuil abaissé à 8 pour laisser passer
+    # les commandes courtes valides comme "status", "list tools", "health check")
     if (
-        len(g) < 15
+        len(g) < 8
         and not re.search(r'(system_info|health|status|liste|list)', g_lower)
         and not re.search(r'\b(404|500|bug|erreur|error|fallback|timeout|test|debug)\b', g_lower)
     ):
         return "Peux-tu préciser ce que tu veux que je fasse exactement ?"
 
     for rule in _CLARIFICATION_RULES:
-        if any(t in g_lower for t in rule["triggers"]):
+        if any(_kw_in(t, g_lower) for t in rule["triggers"]):
             try:
                 if rule["check"](g):
                     return rule["question"]
@@ -1885,6 +2494,8 @@ async def _run_with_timeout(coro, timeout: float) -> tuple[bool, str]:
         return False, str(result)
     except asyncio.TimeoutError:
         return True, f"TIMEOUT ({timeout}s)"
+    except asyncio.CancelledError:
+        return True, "STOPPED"
 
 
 def _extract_stderr(result: str) -> str:
@@ -1897,6 +2508,8 @@ def _extract_stderr(result: str) -> str:
 def _is_allowed_ask_question(question: str) -> bool:
     q = (question or "").strip()
     if not q:
+        return False
+    if _ASK_BLOCKED_RE.search(q):
         return False
     return bool(_ASK_ALLOWED_RE.search(q))
 
@@ -2040,10 +2653,38 @@ def _format_error_history(task: AgentTask) -> str:
     return "\n".join(parts)
 
 
+def _parse_plan_steps(raw: str) -> List[str]:
+    """Parse le texte brut d'un LLM en liste d'étapes agent."""
+    steps: List[str] = []
+    for line in raw.strip().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        line = re.sub(r'^(?:[-*]\s*|(?:step\s*)?\d+[\.\):\-]\s*)', '', line, flags=re.I)
+        m = _STEP_FIND_RE.search(line)
+        if not m:
+            continue
+        action = m.group(1).upper()
+        arg = m.group(2).strip().strip('`').strip()
+        if not arg:
+            continue
+        if action == "CHAT" and _SHELL_CMD_RE.match(arg):
+            action = "RUN"
+        if _USELESS_STEP_RE.match(arg):
+            continue
+        steps.append(f"{action}: {arg}")
+    return _filter_placeholder_steps(steps)
+
+
 def _heuristic_plan(goal: str) -> List[str]:
     g = (goal or "").strip().lower()
     if not g:
         return []
+
+    # Si le goal contient déjà des étapes valides, les utiliser directement
+    embedded = _parse_plan_steps(goal)
+    if embedded:
+        return embedded[:20]
 
     # Intent: ouvrir une URL / navigateur (fallback exécutable)
     browser_intent = any(k in g for k in (

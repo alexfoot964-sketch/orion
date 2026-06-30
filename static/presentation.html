@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orion — Présentation Haptique ESP32-S3</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<style>
+:root{
+  --bg0:#090d13;--bg1:#101827;--bg2:#172033;--bg3:#1e2b44;
+  --border:#24324a;--border2:#324767;
+  --fg:#e5ecff;--fg2:#b1bfd8;--fg3:#7988a5;
+  --mint:#2de2b4;--mint2:#19b48f;
+  --amber:#ffcb70;--red:#ff6d7a;--blue:#7cc6ff;--purple:#9ec7ff;
+  --font:'IBM Plex Sans','Space Grotesk','Segoe UI',sans-serif;
+  --mono:'JetBrains Mono','Fira Code',monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg0);color:var(--fg);font-family:var(--font);font-size:13px;overflow:hidden}
+
+#root{display:flex;flex-direction:column;height:100vh}
+
+/* Header */
+#hdr{
+  display:flex;align-items:center;gap:14px;padding:0 20px;height:50px;
+  border-bottom:1px solid var(--border);
+  background:rgba(16,24,39,.92);backdrop-filter:blur(10px);flex-shrink:0;
+}
+#logo{color:var(--mint);font-size:16px;font-weight:700;letter-spacing:3px;text-shadow:0 0 20px rgba(45,226,180,.35)}
+#title-hdr{color:var(--fg2);font-size:12px;flex:1}
+.hbtn{padding:5px 14px;border-radius:6px;border:1px solid var(--border2);background:transparent;color:var(--fg2);cursor:pointer;font-size:11px;transition:all .2s}
+.hbtn:hover{border-color:var(--mint);color:var(--mint)}
+.hbtn.active{border-color:var(--mint);color:var(--mint);background:rgba(45,226,180,.08)}
+
+/* Main */
+#main{display:flex;flex:1;overflow:hidden}
+
+/* Sidebar */
+#sidebar{width:220px;flex-shrink:0;border-right:1px solid var(--border);background:var(--bg1);overflow-y:auto;padding:12px 8px}
+.slide-btn{
+  width:100%;text-align:left;padding:10px 12px;border-radius:8px;
+  border:1px solid transparent;background:transparent;color:var(--fg2);
+  cursor:pointer;font-size:11px;margin-bottom:4px;transition:all .2s;
+  display:flex;align-items:center;gap:8px;
+}
+.slide-btn:hover{background:var(--bg2);border-color:var(--border2)}
+.slide-btn.active{background:rgba(45,226,180,.1);border-color:var(--mint);color:var(--mint)}
+.slide-num{
+  width:20px;height:20px;border-radius:50%;background:var(--bg3);
+  color:var(--fg3);font-size:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;
+}
+.slide-btn.active .slide-num{background:var(--mint);color:#090d13}
+
+/* Viewer */
+#viewer{flex:1;position:relative;background:var(--bg0);overflow:hidden;display:flex;align-items:center;justify-content:center}
+
+/* 3D Image */
+#model-img{
+  max-width:100%;max-height:100%;object-fit:contain;
+  display:block;user-select:none;
+  transition:opacity .25s;
+}
+#model-img.loading{opacity:0.3}
+
+/* BOM Table */
+#bom-view{
+  display:none;width:100%;height:100%;overflow-y:auto;
+  padding:30px;
+}
+.bom-table{width:100%;border-collapse:collapse;font-size:12px}
+.bom-table th{padding:8px 12px;text-align:left;background:var(--bg3);color:var(--fg2);font-weight:600;border-bottom:1px solid var(--border)}
+.bom-table td{padding:8px 12px;border-bottom:1px solid var(--border);color:var(--fg)}
+.bom-table tr:hover td{background:var(--bg2)}
+.bom-total{margin-top:16px;padding:12px 16px;background:var(--bg2);border-radius:8px;border:1px solid var(--mint);color:var(--mint);font-weight:700;font-size:14px}
+
+/* Loader */
+#loader{
+  position:absolute;inset:0;background:var(--bg0);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  z-index:20;
+}
+#loader-ring{width:48px;height:48px;border-radius:50%;border:3px solid var(--border2);border-top-color:var(--mint);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#loader p{color:var(--fg3);font-size:12px}
+
+/* Rotation controls */
+#rot-controls{
+  position:absolute;right:14px;top:50%;transform:translateY(-50%);
+  display:flex;flex-direction:column;gap:6px;
+}
+.rbtn{
+  width:32px;height:32px;border-radius:6px;border:1px solid var(--border2);
+  background:rgba(16,24,39,.85);color:var(--fg2);cursor:pointer;font-size:14px;
+  display:flex;align-items:center;justify-content:center;transition:all .15s;
+}
+.rbtn:hover{border-color:var(--mint);color:var(--mint)}
+.rbtn:active{background:rgba(45,226,180,.1)}
+
+/* Nav controls */
+#nav-controls{
+  position:absolute;bottom:80px;left:50%;transform:translateX(-50%);
+  display:flex;gap:10px;
+}
+.ctrl-btn{
+  padding:6px 16px;border-radius:6px;border:1px solid var(--border2);
+  background:rgba(16,24,39,.88);color:var(--fg2);cursor:pointer;font-size:11px;transition:all .2s;
+}
+.ctrl-btn:hover{border-color:var(--mint);color:var(--mint)}
+.ctrl-btn:disabled{opacity:.35;cursor:default}
+
+/* Auto-rotate toggle */
+#auto-btn{
+  position:absolute;top:10px;right:60px;
+  padding:4px 10px;border-radius:5px;border:1px solid var(--border2);
+  background:rgba(16,24,39,.85);color:var(--fg2);cursor:pointer;font-size:11px;
+}
+#auto-btn.active{border-color:var(--mint);color:var(--mint)}
+
+/* Overlay info */
+#overlay{
+  position:absolute;bottom:0;left:0;right:0;
+  background:linear-gradient(0deg,rgba(9,13,19,.96) 0%,rgba(9,13,19,.7) 70%,transparent 100%);
+  padding:22px 26px 18px;pointer-events:none;
+}
+#slide-title{font-size:22px;font-weight:700;color:var(--fg);margin-bottom:6px}
+#slide-desc{font-size:12px;color:var(--fg2);line-height:1.6;max-width:700px}
+#slide-tags{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
+.tag{padding:3px 10px;border-radius:20px;border:1px solid var(--border2);font-size:10px;color:var(--fg3);font-family:var(--mono)}
+.tag-green{border-color:var(--mint);color:var(--mint)}
+.tag-blue{border-color:var(--blue);color:var(--blue)}
+.tag-amber{border-color:var(--amber);color:var(--amber)}
+.tag-red{border-color:var(--red);color:var(--red)}
+
+/* Voice bar */
+#voice-bar{
+  position:absolute;top:12px;left:14px;
+  display:flex;align-items:center;gap:8px;
+  background:rgba(16,24,39,.88);border:1px solid var(--border);
+  border-radius:20px;padding:5px 12px;pointer-events:all;cursor:pointer;
+}
+#voice-txt{font-size:10px;color:var(--fg3)}
+
+/* Progress dots */
+#dots{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--border2);transition:background .2s}
+.dot.active{background:var(--mint)}
+</style>
+</head>
+<body>
+<div id="root">
+
+<div id="hdr">
+  <div id="logo">ORION</div>
+  <div id="title-hdr">Présentation Stimulateur Haptique ESP32-S3</div>
+  <button class="hbtn" id="btn-voice" onclick="toggleVoice()">🔊 Voix</button>
+  <button class="hbtn" onclick="window.location='/'">← Orion</button>
+</div>
+
+<div id="main">
+  <div id="sidebar">
+    <div style="padding:6px 4px 10px;font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase">Diapositives</div>
+  </div>
+
+  <div id="viewer">
+    <div id="loader"><div id="loader-ring"></div><p>Chargement...</p></div>
+
+    <img id="model-img" src="" alt="Vue 3D" draggable="false">
+    <div id="bom-view">
+      <table class="bom-table">
+        <thead><tr><th>Réf</th><th>Composant</th><th>Qté</th><th>Prix CAD</th><th>Source</th></tr></thead>
+        <tbody id="bom-body"></tbody>
+      </table>
+      <div class="bom-total" id="bom-total"></div>
+    </div>
+
+    <!-- Rotation -->
+    <div id="rot-controls">
+      <button class="rbtn" onclick="rotateBy(15,0)" title="Haut">▲</button>
+      <button class="rbtn" onclick="rotateBy(0,-30)" title="Gauche">◄</button>
+      <button class="rbtn" onclick="rotateBy(0,30)" title="Droite">►</button>
+      <button class="rbtn" onclick="rotateBy(-15,0)" title="Bas">▼</button>
+      <button class="rbtn" onclick="resetView()" title="Reset">↺</button>
+    </div>
+
+    <!-- Auto-rotate -->
+    <button id="auto-btn" onclick="toggleAuto()">▶ Auto</button>
+
+    <!-- Nav -->
+    <div id="nav-controls">
+      <button class="ctrl-btn" id="btn-prev" onclick="prevSlide()">← Préc.</button>
+      <button class="ctrl-btn" id="btn-next" onclick="nextSlide()">Suiv. →</button>
+    </div>
+
+    <!-- Info overlay -->
+    <div id="overlay">
+      <div id="slide-title">Chargement...</div>
+      <div id="slide-desc"></div>
+      <div id="slide-tags"></div>
+    </div>
+
+    <!-- Progress dots -->
+    <div id="dots"></div>
+
+    <!-- Voice bar -->
+    <div id="voice-bar" onclick="toggleVoice()">
+      <span id="voice-icon">🔊</span>
+      <span id="voice-txt">Voix active</span>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+// ── Slides ────────────────────────────────────────────────────────────────────
+const SLIDES = [
+  {
+    title:"Stimulateur Haptique ESP32-S3",
+    desc:"Conception complète par Orion — 7 pièces imprimables, PCB double couche 120×38mm, moteurs LRA + ERM + voice coil, charge USB-C. IPX7.",
+    tags:[{t:"ESP32-S3",c:"green"},{t:"7 pièces 3D",c:"blue"},{t:"LiPo 2000mAh",c:"amber"},{t:"IPX7",c:"red"}],
+    file:"coque_principale.stl", color:"e5ecff",
+    narration:"Bienvenue dans la présentation du stimulateur haptique conçu par Orion. Ce dispositif intègre un microcontrôleur ESP32-S3, deux moteurs haptiques, un amplificateur audio, et une alimentation LiPo rechargeable par USB-C.",
+  },
+  {
+    title:"Coque Principale — 38×62×147mm",
+    desc:"Corps effilé ergonomique PA12 SLS 2.5mm. Deux boutons intégrés. Port USB-C étanche. Joint torique IPX7. Taper ⌀38mm→⌀22mm.",
+    tags:[{t:"PA12 SLS",c:"green"},{t:"IPX7",c:"blue"},{t:"38×62×147mm",c:"amber"},{t:"2 boutons",c:""}],
+    file:"coque_principale.stl", color:"e5ecff",
+    narration:"La coque principale mesure 38 millimètres à la base et se rétrécit à 22 millimètres au sommet sur 147 millimètres de hauteur. Un joint torique assure l'étanchéité IPX7.",
+  },
+  {
+    title:"Châssis Interne — 38×33×108mm",
+    desc:"Porte-PCB interne. Maintient la carte 120×38mm + batterie LiPo 2000mAh. Deux rails latéraux. Alésage central pour batterie.",
+    tags:[{t:"PCB 120×38mm",c:"green"},{t:"LiPo slot",c:"amber"},{t:"38×33×108mm",c:"blue"},{t:"Rails guide",c:""}],
+    file:"chassis_interne.stl", color:"7cc6ff",
+    narration:"Le châssis interne maintient le circuit imprimé et la batterie. Le PCB glisse dans deux rails latéraux. La batterie LiPo 2000 milliampères-heure est dans l'alésage central.",
+  },
+  {
+    title:"Bague de Verrouillage — 40×40×14mm",
+    desc:"Bayonet 6 encoches (60° espacement). Moletage 12 cannelures. Verrouillage 30° de rotation. Étanche.",
+    tags:[{t:"Bayonet 6 crans",c:"green"},{t:"Moletage ×12",c:"blue"},{t:"40×40×14mm",c:"amber"},{t:"Étanche",c:""}],
+    file:"bague_verrouillage.stl", color:"9ec7ff",
+    narration:"La bague de verrouillage utilise un système baïonnette à 6 encoches. Un quart de tour suffit pour assembler ou démonter.",
+  },
+  {
+    title:"Capot Base — 38×38×8mm",
+    desc:"Fond plat. 3 clips à 120°. Logo O centré. Fermeture hermétique. Compatible induction (option future).",
+    tags:[{t:"3 clips",c:"green"},{t:"38×38×8mm",c:"blue"},{t:"PA12",c:"amber"},{t:"Qi ready",c:""}],
+    file:"capot_base.stl", color:"ffcb70",
+    narration:"Le capot de base ferme le fond avec trois clips à 120 degrés. Compatible charge par induction pour une version future.",
+  },
+  {
+    title:"PCB — Vue 3D",
+    desc:"Double couche F.Cu + B.Cu. 45 composants, 33 nets, 163 segments. Zone Power 0-30mm · Zone MCU 30-80mm · Zone Haptique 80-120mm.",
+    tags:[{t:"F.Cu + B.Cu",c:"green"},{t:"33 nets",c:"blue"},{t:"163 segments",c:"amber"},{t:"27 vias GND",c:""}],
+    file:"pcb_3d.stl", color:"2de2b4",
+    narration:"Le circuit imprimé double couche fait 120 par 38 millimètres. Le routeur Manhattan d'Orion a tracé 163 segments à travers 33 réseaux électriques.",
+  },
+  {
+    title:"Embout T1 — Petit ⌀42×28mm",
+    desc:"Dôme sphérique silicone Shore A40. Surface ultra-lisse. Collerette magnétique ⌀42mm, aimant N52 ⌀8mm. Nettoyage ultrason.",
+    tags:[{t:"Silicone A40",c:"green"},{t:"⌀42×28mm",c:"blue"},{t:"Aimant N52",c:"amber"},{t:"Médical",c:""}],
+    file:"tip_t1_petit.stl", color:"f0f8f0",
+    narration:"L'embout T1 standard en dôme de 42 millimètres. Son silicone Shore A40 transmet les vibrations uniformément.",
+  },
+  {
+    title:"Embout T2 — Moyen ⌀42×24mm",
+    desc:"Profil elliptique focalisé. Silicone Shore A30 plus souple. Surface légèrement texturée. Système magnétique.",
+    tags:[{t:"Silicone A30",c:"green"},{t:"⌀42×24mm",c:"blue"},{t:"Focalisé",c:"amber"},{t:"Texturé",c:""}],
+    file:"tip_t2_moyen.stl", color:"d0e8ff",
+    narration:"L'embout T2 elliptique concentre les vibrations sur une surface plus petite pour une stimulation précise.",
+  },
+  {
+    title:"Embout T3 — Grand ⌀48×21mm",
+    desc:"Plateau large ⌀48mm, dôme aplati. Silicone Shore A50 plus ferme. Surface de contact maximale. Onde complète.",
+    tags:[{t:"Silicone A50",c:"green"},{t:"⌀48×21mm",c:"blue"},{t:"Plateau large",c:"amber"},{t:"Onde complète",c:""}],
+    file:"tip_t3_grand.stl", color:"fff0d0",
+    narration:"L'embout T3 grand format de 48 millimètres distribue les vibrations sur toute la zone.",
+  },
+  {
+    title:"BOM & Commandes",
+    desc:"45 références · PCB JLCPCB 5 pcs ~5 USD · Composants LCSC ~22 CAD · Impression PA12 SLS ~35 CAD · Total ~72 CAD/prototype",
+    tags:[{t:"45 composants",c:"green"},{t:"~72 CAD prototype",c:"amber"},{t:"JLCPCB + LCSC",c:"blue"},{t:"PA12 SLS",c:""}],
+    file:null, color:null,
+    narration:"Le coût total d'un prototype est estimé à 72 dollars canadiens. À 500 unités, le coût tombe à moins de 28 dollars.",
+  },
+];
+
+const BOM_ITEMS = [
+  {ref:"U1",nom:"TP4056 USB-C",qte:1,prix:1.20,src:"LCSC"},
+  {ref:"U2",nom:"MT3608 Boost 5V",qte:1,prix:0.80,src:"LCSC"},
+  {ref:"U3",nom:"DRV8833 H-Bridge",qte:1,prix:3.20,src:"LCSC"},
+  {ref:"U4",nom:"MAX98357A I2S Amp",qte:1,prix:4.50,src:"Adafruit"},
+  {ref:"U5",nom:"ESP32-S3-DevKitC-1",qte:1,prix:12.00,src:"AliExpress"},
+  {ref:"Q1",nom:"AO3401A P-FET Latch",qte:1,prix:0.30,src:"LCSC"},
+  {ref:"M1",nom:"LRA Vybronics VG0832",qte:1,prix:4.20,src:"Mouser"},
+  {ref:"M2",nom:"ERM Coreless 10mm",qte:1,prix:2.80,src:"AliExpress"},
+  {ref:"LS1",nom:"Dayton DAEX25SHF-4",qte:1,prix:12.00,src:"Parts Express"},
+  {ref:"BT1",nom:"LiPo 3.7V 2000mAh",qte:1,prix:8.50,src:"AliExpress"},
+  {ref:"J1",nom:"USB-C 16P waterproof",qte:1,prix:2.10,src:"LCSC"},
+  {ref:"SW1-3",nom:"Boutons tacticles",qte:3,prix:0.60,src:"LCSC"},
+  {ref:"C/R",nom:"Passifs (caps, res, ind)",qte:28,prix:1.80,src:"LCSC"},
+];
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let current = 0;
+let rotX = 25, rotY = 45;
+let autoTimer = null;
+let voiceOn = true;
+let curAudio = null;
+
+// ── Navigation ────────────────────────────────────────────────────────────────
+function showSlide(idx) {
+  current = Math.max(0, Math.min(SLIDES.length-1, idx));
+  const sl = SLIDES[current];
+
+  // Sidebar
+  document.querySelectorAll(".slide-btn").forEach((b,i) => b.classList.toggle("active", i===current));
+  // Dots
+  document.querySelectorAll(".dot").forEach((d,i) => d.classList.toggle("active", i===current));
+  // Nav buttons
+  document.getElementById("btn-prev").disabled = current === 0;
+  document.getElementById("btn-next").disabled = current === SLIDES.length-1;
+
+  // Overlay
+  document.getElementById("slide-title").textContent = sl.title;
+  document.getElementById("slide-desc").textContent  = sl.desc;
+  document.getElementById("slide-tags").innerHTML =
+    (sl.tags||[]).map(t=>`<span class="tag tag-${t.c}">${t.t}</span>`).join("");
+
+  // Voice
+  if (voiceOn && sl.narration) speak(sl.narration);
+
+  // BOM slide
+  const bomView = document.getElementById("bom-view");
+  const img     = document.getElementById("model-img");
+  if (!sl.file) {
+    img.style.display = "none";
+    bomView.style.display = "block";
+    document.getElementById("loader").style.display = "none";
+    renderBOM();
+    return;
+  }
+  bomView.style.display = "none";
+  img.style.display = "block";
+  loadView();
+}
+
+function prevSlide() { if(current>0) showSlide(current-1); }
+function nextSlide() { if(current<SLIDES.length-1) showSlide(current+1); }
+
+// ── BOM ───────────────────────────────────────────────────────────────────────
+function renderBOM() {
+  const tbody = document.getElementById("bom-body");
+  let total = 0;
+  tbody.innerHTML = BOM_ITEMS.map(r => {
+    total += r.prix * r.qte;
+    return `<tr><td><b>${r.ref}</b></td><td>${r.nom}</td><td>${r.qte}</td><td>$${(r.prix*r.qte).toFixed(2)}</td><td>${r.src}</td></tr>`;
+  }).join("");
+  document.getElementById("bom-total").textContent = `Total composants: $${total.toFixed(2)} CAD · PCB JLCPCB: ~$5 · Impression 3D: ~$35 · TOTAL: ~$${(total+40).toFixed(0)} CAD`;
+}
+
+// ── 3D Image viewer (rendu serveur) ───────────────────────────────────────────
+let loading = false;
+
+function loadView() {
+  const sl = SLIDES[current];
+  if (!sl.file) return;
+  if (loading) return;  // éviter pile-up de requêtes
+
+  const img    = document.getElementById("model-img");
+  const loader = document.getElementById("loader");
+
+  loader.style.display = "flex";
+  img.classList.add("loading");
+  loading = true;
+
+  const url = `/stl-view/${sl.file}?rx=${Math.round(rotX)}&ry=${Math.round(rotY)}&color=${sl.color||"2de2b4"}`;
+  const tmp = new Image();
+
+  // Timeout : si le rendu ne répond pas en 15s, libérer le verrou
+  const timer = setTimeout(() => {
+    loading = false;
+    loader.innerHTML = `<div style="color:var(--red);font-size:12px">Timeout rendu</div>`;
+    setTimeout(() => { loader.style.display = "none"; loader.innerHTML = ""; }, 2000);
+  }, 15000);
+
+  tmp.onload = () => {
+    clearTimeout(timer);
+    img.src = url;
+    img.classList.remove("loading");
+    loader.style.display = "none";
+    loading = false;
+  };
+  tmp.onerror = () => {
+    clearTimeout(timer);
+    loader.innerHTML = `<div style="color:var(--red);font-size:12px">Erreur rendu</div>`;
+    setTimeout(() => { loader.style.display = "none"; loader.innerHTML = ""; }, 2000);
+    loading = false;
+  };
+  tmp.src = url;
+}
+
+function rotateBy(drx, dry) {
+  rotX = Math.max(-85, Math.min(85, rotX + drx));
+  rotY = (rotY + dry + 360) % 360;
+  loadView();
+}
+
+function resetView() { rotX = 25; rotY = 45; loadView(); }
+
+// Auto-rotate
+function toggleAuto() {
+  const btn = document.getElementById("auto-btn");
+  if (autoTimer) {
+    clearInterval(autoTimer); autoTimer = null;
+    btn.textContent = "▶ Auto"; btn.classList.remove("active");
+  } else {
+    autoTimer = setInterval(() => { if (!loading) { rotY=(rotY+15)%360; loadView(); } }, 800);
+    btn.textContent = "⏸ Auto"; btn.classList.add("active");
+  }
+}
+
+// Mouse drag to rotate
+(function() {
+  const viewer = document.getElementById("viewer");
+  let drag=false, px=0, py=0;
+  viewer.addEventListener("mousedown", e => { drag=true; px=e.clientX; py=e.clientY; });
+  window.addEventListener("mouseup", () => drag=false);
+  viewer.addEventListener("mousemove", e => {
+    if (!drag || loading) return;
+    const dx = e.clientX-px, dy = e.clientY-py;
+    if (Math.abs(dx)>20 || Math.abs(dy)>20) {
+      rotY = (rotY + (dx>0?15:-15) + 360) % 360;
+      rotX = Math.max(-85, Math.min(85, rotX + (dy>0?-10:10)));
+      px=e.clientX; py=e.clientY;
+      loadView();
+    }
+  });
+})();
+
+// ── Voice ─────────────────────────────────────────────────────────────────────
+function speak(text) {
+  if (!voiceOn || !text) return;
+  // Try gTTS server first
+  if (curAudio) { curAudio.pause(); curAudio = null; }
+  const a = new Audio("/tts?lang=fr&text=" + encodeURIComponent(text));
+  curAudio = a;
+  a.play().catch(() => {
+    // Fallback Web Speech
+    const s = new SpeechSynthesisUtterance(text);
+    s.lang = "fr-FR"; s.rate = 0.92;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(s);
+  });
+}
+
+function toggleVoice() {
+  voiceOn = !voiceOn;
+  document.getElementById("voice-icon").textContent = voiceOn ? "🔊" : "🔇";
+  document.getElementById("voice-txt").textContent  = voiceOn ? "Voix active" : "Muet";
+  if (!voiceOn) { if(curAudio){curAudio.pause();curAudio=null;} speechSynthesis.cancel(); }
+}
+
+// ── Sidebar + Dots ────────────────────────────────────────────────────────────
+function buildSidebar() {
+  const sb   = document.getElementById("sidebar");
+  const dots = document.getElementById("dots");
+  SLIDES.forEach((sl, i) => {
+    const btn = document.createElement("button");
+    btn.className = "slide-btn" + (i===0?" active":"");
+    btn.innerHTML = `<span class="slide-num">${i+1}</span><span>${sl.title.split("—")[0].trim()}</span>`;
+    btn.onclick = () => showSlide(i);
+    sb.appendChild(btn);
+
+    const dot = document.createElement("div");
+    dot.className = "dot" + (i===0?" active":"");
+    dots.appendChild(dot);
+  });
+}
+
+// ── Keyboard ──────────────────────────────────────────────────────────────────
+document.addEventListener("keydown", e => {
+  if (e.key==="ArrowRight"||e.key==="ArrowDown") nextSlide();
+  if (e.key==="ArrowLeft"||e.key==="ArrowUp")   prevSlide();
+  if (e.key==="v"||e.key==="V") toggleVoice();
+  if (e.key==="a"||e.key==="A") toggleAuto();
+  if (e.key==="r"||e.key==="R") resetView();
+});
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+buildSidebar();
+showSlide(0);
+</script>
+</body>
+</html>

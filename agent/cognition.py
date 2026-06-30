@@ -31,6 +31,10 @@ _TOOL_PERF_FILE= _ROOT / "data" / "ops"    / "tool_performance.json"
 for _p in [_EPISODES_FILE.parent, _TOOL_PERF_FILE.parent]:
     _p.mkdir(parents=True, exist_ok=True)
 
+# Défini ici pour être disponible dans toute la classe EpisodicMemory et les suivantes
+_WORD_RE   = re.compile(r'\w+')
+_WORDS5_RE = re.compile(r'\b([a-zA-ZÀ-ÖÙ-öù-ÿ]{5,})\b')
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 1. MÉMOIRE ÉPISODIQUE
@@ -143,8 +147,6 @@ class EpisodicMemory:
 # Injecte ce contexte dans les prompts pour des réponses personnalisées.
 # ══════════════════════════════════════════════════════════════════════════════
 
-_WORD_RE   = re.compile(r'\w+')
-_WORDS5_RE = re.compile(r'\b([a-zA-ZÀ-ÖÙ-öù-ÿ]{5,})\b')
 _STOPWORDS = frozenset({
     "cette", "celui", "cela", "dans", "avec", "pour", "mais", "donc",
     "aussi", "comme", "fait", "faire", "avoir", "être", "quand", "comment",

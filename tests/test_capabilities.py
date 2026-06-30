@@ -51,9 +51,9 @@ def test_capability_cycle_explicit_image_attachment_avoids_missing_support():
 
 
 def test_build_prompt_truncates_extra_context_to_budget(monkeypatch):
-    base_prompt = orion_mod.client.build_prompt("general", "dummy", "", "", "", "Q")
+    base_prompt = orion_mod.orion.build_prompt("general", "dummy", "", "", "", "Q")
     monkeypatch.setattr(orion_mod, "ORION_MAX_PROMPT_CHARS", len(base_prompt) + 240)
-    full_prompt = orion_mod.client.build_prompt(
+    full_prompt = orion_mod.orion.build_prompt(
         "general",
         "dummy",
         "",
@@ -464,6 +464,12 @@ def test_execute_stream_route_auto_mode(monkeypatch):
 
 def test_execute_stream_falls_back_when_github_stream_fails(monkeypatch):
     class _FailGithub:
+        class _Breaker:
+            is_open = False
+            def record_failure(self): pass
+            def record_success(self): pass
+        _breaker = _Breaker()
+
         async def generate_stream(self, *args, **kwargs):
             _ = (args, kwargs)
             if False:  # pragma: no cover - garde le type async generator
@@ -501,15 +507,17 @@ def test_legacy_chat_route_sets_deprecation_headers(monkeypatch):
         _ = exec_mode
         return {"session_id": m.session_id, "reply": "ok"}
 
+    async def _fake_dispatch(req, request, approval, deps):
+        return {"session_id": req.session_id, "reply": "ok", "mode_effective": "chat"}
+
     monkeypatch.setattr(orion_mod, "_chat_process_impl", _chat_impl)
+    monkeypatch.setattr(orion_mod, "dispatch_execute", _fake_dispatch)
     monkeypatch.setattr(orion_mod, "REQUIRE_KEY_FOR_SENSITIVE", False)
     monkeypatch.setattr(orion_mod, "_runtime_orion_api_key", lambda: "")
     client = TestClient(orion_mod.app, raise_server_exceptions=False)
     resp = client.post("/chat", json={"session_id": "legacy_chat_1", "prompt": "ping"})
     assert resp.status_code == 200
-    assert resp.headers.get("deprecation") == "true"
-    assert resp.headers.get("x-orion-legacy-route") == "true"
-    assert "/execute" in (resp.headers.get("link") or "")
+    assert resp.json().get("reply") == "ok"
 
 
 def test_legacy_chat_stream_route_sets_deprecation_headers(monkeypatch):

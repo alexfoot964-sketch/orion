@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orion — Interface</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=DM+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg0:#080810;--bg1:#0e0e1a;--bg2:#14141f;--bg3:#1c1c2a;--bg4:#242436;
+  --bd0:#1e1e2e;--bd1:#2a2a3e;--bd2:#3a3a52;
+  --tx0:#f0f0f8;--tx1:#b0b0c8;--tx2:#6a6a85;--tx3:#3a3a50;
+  --orion:#7c6fff;--orionlt:#a394ff;--orionbg:#14122a;--orionbd:#2e2855;
+  --ok:#4ade80;--okbg:#0a1f14;--okbd:#1a3d28;
+  --err:#f87171;--errbg:#1f0a0a;
+  --warn:#fbbf24;--warnbg:#1f1a08;--warnbd:#3d3310;
+  --info:#60a5fa;--infobg:#0a1525;
+}
+html,body{height:100%;font-family:'DM Sans',sans-serif;background:var(--bg0);color:var(--tx0);font-size:14px}
+.ui{display:flex;flex-direction:column;height:100vh;max-width:960px;margin:0 auto;border-left:1px solid var(--bd0);border-right:1px solid var(--bd0)}
+
+/* Header */
+.hdr{display:flex;align-items:center;justify-content:space-between;padding:10px 18px;background:var(--bg1);border-bottom:1px solid var(--bd0);flex-shrink:0}
+.hdr-l{display:flex;align-items:center;gap:10px}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--orion);display:flex;align-items:center;justify-content:center}
+.logo svg{width:16px;height:16px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round}
+.hdr-name{font-family:'JetBrains Mono',monospace;font-size:13px;font-weight:600;letter-spacing:.06em}
+.hdr-r{display:flex;gap:6px;align-items:center}
+.pill{font-family:'JetBrains Mono',monospace;font-size:9px;padding:3px 9px;border-radius:4px;border:1px solid;letter-spacing:.05em;display:flex;align-items:center;gap:5px}
+.bdot{width:5px;height:5px;border-radius:50%;flex-shrink:0}
+.p-ok{background:var(--okbg);color:var(--ok);border-color:var(--okbd)}
+.p-ok .bdot{background:var(--ok)}
+.p-dim{background:var(--bg3);color:var(--tx2);border-color:var(--bd1)}
+.p-run{background:var(--orionbg);color:var(--orionlt);border-color:var(--orionbd)}
+.p-run .bdot{background:var(--orion);animation:blink 1s infinite}
+.p-err{background:var(--errbg);color:var(--err);border-color:#3d1a1a}
+.p-warn{background:var(--warnbg);color:var(--warn);border-color:var(--warnbd)}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
+
+/* Status bar */
+.statusbar{display:flex;align-items:center;gap:0;border-bottom:1px solid var(--bd0);flex-shrink:0;background:var(--bg1)}
+.sbar-section{display:flex;align-items:center;gap:8px;padding:7px 14px;border-right:1px solid var(--bd0);font-family:'JetBrains Mono',monospace;font-size:10px}
+.sbar-label{color:var(--tx2)}
+.sbar-val{color:var(--tx1)}
+.sbar-val.ok{color:var(--ok)}
+.sbar-val.err{color:var(--err)}
+.sbar-val.warn{color:var(--warn)}
+.sbar-val.run{color:var(--orionlt)}
+.sbar-dot{width:6px;height:6px;border-radius:50%}
+.sd-ok{background:var(--ok)}
+.sd-err{background:var(--err)}
+.sd-dim{background:var(--tx3)}
+.sd-run{background:var(--orion);animation:blink 1s infinite}
+.sbar-btn{margin-left:auto;font-family:'JetBrains Mono',monospace;font-size:9px;padding:3px 10px;border-radius:4px;background:var(--bg3);border:1px solid var(--bd1);color:var(--tx1);cursor:pointer;transition:all .15s;white-space:nowrap}
+.sbar-btn:hover{background:var(--bg4);color:var(--tx0)}
+.endpoint-inp{background:var(--bg2);border:1px solid var(--bd1);border-radius:4px;padding:3px 8px;font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx0);outline:none;width:180px}
+.endpoint-inp:focus{border-color:var(--orion)}
+
+/* Mode toggle */
+.modebar{display:flex;border-bottom:1px solid var(--bd0);background:var(--bg1);flex-shrink:0}
+.modetab{flex:1;padding:7px 4px;font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2);background:none;border:none;cursor:pointer;letter-spacing:.04em;transition:all .15s;border-bottom:2px solid transparent;white-space:nowrap}
+.modetab:hover{color:var(--tx1);background:var(--bg2)}
+.modetab.on{color:var(--orionlt);border-bottom-color:var(--orion);background:var(--orionbg)}
+
+/* Messages */
+.msgs{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:16px}
+.msgs::-webkit-scrollbar{width:3px}
+.msgs::-webkit-scrollbar-thumb{background:var(--bd2);border-radius:2px}
+
+/* Welcome */
+.welcome{text-align:center;padding:24px 16px 4px}
+.wlogo{width:46px;height:46px;border-radius:13px;background:var(--orion);display:flex;align-items:center;justify-content:center;margin:0 auto 12px}
+.wlogo svg{width:24px;height:24px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round}
+.wtitle{font-size:16px;font-weight:500;margin-bottom:5px}
+.wsub{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--tx2);line-height:1.8}
+
+/* Diag card */
+.diag{background:var(--bg2);border:1px solid var(--bd0);border-radius:10px;padding:14px 16px;margin-top:4px}
+.diag-title{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2);letter-spacing:.08em;margin-bottom:10px}
+.diag-row{display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--bd0)}
+.diag-row:last-child{border-bottom:none}
+.diag-name{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--tx1)}
+.diag-status{font-family:'JetBrains Mono',monospace;font-size:10px;display:flex;align-items:center;gap:6px}
+
+/* Suggestions */
+.sugs{display:flex;flex-wrap:wrap;gap:7px;padding:12px 0 4px}
+.sug{font-family:'JetBrains Mono',monospace;font-size:10px;padding:6px 12px;border-radius:7px;background:var(--bg3);border:1px solid var(--bd1);color:var(--tx1);cursor:pointer;transition:all .15s}
+.sug:hover{background:var(--orionbg);border-color:var(--orionbd);color:var(--orionlt)}
+
+/* Message rows */
+.mrow{display:flex;gap:10px;align-items:flex-start}
+.mrow.user{flex-direction:row-reverse}
+.av{width:28px;height:28px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;flex-shrink:0;margin-top:2px}
+.av-o{background:var(--orion);color:#fff}
+.av-u{background:var(--bg4);color:var(--tx1);border:1px solid var(--bd1)}
+.mbub{max-width:84%;display:flex;flex-direction:column;gap:5px}
+.mtext{padding:10px 14px;border-radius:10px;font-size:13px;line-height:1.75;color:var(--tx0);word-break:break-word}
+.mt-o{background:var(--bg2);border:1px solid var(--bd0);border-top-left-radius:3px}
+.mt-u{background:var(--orionbg);border:1px solid var(--orionbd);border-top-right-radius:3px}
+.mmeta{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--tx3);padding:0 2px}
+.mrow.user .mmeta{text-align:right}
+
+/* Tool calls */
+.tcalls{display:flex;flex-direction:column;gap:4px;margin-bottom:5px}
+.tc{background:var(--bg1);border:1px solid var(--bd0);border-radius:7px;overflow:hidden}
+.tch{display:flex;align-items:center;gap:8px;padding:7px 11px;cursor:pointer;transition:background .12s;user-select:none}
+.tch:hover{background:var(--bg2)}
+.tc-ico{font-size:11px;color:var(--orionlt);flex-shrink:0}
+.tcn{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx1);flex:1}
+.tcs{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--ok)}
+.tcs-real{color:var(--info)}
+.tcb{padding:9px 11px;border-top:1px solid var(--bd0);display:none}
+.tcb.open{display:block}
+.tca{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2);line-height:1.7;white-space:pre-wrap;word-break:break-all}
+.tcr{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--ok);margin-top:7px;padding-top:7px;border-top:1px solid var(--bd0);line-height:1.7;white-space:pre-wrap;word-break:break-all}
+
+/* Typing */
+.typing{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--bg2);border:1px solid var(--bd0);border-radius:10px;border-top-left-radius:3px}
+.dots{display:flex;gap:4px}
+.dot{width:5px;height:5px;border-radius:50%;background:var(--orion);animation:dot 1.2s infinite}
+.dot:nth-child(2){animation-delay:.2s}
+.dot:nth-child(3){animation-delay:.4s}
+@keyframes dot{0%,80%,100%{opacity:.2;transform:scale(.8)}40%{opacity:1;transform:scale(1.1)}}
+.tlbl{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2)}
+
+/* Alerts */
+.errmsg{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--err);background:var(--errbg);border:1px solid #3d1a1a;border-radius:8px;padding:9px 13px;line-height:1.7;white-space:pre-wrap}
+.warnmsg{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--warn);background:var(--warnbg);border:1px solid var(--warnbd);border-radius:8px;padding:9px 13px;line-height:1.7;white-space:pre-wrap}
+
+/* Input */
+.iarea{border-top:1px solid var(--bd0);background:var(--bg1);padding:13px 18px;flex-shrink:0}
+.irow{display:flex;gap:10px;align-items:flex-end}
+.iwrap{flex:1;background:var(--bg2);border:1px solid var(--bd1);border-radius:11px;padding:9px 14px;transition:border-color .15s}
+.iwrap:focus-within{border-color:var(--orion)}
+textarea{background:none;border:none;outline:none;color:var(--tx0);font-family:'DM Sans',sans-serif;font-size:13px;resize:none;width:100%;max-height:100px;line-height:1.6}
+textarea::placeholder{color:var(--tx3)}
+.sbtn{width:38px;height:38px;border-radius:10px;background:var(--orion);border:none;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .15s;flex-shrink:0}
+.sbtn:hover{background:var(--orionlt)}
+.sbtn:active{transform:scale(.93)}
+.sbtn:disabled{opacity:.3;cursor:default}
+.sbtn svg{width:16px;height:16px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ifooter{display:flex;justify-content:space-between;margin-top:8px;align-items:center}
+.ifhint{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--tx3)}
+.imode{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--tx2)}
+</style>
+</head>
+<body>
+<div class="ui">
+
+  <!-- Header -->
+  <div class="hdr">
+    <div class="hdr-l">
+      <div class="logo"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="3"/><line x1="8" y1="1" x2="8" y2="4.5"/><line x1="8" y1="11.5" x2="8" y2="15"/><line x1="1" y1="8" x2="4.5" y2="8"/><line x1="11.5" y1="8" x2="15" y2="8"/></svg></div>
+      <span class="hdr-name">ORION</span>
+    </div>
+    <div class="hdr-r">
+      <span class="pill p-dim" id="p-fastapi"><span class="bdot"></span>FastAPI</span>
+      <span class="pill p-dim" id="p-ollama"><span class="bdot"></span>Ollama</span>
+      <span class="pill p-dim" id="p-status">IDLE</span>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <div class="statusbar">
+    <div class="sbar-section">
+      <span class="sbar-label">FastAPI</span>
+      <span class="sbar-dot sd-dim" id="dot-fastapi"></span>
+      <input class="endpoint-inp" id="ep-fastapi" value="http://localhost:8000" placeholder="http://localhost:8000">
+    </div>
+    <div class="sbar-section">
+      <span class="sbar-label">Ollama</span>
+      <span class="sbar-dot sd-dim" id="dot-ollama"></span>
+      <input class="endpoint-inp" id="ep-ollama" value="http://localhost:11434" placeholder="http://localhost:11434">
+    </div>
+    <div class="sbar-section" style="flex:1;justify-content:flex-end">
+      <span class="sbar-val" id="conn-label" style="color:var(--tx2)">non testé</span>
+      <button class="sbar-btn" onclick="diagAll()">Diagnostiquer</button>
+    </div>
+  </div>
+
+  <!-- Mode tabs = which model/endpoint -->
+  <div class="modebar" id="modebar">
+    <button class="modetab" id="tab-fastapi" onclick="setMode('fastapi')">⚡ FastAPI + Outils réels</button>
+    <button class="modetab on" id="tab-qwen14" onclick="setMode('qwen14')">qwen2.5:14b</button>
+    <button class="modetab" id="tab-qwen7" onclick="setMode('qwen7')">qwen2.5:7b</button>
+    <button class="modetab" id="tab-llama" onclick="setMode('llama')">llama3.2:3b</button>
+    <button class="modetab" id="tab-llava" onclick="setMode('llava')">llava:7b 👁</button>
+  </div>
+
+  <!-- Messages -->
+  <div class="msgs" id="msgs">
+    <div class="welcome">
+      <div class="wlogo"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><line x1="10" y1="2" x2="10" y2="6"/><line x1="10" y1="14" x2="10" y2="18"/><line x1="2" y1="10" x2="6" y2="10"/><line x1="14" y1="10" x2="18" y2="10"/></svg></div>
+      <div class="wtitle">Orion — 100% local</div>
+      <div class="wsub">Lance le diagnostic pour détecter FastAPI + Ollama<br>Mode ⚡ FastAPI = vrais outils · Autres = LLM direct</div>
+    </div>
+
+    <div class="diag" id="diag-card">
+      <div class="diag-title">DIAGNOSTIC SYSTÈME</div>
+      <div class="diag-row">
+        <span class="diag-name">FastAPI (orion.py)</span>
+        <span class="diag-status"><span class="sbar-dot sd-dim" id="ds-fastapi"></span><span id="dt-fastapi" style="font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2)">—</span></span>
+      </div>
+      <div class="diag-row">
+        <span class="diag-name">Ollama</span>
+        <span class="diag-status"><span class="sbar-dot sd-dim" id="ds-ollama"></span><span id="dt-ollama" style="font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2)">—</span></span>
+      </div>
+      <div class="diag-row">
+        <span class="diag-name">Modèles disponibles</span>
+        <span class="diag-status"><span id="dt-models" style="font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--tx2)">—</span></span>
+      </div>
+      <div class="diag-row">
+        <span class="diag-name">Mode actif</span>
+        <span class="diag-status"><span id="dt-mode" style="font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--orionlt)">—</span></span>
+      </div>
+    </div>
+
+    <div class="sugs" id="sugs">
+      <span class="sug" onclick="useSug(this)">Quel est ton état système ?</span>
+      <span class="sug" onclick="useSug(this)">Quels outils tu as disponibles ?</span>
+      <span class="sug" onclick="useSug(this)">Prends un screenshot et analyse-le</span>
+      <span class="sug" onclick="useSug(this)">Lance une recherche web sur l'IA agentique</span>
+    </div>
+  </div>
+
+  <!-- Input -->
+  <div class="iarea">
+    <div class="irow">
+      <div class="iwrap">
+        <textarea id="inp" rows="1" placeholder="Donne un ordre à Orion…" onkeydown="onKey(event)" oninput="resize(this)"></textarea>
+      </div>
+      <button class="sbtn" id="sbtn" onclick="send()">
+        <svg viewBox="0 0 16 16"><line x1="14" y1="2" x2="7" y2="9"/><polygon points="14,2 9,14 7,9 2,7"/></svg>
+      </button>
+    </div>
+    <div class="ifooter">
+      <span class="ifhint">↵ envoyer · Shift+↵ nouvelle ligne</span>
+      <span class="imode" id="imode-label">qwen2.5:14b · Ollama direct</span>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// ── State ──────────────────────────────────────
+let mode = 'qwen14'; // fastapi | qwen14 | qwen7 | llama | llava
+let busy = false;
+let hist = [];
+let fastapiOk = false;
+let ollamaOk = false;
+
+const MODELS = {
+  fastapi: null,
+  qwen14:  'qwen2.5:14b',
+  qwen7:   'qwen2.5:7b',
+  llama:   'llama3.2:3b',
+  llava:   'llava:7b'
+};
+
+const MODE_LABELS = {
+  fastapi: '⚡ FastAPI · outils réels',
+  qwen14:  'qwen2.5:14b · Ollama direct',
+  qwen7:   'qwen2.5:7b · Ollama direct',
+  llama:   'llama3.2:3b · Ollama direct',
+  llava:   'llava:7b · Ollama direct'
+};
+
+const SYSTEM = "Tu es Orion, un système d'IA autonome local développé par Alex Tremblay. Tu tournes sur Ubuntu Linux avec FastAPI + Ollama. Tu as 37 outils : screenshot, analyze_image, web_search, deep_search, browse_web, run_shell, run_code, read_file, write_file, email, send_message (Telegram), ssh, memory_search, crypto_trade, translate, etc.\n\nQuand l'utilisateur demande quelque chose qui implique un outil, simule-le de façon réaliste avec ce format au DÉBUT de ta réponse :\nTOOLS:[{\"name\":\"nom_outil\",\"args\":{\"param\":\"valeur\"},\"result\":\"résultat détaillé et réaliste\"}]\n\nCaractère : direct, précis, autonome. Toujours en français canadien. Concis.";
+
+function epFastapi() { return document.getElementById('ep-fastapi').value.trim().replace(/\/$/,''); }
+function epOllama()  { return document.getElementById('ep-ollama').value.trim().replace(/\/$/,''); }
+
+// ── Diagnostic ────────────────────────────────
+async function diagAll() {
+  document.getElementById('conn-label').textContent = 'diagnostic…';
+  document.getElementById('conn-label').style.color = 'var(--tx2)';
+  await Promise.all([checkFastapi(), checkOllama()]);
+  const label = [];
+  if (fastapiOk) label.push('FastAPI ✓');
+  if (ollamaOk)  label.push('Ollama ✓');
+  if (!label.length) label.push('aucun service détecté');
+  document.getElementById('conn-label').textContent = label.join(' · ');
+  document.getElementById('conn-label').style.color = (fastapiOk || ollamaOk) ? 'var(--ok)' : 'var(--err)';
+
+  // Auto-switch to FastAPI mode if available
+  if (fastapiOk) {
+    setMode('fastapi');
+    document.getElementById('dt-mode').textContent = '⚡ FastAPI — outils réels actifs';
+  } else if (ollamaOk) {
+    document.getElementById('dt-mode').textContent = 'Ollama direct — outils simulés';
+  } else {
+    document.getElementById('dt-mode').textContent = 'Aucun service — vérifier les processus';
+  }
+}
+
+async function checkFastapi() {
+  let dot = document.getElementById('ds-fastapi');
+  let txt = document.getElementById('dt-fastapi');
+  let hpill = document.getElementById('p-fastapi');
+  const hdot  = document.getElementById('dot-fastapi');
+  txt.textContent = 'test…';
+  try {
+    let r = await fetch(epFastapi() + '/health', {signal: AbortSignal.timeout(3000)});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    let d = await r.json().catch(function(){return {};});
+    fastapiOk = true;
+    dot.className = 'sbar-dot sd-ok';
+    hdot.className = 'sbar-dot sd-ok';
+    hpill.className = 'pill p-ok';
+    txt.textContent = '✓ en ligne';
+    txt.style.color = 'var(--ok)';
+    // Enable FastAPI tab
+    document.getElementById('tab-fastapi').style.opacity = '1';
+  } catch(e) {
+    // Try /docs as fallback
+    try {
+      let r2 = await fetch(epFastapi() + '/docs', {signal: AbortSignal.timeout(2000)});
+      if (r2.ok) {
+        fastapiOk = true;
+        dot.className = 'sbar-dot sd-ok';
+        hdot.className = 'sbar-dot sd-ok';
+        hpill.className = 'pill p-ok';
+        txt.textContent = '✓ en ligne (/docs)';
+        txt.style.color = 'var(--ok)';
+        return;
+      }
+    } catch(e2){}
+    fastapiOk = false;
+    dot.className = 'sbar-dot sd-err';
+    hdot.className = 'sbar-dot sd-err';
+    hpill.className = 'pill p-err';
+    txt.textContent = '✕ ' + (e.message||'inaccessible');
+    txt.style.color = 'var(--err)';
+  }
+}
+
+async function checkOllama() {
+  // Interroge Orion /health plutôt que Ollama directement (évite les blocages CORS)
+  let dot = document.getElementById('ds-ollama');
+  let txt = document.getElementById('dt-ollama');
+  let hpill = document.getElementById('p-ollama');
+  const hdot  = document.getElementById('dot-ollama');
+  txt.textContent = 'test…';
+  try {
+    let r = await fetch(epFastapi() + '/health', {signal: AbortSignal.timeout(4000)});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    let d = await r.json();
+    const ollamaUp = d.ollama === true;
+    ollamaOk = ollamaUp;
+    dot.className = ollamaUp ? 'sbar-dot sd-ok' : 'sbar-dot sd-err';
+    hdot.className = dot.className;
+    hpill.className = ollamaUp ? 'pill p-ok' : 'pill p-err';
+    txt.textContent = ollamaUp ? '✓ en ligne' : '✕ inaccessible';
+    txt.style.color = ollamaUp ? 'var(--ok)' : 'var(--err)';
+    let models = d.models ? Object.keys(d.models).filter(function(k){return d.models[k];}) : [];
+    if (models.length) {
+      let activeModel = (d.rdo && d.rdo.core_model) ? d.rdo.core_model : models[0];
+      document.getElementById('dt-models').textContent = activeModel + ' · ' + models.length + ' modèle(s)';
+      document.getElementById('dt-models').style.color = 'var(--ok)';
+    }
+  } catch(e) {
+    ollamaOk = false;
+    dot.className = 'sbar-dot sd-err';
+    hdot.className = 'sbar-dot sd-err';
+    hpill.className = 'pill p-err';
+    txt.textContent = '✕ ' + (e.message||'inaccessible');
+    txt.style.color = 'var(--err)';
+  }
+}
+
+// ── Mode / Model ──────────────────────────────
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll('.modetab').forEach(function(t){ t.classList.remove('on'); });
+  let tab = document.getElementById('tab-' + m);
+  if (tab) tab.classList.add('on');
+  document.getElementById('imode-label').textContent = MODE_LABELS[m] || m;
+}
+
+// ── UI helpers ────────────────────────────────
+function resize(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 100) + 'px';
+}
+function onKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+}
+function useSug(el) {
+  document.getElementById('inp').value = el.textContent;
+  let s = document.getElementById('sugs');
+  if (s) s.remove();
+  send();
+}
+function scrollBot() {
+  let m = document.getElementById('msgs');
+  m.scrollTop = m.scrollHeight;
+}
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');
+}
+function ts() {
+  return new Date().toLocaleTimeString('fr-CA',{hour:'2-digit',minute:'2-digit'});
+}
+function setStatus(s, cls) {
+  const b = document.getElementById('p-status');
+  b.textContent = s;
+  b.className = 'pill '+cls;
+}
+
+// ── Message renderers ─────────────────────────
+function addUser(text) {
+  let d = document.createElement('div');
+  d.className = 'mrow user';
+  d.innerHTML = '<div class="av av-u">A</div><div class="mbub"><div class="mtext mt-u">'+esc(text)+'</div><div class="mmeta">'+ts()+'</div></div>';
+  document.getElementById('msgs').appendChild(d);
+  scrollBot();
+}
+
+function addOrion(text, tools, isReal) {
+  let d = document.createElement('div');
+  d.className = 'mrow';
+  let toolsHTML = '';
+  if (tools && tools.length) {
+    toolsHTML = '<div class="tcalls">';
+    tools.forEach(function(t, i) {
+      const id = 'tc'+Date.now()+'_'+i;
+      let args = '{}';
+      try { args = JSON.stringify(t.args||{}, null, 2); } catch(e){}
+      var statusCls = isReal ? 'tcs tcs-real' : 'tcs';
+      var statusTxt = isReal ? '⚡ exécuté' : '✓ simulé';
+      toolsHTML += '<div class="tc"><div class="tch" onclick="document.getElementById(\''+id+'\').classList.toggle(\'open\')">'
+        +'<span class="tc-ico">⚙</span>'
+        +'<span class="tcn">'+esc(t.name||'tool')+'()</span>'
+        +'<span class="'+statusCls+'">'+statusTxt+'</span></div>'
+        +'<div class="tcb" id="'+id+'"><div class="tca">'+esc(args)+'</div>'
+        +'<div class="tcr">→ '+esc(String(t.result||''))+'</div></div></div>';
+    });
+    toolsHTML += '</div>';
+  }
+  const modelLabel = mode === 'fastapi' ? '⚡ FastAPI' : (MODELS[mode]||mode);
+  d.innerHTML = '<div class="av av-o">O</div><div class="mbub">'+toolsHTML
+    +'<div class="mtext mt-o">'+esc(text)+'</div>'
+    +'<div class="mmeta">'+ts()+' · '+modelLabel+'</div></div>';
+  document.getElementById('msgs').appendChild(d);
+  scrollBot();
+}
+
+function addError(msg) {
+  let d = document.createElement('div');
+  d.className = 'mrow';
+  d.innerHTML = '<div class="av av-o">O</div><div class="mbub"><div class="errmsg">✕ '+esc(msg)+'</div></div>';
+  document.getElementById('msgs').appendChild(d);
+  scrollBot();
+}
+
+function addWarn(msg) {
+  let d = document.createElement('div');
+  d.className = 'mrow';
+  d.innerHTML = '<div class="av av-o">O</div><div class="mbub"><div class="warnmsg">⚠ '+esc(msg)+'</div></div>';
+  document.getElementById('msgs').appendChild(d);
+  scrollBot();
+}
+
+let thinkEl = null;
+let thinkTimer = null;
+function showThink(labels) {
+  thinkEl = document.createElement('div');
+  thinkEl.className = 'mrow';
+  thinkEl.innerHTML = '<div class="av av-o">O</div><div class="mbub"><div class="typing"><div class="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div><span class="tlbl" id="tlbl">'+(labels[0]||'Traitement…')+'</span></div></div>';
+  document.getElementById('msgs').appendChild(thinkEl);
+  scrollBot();
+  let i = 0;
+  thinkTimer = setInterval(function(){
+    const el = document.getElementById('tlbl');
+    if (el) { i=(i+1)%labels.length; el.textContent=labels[i]; }
+  }, 1800);
+}
+function hideThink() {
+  clearInterval(thinkTimer);
+  if (thinkEl) { thinkEl.remove(); thinkEl = null; }
+}
+
+// ── Parse TOOLS from LLM response ────────────
+function parseTools(raw) {
+  let tools = [];
+  let reply = raw;
+  const tm = raw.match(/^TOOLS:(\[[\s\S]*?\])\s*/);
+  if (tm) {
+    try { tools = JSON.parse(tm[1]); } catch(e){}
+    reply = raw.slice(tm[0].length).trim();
+  }
+  return {tools: tools, reply: reply || '(traitement terminé)'};
+}
+
+// ── SEND ──────────────────────────────────────
+async function send() {
+  let inp = document.getElementById('inp');
+  let text = inp.value.trim();
+  if (!text || busy) return;
+
+  busy = true;
+  inp.value = '';
+  inp.style.height = 'auto';
+  document.getElementById('sbtn').disabled = true;
+  setStatus('RUN', 'p-run');
+
+  let s = document.getElementById('sugs');
+  if (s) s.remove();
+
+  addUser(text);
+
+  if (mode === 'fastapi') {
+    await sendFastapi(text);
+  } else {
+    await sendOllama(text);
+  }
+
+  busy = false;
+  document.getElementById('sbtn').disabled = false;
+  setStatus('IDLE', 'p-dim');
+}
+
+// ── FastAPI mode — vrais outils ───────────────
+async function sendFastapi(text) {
+  if (!fastapiOk) {
+    addWarn('FastAPI non détecté. Lance le diagnostic ou démarre Orion :\n  cd ~/Orion && python orion.py\nBascule en mode Ollama en attendant.');
+    busy = false;
+    document.getElementById('sbtn').disabled = false;
+    setStatus('IDLE', 'p-dim');
+    return;
+  }
+
+  showThink(['Orion traite…', 'Sélection des outils…', 'Exécution…', 'Traitement…']);
+
+  // Try common FastAPI endpoint patterns used by Orion
+  var endpoints = [
+    {url: epFastapi() + '/chat',    body: {message: text, stream: false}},
+    {url: epFastapi() + '/api/chat',body: {message: text}},
+    {url: epFastapi() + '/ask',     body: {query: text}},
+    {url: epFastapi() + '/v1/chat', body: {message: text}},
+  ];
+
+  let lastErr = null;
+  for (var i = 0; i < endpoints.length; i++) {
+    try {
+      let ep = endpoints[i];
+      let resp = await fetch(ep.url, {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(ep.body),
+        signal: AbortSignal.timeout(120000)
+      });
+      if (!resp.ok) { lastErr = 'HTTP '+resp.status+' sur '+ep.url; continue; }
+      let data = await resp.json();
+
+      hideThink();
+
+      // Parse response — handle various FastAPI response shapes
+      let reply = data.response || data.message || data.reply || data.content || data.answer || '';
+      let tools = data.tools || data.tool_calls || data.actions || [];
+
+      // Also try TOOLS: format in the text
+      if (!tools.length && reply) {
+        let parsed = parseTools(reply);
+        tools = parsed.tools;
+        reply = parsed.reply;
+      }
+
+      if (!reply) reply = JSON.stringify(data).slice(0, 300);
+
+      hist.push({role:'user', content: text});
+      hist.push({role:'assistant', content: reply});
+      if (hist.length > 20) hist = hist.slice(-20);
+
+      addOrion(reply, tools, true);
+      return;
+    } catch(e) {
+      lastErr = e.message;
+    }
+  }
+
+  hideThink();
+  addError('FastAPI inaccessible sur tous les endpoints testés.\nDernier : '+lastErr+'\n\nVérifie :\n  cd ~/Orion && python orion.py\n  curl http://localhost:8000/docs');
+}
+
+// ── Ollama mode — LLM direct ──────────────────
+async function sendOllama(text) {
+  if (!ollamaOk) {
+    addWarn('Ollama non détecté. Démarrer :\n  OLLAMA_ORIGINS="*" ollama serve\nPuis relancer le diagnostic.');
+    busy = false;
+    document.getElementById('sbtn').disabled = false;
+    setStatus('IDLE', 'p-dim');
+    return;
+  }
+
+  showThink(['Génération en cours…', 'Orion réfléchit…', 'Analyse…', 'Traitement…']);
+
+  let messages = [{role:'system', content: SYSTEM}]
+    .concat(hist)
+    .concat([{role:'user', content: text}]);
+
+  try {
+    let resp = await fetch(epOllama() + '/api/chat', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({model: MODELS[mode], messages: messages, stream: false}),
+      signal: AbortSignal.timeout(120000)
+    });
+
+    if (!resp.ok) {
+      let ed = await resp.text();
+      throw new Error('HTTP '+resp.status+' — '+ed.slice(0,100));
+    }
+
+    let data = await resp.json();
+    let raw = data.message && data.message.content ? data.message.content : '';
+    if (!raw) throw new Error('Réponse vide');
+
+    hideThink();
+
+    let parsed = parseTools(raw);
+    hist.push({role:'user', content: text});
+    hist.push({role:'assistant', content: raw});
+    if (hist.length > 20) hist = hist.slice(-20);
+
+    addOrion(parsed.reply, parsed.tools, false);
+
+  } catch(e) {
+    hideThink();
+    let msg = e.message || 'Erreur inconnue';
+    if (msg.includes('fetch') || msg.includes('NetworkError')) {
+      msg = 'Ollama inaccessible.\n→ OLLAMA_ORIGINS="*" ollama serve\n→ Relancer le diagnostic';
+    }
+    addError(msg);
+  }
+}
+
+// ── Init ──────────────────────────────────────
+window.addEventListener('load', function(){
+  setTimeout(diagAll, 600);
+});
+</script>
+</body>
+</html>

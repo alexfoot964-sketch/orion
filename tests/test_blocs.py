@@ -294,8 +294,12 @@ async def test_cache_hit_evite_appel_ollama(monkeypatch):
             return _Resp("ok-cache")
 
     oc = orion_mod.OrionResponseCache(max_entries=50, ttl_sec=3600)
-    monkeypatch.setattr(orion_mod, "response_cache", oc)
-    c = orion_mod.OllamaClient()
+    c = orion_mod.OllamaClient(
+        base_url="http://127.0.0.1:11434",
+        read_timeout=60,
+        connect_timeout=5,
+        cache=oc,
+    )
     h = _Http()
     monkeypatch.setattr(c, "_http_client", lambda: h)
     a = await c.generate("m1", "prompt stable", timeout=5)

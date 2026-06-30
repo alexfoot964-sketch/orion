@@ -27,8 +27,8 @@ _ACTION_HINTS_RE = re.compile(
     r'\b(' + '|'.join(re.escape(h) for h in sorted(
         {"fais", "faire", "cree", "crée", "genere", "génère", "applique",
          "execute", "exécute", "corrige", "modifie", "ajoute", "supprime",
-         "analyse", "diagnostique", "planifie", "cherche", "trouve",
-         "compare", "organise", "classe", "telecharge", "télécharge",
+         "diagnostique", "planifie", "cherche", "trouve",
+         "organise", "classe", "telecharge", "télécharge",
          "ouvre", "ouvrir", "lance", "lancer", "demarre", "démarre",
          "ferme", "fermer", "installe", "installer", "envoie", "envoyer",
          "copie", "copier", "colle", "coller", "clique", "cliquer",
@@ -41,7 +41,11 @@ _ACTION_HINTS_RE = re.compile(
          "active", "activer", "desactive", "désactive",
          "configure", "configurer", "change", "changer",
          "télécharge", "telecharge",
-         "agis", "agir", "demontre", "démontre", "prouve", "montre-moi"},
+         "agis", "agir", "demontre", "démontre", "prouve", "montre-moi",
+         # verbes de navigation/usage — couvrent "aller sur X", "utilise Y", "accède à Z"
+         "aller", "navigue", "naviguer", "accède", "acceder", "accéder",
+         "utilise", "utiliser", "emploie", "employer",
+         "demarre", "démarrer", "demarrer"},
         key=len, reverse=True  # longer first to avoid partial matches
     )) + r')\b',
     re.IGNORECASE,
@@ -49,8 +53,8 @@ _ACTION_HINTS_RE = re.compile(
 _ACTION_HINTS = {
     "fais", "faire", "cree", "crée", "genere", "génère", "applique",
     "execute", "exécute", "corrige", "modifie", "ajoute", "supprime",
-    "analyse", "diagnostique", "planifie", "cherche", "trouve",
-    "compare", "organise", "classe", "telecharge", "télécharge",
+    "diagnostique", "planifie", "cherche", "trouve",
+    "organise", "classe", "telecharge", "télécharge",
     # verbes d'action courants
     "ouvre", "ouvrir", "lance", "lancer", "demarre", "démarre", "demarrer", "démarrer",
     "ferme", "fermer", "installe", "installer", "envoie", "envoyer",
@@ -70,6 +74,7 @@ _PLAN_HINTS = {
 }
 _EXPLAIN_HINTS = {
     "explique", "resume", "résume", "decris", "décris",
+    "analyse", "compare", "évalue", "evalue", "détaille", "detaille",
 }
 _MODALITY_HINTS = {
     "image": ["image", "photo", "capture", "screenshot", "visuel"],
@@ -241,13 +246,13 @@ class CapabilityCycle:
             intents.append("ask")
         if _ACTION_HINTS_RE.search(norm):
             intents.append("execute")
-        if any(h in norm for h in _PLAN_HINTS):
+        if any(re.search(r'(?<!\w)' + re.escape(h) + r'(?!\w)', norm) for h in _PLAN_HINTS):
             intents.append("plan")
-        if any(h in norm for h in _EXPLAIN_HINTS):
+        if any(re.search(r'(?<!\w)' + re.escape(h) + r'(?!\w)', norm) for h in _EXPLAIN_HINTS):
             intents.append("explain")
-        if "compare" in norm:
+        if re.search(r'(?<!\w)compare(?!\w)', norm):
             intents.append("compare")
-        if "analyse" in norm or "diagnost" in norm:
+        if re.search(r'(?<!\w)(analyse|diagnost)', norm):
             intents.append("diagnose")
         if not intents:
             intents.append("respond")
@@ -261,7 +266,7 @@ class CapabilityCycle:
 
         risk_flags: List[str] = []
         for flag, hints in _RISK_HINTS.items():
-            if any(h in norm for h in hints):
+            if any(re.search(r'(?<!\w)' + re.escape(h) + r'(?!\w)', norm) for h in hints):
                 risk_flags.append(flag)
 
         signals: List[str] = []
@@ -373,7 +378,7 @@ class CapabilityCycle:
             mode = "clarify"
         elif observation.prompt_kind == "action" and allow_actions and allow_agent:
             mode = "act"
-        elif observation.prompt_kind == "action" or "plan" in observation.intents:
+        elif "plan" in observation.intents:
             mode = "plan"
 
         if mode == "clarify":

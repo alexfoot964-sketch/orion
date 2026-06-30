@@ -32,6 +32,7 @@ class Goal:
     notes:         List[str] = field(default_factory=list)
     created_at:    str = field(default_factory=_now)
     updated_at:    str = field(default_factory=_now)
+    deadline_iso:  Optional[str] = None  # ISO 8601, ex: "2026-07-01T00:00:00+00:00"
 
     def touch(self):
         self.updated_at = _now()
@@ -47,6 +48,7 @@ class Goal:
             "notes":        self.notes,
             "created_at":   self.created_at,
             "updated_at":   self.updated_at,
+            "deadline_iso": self.deadline_iso,
         }
 
     @classmethod
@@ -61,6 +63,7 @@ class Goal:
             notes        = d.get("notes", []),
             created_at   = d.get("created_at", _now()),
             updated_at   = d.get("updated_at", _now()),
+            deadline_iso = d.get("deadline_iso"),
         )
 
 
@@ -99,8 +102,8 @@ class GoalStore:
 
     # ── API ───────────────────────────────────────────────────────────────────
 
-    async def add(self, title: str, description: str) -> Goal:
-        g = Goal(id=str(uuid.uuid4()), title=title, description=description)
+    async def add(self, title: str, description: str, deadline_iso: Optional[str] = None) -> Goal:
+        g = Goal(id=str(uuid.uuid4()), title=title, description=description, deadline_iso=deadline_iso)
         async with self._lock:
             self._goals[g.id] = g
             self._save()
@@ -165,23 +168,43 @@ class GoalStore:
             key=lambda x: x.updated_at, reverse=True,
         )]
 
-    async def on_task_done(self, task_id: str):
+    def get_overdue_goals(self) -> List[Dict]:
+        """Retourne les goals dont la deadline est passée et dont la progression est < 100%."""
+        now = _now()
+        overdue = []
+        for g in self._goals.values():
+            if g.status in ("done", "paused"):
+                continue
+            if not g.deadline_iso:
+                continue
+            if g.deadline_iso < now and g.progress_pct < 100:
+                overdue.append(g.to_dict())
+        return overdue
+
+    async def on_task_done(self, task_id: str, task_store: Optional[Any] = None):
         """Appelé quand une AgentTask passe en 'done' — met à jour les Goals liés."""
         for g in list(self._goals.values()):
             if task_id not in g.linked_tasks or g.status == "done":
                 continue
-            # Recalcule progress
-            done_count = 0
             total = len(g.linked_tasks)
             if total == 0:
                 continue
-            # On ne peut pas vérifier le task_store ici (dépendance circulaire)
-            # On estime : chaque task_done +1
             async with self._lock:
-                # Simple heuristique : on ne stocke pas l'état des tasks dans le goal
-                # On incrémente le progress proportionnellement
-                increment = max(1, 100 // total)
-                g.progress_pct = min(100, g.progress_pct + increment)
+                if task_store is not None:
+                    # Compte les tâches réellement terminées
+                    done_count = 0
+                    for tid in g.linked_tasks:
+                        try:
+                            t = task_store.load(tid)
+                            if t is not None and getattr(t, "status", "") == "done":
+                                done_count += 1
+                        except Exception:
+                            pass
+                    g.progress_pct = min(100, int(done_count * 100 / total))
+                else:
+                    # Fallback heuristique si task_store indisponible
+                    increment = max(1, 100 // total)
+                    g.progress_pct = min(100, g.progress_pct + increment)
                 if g.progress_pct >= 100:
                     g.status = "done"
                 g.touch()

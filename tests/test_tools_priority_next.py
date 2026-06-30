@@ -79,32 +79,20 @@ def test_registry_contains_new_priority_tools():
 @pytest.mark.asyncio
 async def test_web_search_returns_urls_and_snippets(monkeypatch):
     import agent.tools as tmod
+    import asyncio as _asyncio
 
-    html_payload = """
-    <html><body>
-      <a class="result__a" href="https://example.com/orion">Orion Project</a>
-      <a class="result__snippet">Assistant local FastAPI avec agents outillés</a>
-    </body></html>
-    """
+    # web_search utilise ddgs via run_in_executor — on mock le résultat de l'exécuteur
+    fake_results = [{"title": "Orion Project", "href": "https://example.com/orion", "body": "Assistant local FastAPI avec agents outillés"}]
 
-    class _Resp:
-        def __init__(self, text: str):
-            self.text = text
+    original_run = _asyncio.get_event_loop().run_in_executor
 
-    class _Client:
-        async def __aenter__(self):
-            return self
+    async def _fake_run_in_executor(executor, fn):
+        return fake_results
 
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-        async def get(self, _url, headers=None):
-            return _Resp(html_payload)
-
-    monkeypatch.setattr(tmod.httpx, "AsyncClient", lambda timeout=15, follow_redirects=True: _Client())
+    monkeypatch.setattr(_asyncio.get_event_loop(), "run_in_executor", _fake_run_in_executor)
     out = await tmod._tool_web_search({"query": "orion assistant"})
     assert "URL: https://example.com/orion" in out
-    assert "Snippet: Assistant local FastAPI avec agents outillés" in out
+    assert "Assistant local FastAPI" in out
 
 
 @pytest.mark.asyncio

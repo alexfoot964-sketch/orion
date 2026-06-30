@@ -62,12 +62,14 @@ SHELL_TOOL_WHITELIST = [
 ORION_AGENT_ALLOW_UNSAFE_TOOLS = os.environ.get("ORION_AGENT_ALLOW_UNSAFE_TOOLS", "").strip().lower() in {"1", "true", "yes"}
 
 _HTTP_SESSIONS: Dict[str, httpx.Cookies] = {}
+_HTTP_SESSIONS_MAX = 200  # évite la fuite mémoire par accumulation de cookies
 
 _PLAYWRIGHT_OBJ: Any = None
 _PLAYWRIGHT_BROWSER: Any = None
 _PLAYWRIGHT_TIMEOUT_EXC: Any = Exception
 _BROWSER_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _BROWSER_LOCK = asyncio.Lock()
+_BROWSER_SESSIONS_LOCK = asyncio.Lock()  # protège _BROWSER_SESSIONS (séparé de _BROWSER_LOCK)
 CUSTOM_TOOLS_DIR = ROOT_DIR / "data" / "custom_tools"
 TOOLS_CREATED_FILE = ROOT_DIR / "data" / "journal" / "tools_created.jsonl"
 _CUSTOM_TOOL_NAME_RE = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -119,7 +121,7 @@ class ToolRegistry:
     def register(self, tool: Tool):
         self._tools[tool.name] = tool
 
-    def get(self, name: str) -> Optional[Tool]:
+    def getattr(self, name: str) -> Optional[Tool]:
         return self._tools.get(name)
 
     def list_available(self) -> List[Dict]:
@@ -167,7 +169,11 @@ class ToolRegistry:
             output = await tool.handler(params)
             return {"ok": True, "output": str(output), "error": ""}
         except Exception as e:
-            return {"ok": False, "output": "", "error": str(e)}
+            import traceback as _tb
+            _trace = _tb.format_exc()
+            import logging as _log
+            _log.getLogger("orion.tools").error("Tool %s error:\n%s", name, _trace)
+            return {"ok": False, "output": "", "error": f"{e}\n{_trace[-500:]}"}
 
 
 def _validate_params(schema: Dict[str, Any], params: Dict[str, Any]) -> tuple[bool, str]:
@@ -224,83 +230,28 @@ async def _tool_web_search(params: Dict) -> str:
     query = str(params.get("query", "")).strip()
     if not query:
         return "ERREUR: paramètre 'query' manquant"
-    import httpx
-    from urllib.parse import quote_plus
-    url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
+
+    results: list[dict[str, str]] = []
+
+    # ── ddgs (DuckDuckGo search library) ─────────────────────────────────────
     try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
-            r = await c.get(url, headers={
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0",
-                "Accept-Language": "fr,en;q=0.9",
+        import asyncio as _aio
+        from ddgs import DDGS
+        def _sync_search():
+            with DDGS() as ddgs:
+                return list(ddgs.text(query, max_results=5))
+        raw = await _aio.get_event_loop().run_in_executor(None, _sync_search)
+        for item in raw:
+            results.append({
+                "title":   item.get("title", "")[:180],
+                "url":     item.get("href", ""),
+                "snippet": item.get("body", "")[:350],
             })
-            html_body = r.text
     except Exception as e:
         return f"ERREUR web_search: {e}"
 
-    def _clean_html_text(fragment: str) -> str:
-        txt = _HTML_TAG_RE.sub(" ", fragment)
-        txt = html.unescape(txt)
-        return _WHITESPACE_RE.sub(" ", txt).strip()
-
-    def _normalize_ddg_url(raw_url: str) -> str:
-        cleaned = html.unescape((raw_url or "").strip())
-        if not cleaned:
-            return ""
-        if cleaned.startswith("//"):
-            cleaned = "https:" + cleaned
-        parsed = urlparse(cleaned)
-        if parsed.path.startswith("/l/"):
-            qs = parse_qs(parsed.query)
-            uddg = (qs.get("uddg") or [""])[0]
-            if uddg:
-                return unquote(uddg).strip()
-        return cleaned
-
-    results: list[dict[str, str]] = []
-    seen_urls: set[str] = set()
-    anchor_re = re.compile(
-        r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
-        re.IGNORECASE | re.DOTALL,
-    )
-    snippet_re = re.compile(
-        r'class="(?:result__snippet|[^"]*snippet[^"]*)"[^>]*>(.*?)</(?:a|span|div|p)>',
-        re.IGNORECASE | re.DOTALL,
-    )
-    for match in anchor_re.finditer(html_body):
-        href, title_html = match.groups()
-        url = _normalize_ddg_url(href)
-        if not url or not url.startswith("http"):
-            continue
-        if url in seen_urls:
-            continue
-        window = html_body[match.end():match.end() + 2500]
-        snippet_match = snippet_re.search(window)
-        title = _clean_html_text(title_html)[:180]
-        snippet = _clean_html_text(snippet_match.group(1) if snippet_match else "")[:320]
-        if not title and not snippet:
-            continue
-        seen_urls.add(url)
-        results.append(
-            {
-                "title": title or url,
-                "url": url,
-                "snippet": snippet or "Aucun extrait disponible",
-            }
-        )
-        if len(results) >= 5:
-            break
-
     if not results:
-        # Fallback général : extraire du texte si DDG change fortement sa structure.
-        snippets: list[str] = []
-        blocks = re.findall(r'<div[^>]*class="[^"]*result[^"]*"[^>]*>(.*?)</div>', html_body, re.DOTALL)
-        for b in blocks[:10]:
-            text = _clean_html_text(b)
-            if len(text) > 40:
-                snippets.append(text[:320])
-        if not snippets:
-            return f"Aucun résultat pour: {query}"
-        return "\n".join(snippets[:5])
+        return f"Aucun résultat pour: {query}"
 
     lines: list[str] = []
     for idx, item in enumerate(results, start=1):
@@ -403,6 +354,11 @@ async def _tool_run_shell(params: Dict) -> str:
     lower = tuple(a.lower() for a in argv)
     if not ORION_AGENT_ALLOW_UNSAFE_TOOLS and not any(len(lower) >= len(w) and lower[:len(w)] == w for w in SHELL_TOOL_WHITELIST):
         return f"REFUSÉ (whitelist): {cmd}"
+    # Bloquer l'exécution arbitraire via flag -c sur les interpréteurs
+    _INTERP_NO_C = {"python", "python3", "perl", "ruby", "node", "nodejs", "bash", "sh", "zsh", "ksh"}
+    if not ORION_AGENT_ALLOW_UNSAFE_TOOLS and argv and argv[0].lower() in _INTERP_NO_C:
+        if len(argv) > 1 and argv[1] in {"-c", "-e"}:
+            return f"REFUSÉ (flag -c/-e interdit sur interpréteur): {cmd}"
     try:
         import os as _os
         _env = _os.environ.copy()
@@ -453,6 +409,52 @@ async def _tool_browse_web(params: Dict) -> str:
             return _strip_html(r.text)[:4000]
     except Exception as e:
         return f"ERREUR browse_web: {e}"
+
+
+async def _tool_browse_tor(params: Dict) -> str:
+    """Récupère une URL via le réseau Tor (SOCKS5 127.0.0.1:9050).
+
+    Utile pour : trouver des adresses de sites, accéder à des ressources qui bloquent les IP
+    fixes, naviguer anonymement. NE PAS utiliser pour des activités malveillantes.
+    Supporte http, https et .onion.
+    """
+    url = str(params.get("url", "")).strip()
+    if not url:
+        return "ERREUR: paramètre 'url' manquant"
+
+    # .onion → toujours via Tor, autres → vérifier via _validate_browse_url sauf si onion
+    is_onion = url.lower().endswith(".onion") or ".onion/" in url.lower()
+    if not is_onion:
+        blocked_reason = _validate_browse_url(url)
+        if blocked_reason:
+            return f"REFUSÉ browse_tor: {blocked_reason}"
+
+    # Vérifier que Tor écoute sur 9050
+    import socket as _socket
+    try:
+        _s = _socket.create_connection(("127.0.0.1", 9050), timeout=2)
+        _s.close()
+    except Exception:
+        return "ERREUR: Tor non disponible (port 9050 fermé). Lance 'systemctl start tor@default'."
+
+    try:
+        import httpx as _httpx
+        transport = _httpx.AsyncHTTPTransport(proxy="socks5://127.0.0.1:9050")
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; rv:115.0) Gecko/20100101 Firefox/115.0"}
+        async with _httpx.AsyncClient(transport=transport, timeout=30, follow_redirects=True,
+                                      headers=headers) as c:
+            r = await c.get(url)
+            r.raise_for_status()
+            ct = r.headers.get("content-type", "")
+            if "json" in ct:
+                try:
+                    return _parse_web_json(r.json(), url)[:4000]
+                except Exception:
+                    pass
+            text = _strip_html(r.text)[:4000]
+            return f"[Via Tor — {url}]\n{text}"
+    except Exception as e:
+        return f"ERREUR browse_tor: {e}"
 
 
 def _strip_html(html: str) -> str:
@@ -626,8 +628,10 @@ async def _ensure_playwright_browser() -> tuple[Any, str]:
 
 
 async def _get_browser_page(session_id: Optional[str]) -> tuple[str, Any, str]:
-    sid = (session_id or "").strip() or f"session_{secrets.token_hex(6)}"
-    sess = _BROWSER_SESSIONS.get(sid)
+    # Session par défaut partagée — assure la continuité navigate→screenshot→click
+    sid = (session_id or "").strip() or "orion_browser_default"
+    async with _BROWSER_SESSIONS_LOCK:
+        sess = _BROWSER_SESSIONS.get(sid)
     if sess and sess.get("page") is not None:
         return sid, sess["page"], ""
     browser, err = await _ensure_playwright_browser()
@@ -636,7 +640,14 @@ async def _get_browser_page(session_id: Optional[str]) -> tuple[str, Any, str]:
     try:
         context = await browser.new_context()
         page = await context.new_page()
-        _BROWSER_SESSIONS[sid] = {"context": context, "page": page}
+        async with _BROWSER_SESSIONS_LOCK:
+            # Double-check: une autre coroutine a peut-être déjà créé la session
+            existing = _BROWSER_SESSIONS.get(sid)
+            if existing and existing.get("page") is not None:
+                with contextlib.suppress(Exception):
+                    await context.close()
+                return sid, existing["page"], ""
+            _BROWSER_SESSIONS[sid] = {"context": context, "page": page}
         return sid, page, ""
     except Exception as e:
         return sid, None, f"browser init: {type(e).__name__}: {e}"
@@ -644,7 +655,8 @@ async def _get_browser_page(session_id: Optional[str]) -> tuple[str, Any, str]:
 
 async def _close_browser_session(session_id: str) -> bool:
     sid = (session_id or "").strip()
-    sess = _BROWSER_SESSIONS.pop(sid, None)
+    async with _BROWSER_SESSIONS_LOCK:
+        sess = _BROWSER_SESSIONS.pop(sid, None)
     if not sess:
         return False
     with contextlib.suppress(Exception):
@@ -689,6 +701,12 @@ async def _tool_http_request(params: Dict) -> str:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, cookies=cookies) as c:
             r = await c.request(method, url, **req_kwargs)
             if session_id:
+                if len(_HTTP_SESSIONS) >= _HTTP_SESSIONS_MAX:
+                    # Éviction FIFO : supprime la première entrée
+                    try:
+                        _HTTP_SESSIONS.pop(next(iter(_HTTP_SESSIONS)))
+                    except StopIteration:
+                        pass
                 _HTTP_SESSIONS[session_id] = httpx.Cookies(c.cookies)
         ct = r.headers.get("content-type", "")
         parsed_body: Any
@@ -717,7 +735,7 @@ async def _tool_http_request(params: Dict) -> str:
 
 async def _tool_browser_action(params: Dict) -> str:
     action = str(params.get("action", "")).strip().lower()
-    if action not in {"navigate", "click", "fill", "screenshot", "get_text", "wait", "select", "scroll", "submit", "close"}:
+    if action not in {"navigate", "click", "fill", "screenshot", "get_text", "get_page_text", "wait", "select", "scroll", "submit", "close"}:
         return "ERREUR: action invalide"
     wait_ms = int(params.get("wait_ms", 1000) or 1000)
     session_id = str(params.get("session_id", "")).strip() or None
@@ -759,11 +777,16 @@ async def _tool_browser_action(params: Dict) -> str:
                 return "ERREUR: selector requis pour get_text"
             txt = await page.text_content(selector, timeout=15000)
             out = {"ok": True, "action": action, "session_id": sid, "text": _clip_text(txt or "", 3000)}
+        elif action == "get_page_text":
+            txt = await page.inner_text("body", timeout=15000)
+            out = {"ok": True, "action": action, "session_id": sid, "text": _clip_text(txt or "", 5000)}
         elif action == "screenshot":
             SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-            target, perr = _safe_screenshot_path(str(params.get("screenshot_path", "")))
+            _raw_ss_path = str(params.get("screenshot_path", "") or params.get("path", "") or "")
+            target, perr = _safe_screenshot_path(_raw_ss_path)
             if target is None:
-                return f"ERREUR screenshot: {perr}"
+                # Chemin invalide/hors dossier fourni par le LLM → générer un path auto
+                target, _ = _safe_screenshot_path("")
             await page.screenshot(path=str(target), full_page=True)
             out = {"ok": True, "action": action, "session_id": sid, "path": str(target)}
         elif action == "wait":
@@ -1186,6 +1209,31 @@ async def _tool_translate(params: Dict) -> str:
 
 # ── Model Manager ─────────────────────────────────────────────────────────────
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\].*?(?:\x07|\x1b\\)")
+
+
+async def _ollama_pull(model_name: str, timeout: int = 600) -> str:
+    """Lance `ollama pull <model>` en subprocess, strip les escape codes ANSI."""
+    _pull_env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ollama", "pull", model_name,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=_pull_env,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        if proc.returncode == 0:
+            return f"Modèle '{model_name}' téléchargé avec succès"
+        raw_err = stderr.decode(errors="replace")
+        clean_err = _ANSI_RE.sub("", raw_err).strip()[:500]
+        return f"ERREUR pull ({proc.returncode}): {clean_err or 'voir logs ollama'}"
+    except asyncio.TimeoutError:
+        return f"TIMEOUT: téléchargement de '{model_name}' > {timeout//60} minutes"
+    except Exception as e:
+        return f"ERREUR model_manager pull: {e}"
+
+
 async def _tool_model_manager(params: Dict) -> str:
     action = str(params.get("action", "list")).strip().lower()
     model_name = str(params.get("model_name", "")).strip()
@@ -1236,41 +1284,21 @@ async def _tool_model_manager(params: Dict) -> str:
         if not model_name:
             return "ERREUR: model_name requis pour pull"
         # Estimation taille
-        size_map = {"3b": 2, "7b": 4, "8b": 5, "13b": 8, "14b": 9, "34b": 20, "70b": 42}
-        estimated_gb = next((v for k, v in size_map.items() if k in model_name.lower()), 3)
-        if estimated_gb > 4:
+        size_map = {3: 2, 7: 4, 8: 5, 13: 8, 14: 9, 34: 20, 70: 42}
+        _m = re.search(r'\b(\d+)b\b', model_name.lower())
+        _params = int(_m.group(1)) if _m else 0
+        estimated_gb = next((v for k, v in size_map.items() if k == _params), max(size_map.values(), default=3) if _params > 70 else 3)
+        _allow_unsafe = os.environ.get("ORION_ALLOW_UNSAFE_RUN", "").lower() in ("1", "true", "yes")
+        if estimated_gb > 4 and not _allow_unsafe:
             return (f"ASK: Le modèle '{model_name}' pèse environ {estimated_gb} GB. "
                     "Confirme le téléchargement? Relancer avec action=pull_confirmed.")
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "ollama", "pull", model_name,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
-            if proc.returncode == 0:
-                return f"Modèle '{model_name}' téléchargé avec succès"
-            return f"ERREUR pull: {stderr.decode(errors='replace')[:500]}"
-        except asyncio.TimeoutError:
-            return "TIMEOUT: téléchargement > 10 minutes"
-        except Exception as e:
-            return f"ERREUR model_manager pull: {e}"
+        # unsafe autorisé → pull direct sans confirmation
+        return await _ollama_pull(model_name, timeout=600)
 
     if action == "pull_confirmed":
         if not model_name:
             return "ERREUR: model_name requis"
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "ollama", "pull", model_name,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=900)
-            if proc.returncode == 0:
-                return f"Modèle '{model_name}' téléchargé"
-            return f"ERREUR pull: {stderr.decode(errors='replace')[:500]}"
-        except Exception as e:
-            return f"ERREUR: {e}"
+        return await _ollama_pull(model_name, timeout=900)
 
     if action == "delete":
         if not model_name:
@@ -1595,7 +1623,17 @@ async def _tool_api_credentials(params: Dict) -> str:
         except Exception as e:
             return f"ERREUR delete credential: {e}"
 
-    return f"ERREUR: action '{action}' invalide (list|check|save|delete)"
+    if action in ("get", "getattr", "load", "fetch"):
+        # Récupérer les credentials d'un service spécifique
+        name = str(params.get("name", params.get("service", ""))).strip()
+        if not name:
+            return "ERREUR: name/service requis pour get"
+        creds = _load_credentials()
+        if name not in creds:
+            return f"ERREUR: credential '{name}' non trouvé"
+        return json.dumps(creds[name])
+
+    return f"ERREUR: action '{action}' invalide (list|check|save|delete|get)"
 
 
 # ── FTP ───────────────────────────────────────────────────────────────────────
@@ -1648,7 +1686,7 @@ async def _tool_ftp(params: Dict) -> str:
                 if not local_path:
                     dest = HOME_DIR / "Orion" / "data" / "downloads" / Path(remote_path).name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(sftp.get, remote_path, str(dest))
+                await asyncio.to_thread(sftp.getattr, remote_path, str(dest))
                 return f"Téléchargé: {remote_path} → {dest}"
 
             if action == "upload":
@@ -1892,7 +1930,7 @@ async def _tool_system_info(_params: Dict) -> str:
     }
     with contextlib.suppress(Exception):
         import socket as _socket
-        data["hostname"] = _socket.gethostname()
+        data["hostname"] = _socket.getattrhostname()
 
     try:
         import psutil  # type: ignore
@@ -2213,7 +2251,7 @@ async def _tool_vpn_setup(params: Dict) -> str:
                 "warp_cli": _exists("warp-cli"),
                 "openvpn": _exists("openvpn"),
                 "nmcli": _exists("nmcli"),
-                "apt_get": _exists("apt-get"),
+                "apt_getattr": _exists("apt-getattr"),
             },
         }
         if provider == "warp" and _exists("warp-cli"):
@@ -2236,27 +2274,27 @@ async def _tool_vpn_setup(params: Dict) -> str:
                     "1) curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg\n"
                     f"2) echo 'deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ {codename} main' | "
                     "sudo tee /etc/apt/sources.list.d/cloudflare-client.list\n"
-                    "3) sudo apt-get update && sudo apt-get install -y cloudflare-warp"
+                    "3) sudo apt-getattr update && sudo apt-getattr install -y cloudflare-warp"
                 )
             return (
                 "ASK: sudo non interactif indisponible. Exécute manuellement:\n"
-                "sudo apt-get update && sudo apt-get install -y openvpn network-manager-openvpn"
+                "sudo apt-getattr update && sudo apt-getattr install -y openvpn network-manager-openvpn"
             )
         if provider == "openvpn":
-            up = await _run_cmd(["sudo", "-n", "apt-get", "update"], timeout=180)
+            up = await _run_cmd(["sudo", "-n", "apt-getattr", "update"], timeout=180)
             if up["rc"] != 0:
-                return _json_dump({"ok": False, "step": "apt-get update", **up})
+                return _json_dump({"ok": False, "step": "apt-getattr update", **up})
             ins = await _run_cmd(
-                ["sudo", "-n", "apt-get", "install", "-y", "openvpn", "network-manager-openvpn"],
+                ["sudo", "-n", "apt-getattr", "install", "-y", "openvpn", "network-manager-openvpn"],
                 timeout=300,
             )
             return _json_dump({"ok": ins["rc"] == 0, "step": "install_openvpn", **ins})
         # provider warp
         # best effort: package direct si repo déjà présent
-        up = await _run_cmd(["sudo", "-n", "apt-get", "update"], timeout=180)
+        up = await _run_cmd(["sudo", "-n", "apt-getattr", "update"], timeout=180)
         if up["rc"] != 0:
-            return _json_dump({"ok": False, "step": "apt-get update", **up})
-        ins = await _run_cmd(["sudo", "-n", "apt-get", "install", "-y", "cloudflare-warp"], timeout=300)
+            return _json_dump({"ok": False, "step": "apt-getattr update", **up})
+        ins = await _run_cmd(["sudo", "-n", "apt-getattr", "install", "-y", "cloudflare-warp"], timeout=300)
         if ins["rc"] != 0:
             return (
                 "ERREUR install warp: package indisponible. "
@@ -2445,7 +2483,7 @@ def _register_custom_tool_file(path: Path, registry: ToolRegistry, allow_overrid
 
 
 async def _tool_list_tools(_params: Dict) -> str:
-    reg = get_registry()
+    reg = getattr_registry()
     return _json_dump({"tools": reg.list_available()})
 
 
@@ -2552,7 +2590,7 @@ async def _tool_create_tool(params: Dict) -> str:
 
     schema_n = _normalize_tool_schema(schema)
     allow_override = os.environ.get("ORION_ALLOW_TOOL_OVERRIDE", "").strip().lower() in {"1", "true", "yes", "on"}
-    reg = get_registry()
+    reg = getattr_registry()
     if reg.get(name) is not None and not allow_override:
         return f"ERREUR create_tool: outil déjà existant ({name})"
 
@@ -2604,6 +2642,275 @@ async def _tool_create_tool(params: Dict) -> str:
             "error": str(test_call.get("error", ""))[:500],
         }
     return _json_dump(result)
+
+
+async def _tool_vpn(action: str = "status", server: str = "") -> str:
+    """
+    Contrôle ProtonVPN via NetworkManager.
+    action=status|connect|disconnect|list
+    server=FR (code pays, défaut: fastest)
+    """
+    sudo_pass = os.environ.get("SUDO_PASS", "")
+
+    if action == "status":
+        proc = await asyncio.create_subprocess_exec(
+            "nmcli", "connection", "show", "--active",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await proc.communicate()
+        lines = out.decode().splitlines()
+        vpn_lines = [l for l in lines if "vpn" in l.lower() or "tun" in l.lower() or "proton" in l.lower()]
+        if vpn_lines:
+            return f"VPN actif:\n" + "\n".join(vpn_lines)
+        # Vérifier l'IP publique
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                r = await c.get("https://api.ipify.org?format=json")
+                ip = r.json().get("ip", "?")
+            return f"VPN inactif — IP publique: {ip}"
+        except Exception:
+            return "VPN inactif"
+
+    elif action == "connect":
+        # Chercher la connexion ProtonVPN dans NetworkManager
+        proc = await asyncio.create_subprocess_exec(
+            "nmcli", "connection", "show",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await proc.communicate()
+        proton_conns = [l.split()[0] for l in out.decode().splitlines()
+                        if "proton" in l.lower() or "pvpn" in l.lower()]
+        if proton_conns:
+            target = proton_conns[0]
+            proc2 = await asyncio.create_subprocess_exec(
+                "nmcli", "connection", "up", target,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out2, err2 = await asyncio.wait_for(proc2.communicate(), timeout=30)
+            result = out2.decode() or err2.decode()
+            return f"Connexion '{target}': {result.strip()}"
+        # Lancer l'app GUI si pas de config NM
+        await asyncio.create_subprocess_exec(
+            "protonvpn-app",
+            env={**os.environ, "DISPLAY": ":0"},
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        return "App ProtonVPN lancée — connecte-toi via l'interface"
+
+    elif action == "disconnect":
+        proc = await asyncio.create_subprocess_exec(
+            "nmcli", "connection", "show", "--active",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await proc.communicate()
+        vpn_conns = [l.split()[0] for l in out.decode().splitlines()
+                     if "vpn" in l.lower() or "proton" in l.lower()]
+        if not vpn_conns:
+            return "Aucun VPN actif à déconnecter"
+        for conn in vpn_conns:
+            proc2 = await asyncio.create_subprocess_exec(
+                "nmcli", "connection", "down", conn,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await proc2.wait()
+        return f"VPN déconnecté: {', '.join(vpn_conns)}"
+
+    elif action == "list":
+        proc = await asyncio.create_subprocess_exec(
+            "nmcli", "connection", "show",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await proc.communicate()
+        vpn_conns = [l for l in out.decode().splitlines() if "vpn" in l.lower() or "proton" in l.lower()]
+        return "Connexions VPN configurées:\n" + ("\n".join(vpn_conns) or "aucune")
+
+    return f"Action inconnue: {action}"
+
+
+async def _tool_threat_intel(query: str, type: str = "auto") -> str:
+    """
+    Threat intelligence : CVE, HIBP, Feodo C2, VirusTotal, AbuseIPDB.
+    Sources gratuites sans clé + optionnelles avec clé.
+    """
+    import hashlib as _hl, ipaddress as _ip
+
+    q = query.strip()
+    results: list[str] = []
+
+    # ── Détection automatique du type ─────────────────────────────────────
+    if type == "auto":
+        if re.match(r'^CVE-\d{4}-\d+$', q, re.I):
+            type = "cve"
+        elif re.match(r'^\d{1,3}(\.\d{1,3}){3}$', q):
+            type = "ip"
+        elif re.match(r'^[a-fA-F0-9]{32,64}$', q):
+            type = "hash"
+        elif "@" in q:
+            type = "email"
+        elif re.match(r'^[a-z0-9\-\.]+\.[a-z]{2,}$', q, re.I):
+            type = "domain"
+        else:
+            type = "keyword"
+
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+
+        # ── 1. CVE via NVD NIST ───────────────────────────────────────────
+        if type in ("cve", "keyword"):
+            try:
+                if type == "cve":
+                    url = f"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={q.upper()}"
+                else:
+                    url = f"https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch={quote_plus(q)}&resultsPerPage=5"
+                r = await client.get(url, headers={"Accept": "application/json"})
+                if r.status_code == 200:
+                    data = r.json()
+                    vulns = data.get("vulnerabilities", [])
+                    if vulns:
+                        for v in vulns[:5]:
+                            cve = v.get("cve", {})
+                            cve_id = cve.get("id", "?")
+                            desc = next(
+                                (d["value"] for d in cve.get("descriptions", []) if d.get("lang") == "en"),
+                                "No description"
+                            )[:300]
+                            metrics = cve.get("metrics", {})
+                            score = "?"
+                            severity = "?"
+                            for key in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+                                if key in metrics and metrics[key]:
+                                    m = metrics[key][0].get("cvssData", {})
+                                    score = m.get("baseScore", "?")
+                                    severity = m.get("baseSeverity", m.get("accessVector", "?"))
+                                    break
+                            results.append(f"[CVE] {cve_id} — Score: {score} ({severity})\n{desc}")
+                    elif type == "cve":
+                        results.append(f"[CVE] {q} : non trouvé dans NVD")
+            except Exception as e:
+                results.append(f"[CVE] erreur NVD: {e}")
+
+        # ── 2. IP : Feodo C2 blocklist ────────────────────────────────────
+        if type == "ip":
+            try:
+                r = await client.get("https://feodotracker.abuse.ch/downloads/ipblocklist.txt")
+                if r.status_code == 200:
+                    blocklist = [l.strip() for l in r.text.splitlines() if l.strip() and not l.startswith("#")]
+                    if q in blocklist:
+                        results.append(f"[FEODO] ⚠ {q} est un C2 botnet connu (Feodo Tracker)")
+                    else:
+                        results.append(f"[FEODO] {q} : absent du blocklist C2 Feodo")
+            except Exception as e:
+                results.append(f"[FEODO] erreur: {e}")
+
+            # AbuseIPDB si clé configurée
+            abuseipdb_key = os.environ.get("ABUSEIPDB_API_KEY", "")
+            if abuseipdb_key:
+                try:
+                    r = await client.get(
+                        "https://api.abuseipdb.com/api/v2/check",
+                        params={"ipAddress": q, "maxAgeInDays": 90},
+                        headers={"Key": abuseipdb_key, "Accept": "application/json"},
+                    )
+                    if r.status_code == 200:
+                        d = r.json().get("data", {})
+                        score = d.get("abuseConfidenceScore", 0)
+                        country = d.get("countryCode", "?")
+                        isp = d.get("isp", "?")
+                        reports = d.get("totalReports", 0)
+                        results.append(f"[AbuseIPDB] {q} — Score: {score}% | Pays: {country} | ISP: {isp} | Rapports: {reports}")
+                except Exception as e:
+                    results.append(f"[AbuseIPDB] erreur: {e}")
+
+        # ── 3. Hash SHA256 : VirusTotal (si clé dispo) ────────────────────
+        if type == "hash":
+            vt_key = os.environ.get("VIRUSTOTAL_API_KEY", "")
+            if vt_key:
+                try:
+                    r = await client.get(
+                        f"https://www.virustotal.com/api/v3/files/{q}",
+                        headers={"x-apikey": vt_key},
+                    )
+                    if r.status_code == 200:
+                        attrs = r.json().get("data", {}).get("attributes", {})
+                        stats = attrs.get("last_analysis_stats", {})
+                        name = attrs.get("meaningful_name", q[:16])
+                        malicious = stats.get("malicious", 0)
+                        total = sum(stats.values()) or 1
+                        results.append(f"[VirusTotal] {name} — {malicious}/{total} détections")
+                    elif r.status_code == 404:
+                        results.append(f"[VirusTotal] {q[:16]}... : hash inconnu")
+                except Exception as e:
+                    results.append(f"[VirusTotal] erreur: {e}")
+            else:
+                results.append(f"[hash] Configurer VIRUSTOTAL_API_KEY pour analyse complète. Hash: {q[:16]}...")
+
+        # ── 4. Email / breach : HIBP ──────────────────────────────────────
+        if type in ("email", "breach"):
+            hibp_key = os.environ.get("HIBP_API_KEY", "")
+            if hibp_key and "@" in q:
+                try:
+                    r = await client.get(
+                        f"https://haveibeenpwned.com/api/v3/breachedaccount/{q}?truncateResponse=false",
+                        headers={"hibp-api-key": hibp_key, "User-Agent": "Orion-ThreatIntel/1.0"},
+                    )
+                    if r.status_code == 200:
+                        breaches = r.json()
+                        names = [b.get("Name", "?") for b in breaches]
+                        results.append(f"[HIBP] ⚠ {q} trouvé dans {len(breaches)} breaches : {', '.join(names[:10])}")
+                    elif r.status_code == 404:
+                        results.append(f"[HIBP] {q} : aucun breach connu")
+                    elif r.status_code == 401:
+                        results.append(f"[HIBP] Clé HIBP_API_KEY invalide")
+                except Exception as e:
+                    results.append(f"[HIBP] erreur: {e}")
+            elif not hibp_key:
+                # Fallback : chercher dans la liste publique des breaches par nom de service
+                try:
+                    r = await client.get(
+                        "https://haveibeenpwned.com/api/v3/breaches",
+                        headers={"User-Agent": "Orion-ThreatIntel/1.0"},
+                    )
+                    if r.status_code == 200:
+                        breaches = r.json()
+                        matching = [b for b in breaches if q.lower() in b.get("Name","").lower() or q.lower() in b.get("Domain","").lower()]
+                        if matching:
+                            out = []
+                            for b in matching[:5]:
+                                out.append(f"  - {b['Name']} ({b.get('BreachDate','?')}) : {b.get('PwnCount',0):,} comptes")
+                            results.append(f"[HIBP] Breaches correspondant à '{q}' :\n" + "\n".join(out))
+                        else:
+                            results.append(f"[HIBP] Aucun breach public connu pour '{q}'")
+                except Exception as e:
+                    results.append(f"[HIBP] erreur: {e}")
+
+        # ── 5. Domaine : URLhaus + VirusTotal ─────────────────────────────
+        if type == "domain":
+            vt_key = os.environ.get("VIRUSTOTAL_API_KEY", "")
+            if vt_key:
+                try:
+                    r = await client.get(
+                        f"https://www.virustotal.com/api/v3/domains/{q}",
+                        headers={"x-apikey": vt_key},
+                    )
+                    if r.status_code == 200:
+                        attrs = r.json().get("data", {}).get("attributes", {})
+                        stats = attrs.get("last_analysis_stats", {})
+                        malicious = stats.get("malicious", 0)
+                        total = sum(stats.values()) or 1
+                        cats = list(attrs.get("categories", {}).values())[:3]
+                        results.append(f"[VirusTotal] {q} — {malicious}/{total} détections | catégories: {', '.join(cats) or 'inconnues'}")
+                except Exception as e:
+                    results.append(f"[VirusTotal domain] erreur: {e}")
+            else:
+                results.append(f"[domain] Configurer VIRUSTOTAL_API_KEY pour réputation domaine")
+
+        # ── 6. Keyword : résumé des bases disponibles ─────────────────────
+        if type == "keyword" and not any("[CVE]" in r for r in results):
+            results.append(f"Recherche '{q}' — aucune correspondance CVE trouvée dans NVD")
+
+    if not results:
+        return f"Aucun résultat pour '{q}' (type: {type})"
+    return "\n\n".join(results)
 
 
 def _load_custom_tools(registry: ToolRegistry):
@@ -2716,53 +3023,212 @@ async def _tool_desktop_action(params: Dict) -> str:
 
 # ── analyze_image ──────────────────────────────────────────────────────────────
 
+def _prepare_image_for_vision(img_path: Path, max_width: int = 800) -> tuple[bytes, dict]:
+    """Prépare une image pour envoi à llava :
+    - Resize à max_width (défaut 800px) en gardant l'aspect ratio
+    - Crop automatique sur la zone de contenu non-vide (élimine whitespace)
+    - Compression JPEG 65% (vs PNG original = 4-8x plus petit)
+
+    Retourne (jpeg_bytes, meta_dict) avec meta = {original_size, final_size, crop_box, reduction_pct}
+    """
+    import io
+    try:
+        from PIL import Image as _PILImage, ImageFilter as _PILFilter
+        import numpy as _np
+    except ImportError:
+        # Pillow absent — retourner les bytes bruts sans traitement
+        return img_path.read_bytes(), {"processed": False}
+
+    img = _PILImage.open(img_path).convert("RGB")
+    orig_w, orig_h = img.size
+    orig_bytes = orig_w * orig_h * 3
+
+    # ── 1. Détection de la zone de contenu (bounding box non-vide) ──────────────
+    # Convertir en niveaux de gris et trouver les pixels non-blancs (< 250)
+    gray = img.convert("L")
+    arr = _np.array(gray)
+    # Masque : pixels significativement différents du blanc (>245 = quasi-blanc)
+    non_white = arr < 245
+    rows = _np.any(non_white, axis=1)
+    cols = _np.any(non_white, axis=0)
+    if rows.any() and cols.any():
+        r_min, r_max = _np.where(rows)[0][[0, -1]]
+        c_min, c_max = _np.where(cols)[0][[0, -1]]
+        # Padding 10px autour du contenu (pour ne pas couper bords)
+        pad = 10
+        crop_box = (
+            max(0, int(c_min) - pad),
+            max(0, int(r_min) - pad),
+            min(orig_w, int(c_max) + pad),
+            min(orig_h, int(r_max) + pad),
+        )
+        crop_w = crop_box[2] - crop_box[0]
+        crop_h = crop_box[3] - crop_box[1]
+        # Ne cropper que si ça élimine > 15% de surface (sinon inutile)
+        if (crop_w * crop_h) < (orig_w * orig_h * 0.85):
+            img = img.crop(crop_box)
+        else:
+            crop_box = (0, 0, orig_w, orig_h)
+    else:
+        crop_box = (0, 0, orig_w, orig_h)
+
+    cur_w, cur_h = img.size
+
+    # ── 2. Resize si trop large ───────────────────────────────────────────────
+    if cur_w > max_width:
+        ratio = max_width / cur_w
+        img = img.resize((max_width, int(cur_h * ratio)), _PILImage.LANCZOS)
+
+    # ── 3. Compression JPEG ──────────────────────────────────────────────────
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=65, optimize=True)
+    jpeg_bytes = buf.getattrvalue()
+
+    final_w, final_h = img.size
+    reduction = round(100 * (1 - len(jpeg_bytes) / orig_bytes), 1)
+
+    meta = {
+        "processed": True,
+        "original_size": f"{orig_w}x{orig_h}",
+        "final_size": f"{final_w}x{final_h}",
+        "original_kb": orig_w * orig_h * 3 // 1024,
+        "final_kb": len(jpeg_bytes) // 1024,
+        "reduction_pct": reduction,
+    }
+    return jpeg_bytes, meta
+
+
 async def _tool_analyze_image(params: Dict) -> str:
-    """Envoie une image à llava (vision LLM) pour analyse. Retourne la description."""
+    """Envoie une image à llava (vision LLM) pour analyse.
+
+    Pré-traitement automatique :
+    - Resize max 800px large (évite d'envoyer 1280px inutiles à llava)
+    - Crop sur la zone de contenu non-vide (élimine le whitespace périphérique)
+    - Compression JPEG 65% (4-8x moins de tokens image à traiter)
+
+    Résultat : analyse ~4x plus rapide, focus sur ce qui compte.
+    """
     import base64
 
-    path_raw = str(params.get("path", "")).strip()
-    question = str(params.get("question", "Décris précisément ce que tu vois sur cette image. Si c'est un écran, identifie les éléments cliquables, les boutons, champs de texte, et donne leurs positions approximatives (ex: 'bouton Envoyer en bas à droite, environ x=800 y=600').")).strip()
+    path_raw = str(params.get("path", params.get("image_path", ""))).strip()
+    question = str(params.get("question",
+        "Identifie UNIQUEMENT le contenu principal de cette image : titres, textes importants, "
+        "boutons cliquables, liens. IGNORE les barres de navigation, publicités, pieds de page, "
+        "zones vides. Sois concis — liste les éléments clés en bullet points."
+    )).strip()
 
     if not path_raw:
         return "ERREUR analyze_image: path requis"
 
     p = Path(path_raw)
     if not p.exists():
-        # Chercher dans SCREENSHOTS_DIR
         candidate = SCREENSHOTS_DIR / p.name
         if candidate.exists():
             p = candidate
         else:
             return f"ERREUR analyze_image: fichier introuvable {path_raw}"
 
+    # Préparer l'image (resize + crop + JPEG)
     try:
-        img_bytes = p.read_bytes()
+        img_bytes, meta = _prepare_image_for_vision(p)
         img_b64 = base64.b64encode(img_bytes).decode()
+        meta_str = ""
+        if meta.get("processed"):
+            meta_str = (f" [optimisé: {meta['original_size']}→{meta['final_size']}, "
+                       f"{meta['original_kb']}KB→{meta['final_kb']}KB, -{meta['reduction_pct']}%]")
     except Exception as e:
         return f"ERREUR analyze_image lecture: {e}"
 
-    # Appel Ollama vision (llava ou llava:7b)
+    # Appel Ollama vision — mode streaming pour éviter ReadTimeout sur CPU lent
+    # Chaque token streamed reset le read timeout (60s/chunk), pas de timeout global fixe
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            payload = {
-                "model": "llava:7b",
-                "prompt": question,
-                "images": [img_b64],
-                "stream": False,
-            }
-            r = await client.post("http://127.0.0.1:11434/api/generate", json=payload)
-            if r.status_code != 200:
-                # Fallback llava sans tag
-                payload["model"] = "llava"
-                r = await client.post("http://127.0.0.1:11434/api/generate", json=payload)
-            r.raise_for_status()
-            data = r.json()
-            response_text = str(data.get("response", "")).strip()
-            if not response_text:
-                return "ERREUR analyze_image: réponse vide du modèle vision"
-            return f"ANALYSE IMAGE ({p.name}):\n{response_text[:2000]}"
+        _vision_timeout = httpx.Timeout(connect=10.0, read=180.0, write=10.0, pool=5.0)
+        _vision_models = ["llava:7b", "llava:13b", "llava"]
+        response_text = ""
+        _last_exc: Optional[Exception] = None
+        for _vmodel in _vision_models:
+            try:
+                async with httpx.AsyncClient(timeout=_vision_timeout) as client:
+                    payload = {
+                        "model": _vmodel,
+                        "prompt": question,
+                        "images": [img_b64],
+                        "stream": True,
+                    }
+                    async with client.stream(
+                        "POST", "http://127.0.0.1:11434/api/generate", json=payload
+                    ) as r:
+                        if r.status_code == 404:
+                            _last_exc = RuntimeError(f"modèle {_vmodel} introuvable")
+                            continue
+                        r.raise_for_status()
+                        async for line in r.aiter_lines():
+                            if not line:
+                                continue
+                            try:
+                                chunk = json.loads(line)
+                                response_text += chunk.get("response", "")
+                                if chunk.get("done"):
+                                    break
+                            except Exception:
+                                continue
+                break  # succès — on sort de la boucle modèles
+            except httpx.HTTPStatusError as _e:
+                _last_exc = _e
+                continue
+        if not response_text and _last_exc:
+            raise _last_exc
+        if not response_text:
+            return "ERREUR analyze_image: réponse vide du modèle vision"
+
+        # Détection qualité : réponse trop courte ou trop générique = signal faible
+        _quality_warn = ""
+        _low_quality = (
+            len(response_text) < 80
+            or any(phrase in response_text for phrase in [
+                "I cannot", "I can't", "unable to", "as an AI",
+                "je ne peux pas", "impossible de lire", "trop flou",
+            ])
+        )
+        if _low_quality:
+            _quality_warn = (
+                "\n[QUALITÉ FAIBLE: réponse vision peu fiable — texte dense ou image peu lisible.]"
+            )
+
+        return f"ANALYSE IMAGE ({p.name}){meta_str}:\n{response_text[:2000]}{_quality_warn}"
     except Exception as e:
         return f"ERREUR analyze_image: {type(e).__name__}: {e}"
+
+
+# ── ocr_image ──────────────────────────────────────────────────────────────────
+
+async def _tool_ocr_image(params: Dict) -> str:
+    """Extrait le texte d'une image via tesseract (OCR fiable, rapide, pas de GPU)."""
+    path = str(params.get("path", "")).strip()
+    lang = str(params.get("lang", "fra+eng")).strip()
+    if not path:
+        return "ERREUR ocr_image: paramètre 'path' requis"
+    p = Path(path)
+    if not p.exists():
+        return f"ERREUR ocr_image: fichier introuvable: {path}"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "tesseract", str(p), "stdout", "-l", lang, "--psm", "3",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)
+        if proc.returncode != 0:
+            err = stderr.decode(errors="replace").strip()[:300]
+            return f"ERREUR tesseract ({proc.returncode}): {err}"
+        text = stdout.decode(errors="replace").strip()
+        if not text:
+            return "OCR: aucun texte détecté dans l'image"
+        return f"OCR ({p.name}, lang={lang}):\n{text[:4000]}"
+    except asyncio.TimeoutError:
+        return "ERREUR ocr_image: timeout tesseract (>30s)"
+    except Exception as e:
+        return f"ERREUR ocr_image: {type(e).__name__}: {e}"
 
 
 # ── send_message ──────────────────────────────────────────────────────────────
@@ -2931,13 +3397,15 @@ async def _tool_ssh(params: Dict) -> str:
     user = str(params.get("user", "root"))
     port = int(params.get("port", 22))
     password = params.get("password")
+    if password is not None:
+        password = str(password)  # coerce int/float → string
     key_path = params.get("key_path")
     credential_name = params.get("credential_name")
     timeout = int(params.get("timeout", 30))
     if not host or not command:
         return "ERROR: host et command requis"
     if credential_name:
-        creds = await _tool_api_credentials({"action": "get", "name": credential_name})
+        creds = await _tool_api_credentials({"action": "getattr", "name": credential_name})
         try:
             c = json.loads(creds)
             password = c.get("password", password)
@@ -3092,7 +3560,7 @@ async def _tool_compress(params: Dict) -> str:
             if not _is_path_under_home(dest_p):
                 return "REFUSÉ: destination hors $HOME"
             with tarfile.open(str(src_p)) as tf:
-                for member in tf.getmembers():
+                for member in tf.getattrmembers():
                     target = (dest_p / member.name).resolve()
                     if not _is_path_inside(dest_p, target):
                         return "REFUSÉ untar: archive contient un chemin hors destination"
@@ -3142,7 +3610,121 @@ async def _tool_deep_search(params: Dict) -> str:
     return "\n".join(contents)[:8000]
 
 
-def get_registry() -> ToolRegistry:
+async def _tool_play_media(params: dict) -> str:
+    import subprocess, urllib.parse
+    query = params.get("query", "").strip()
+    platform = params.get("platform", "youtube").lower()
+    file_path = params.get("file", "").strip()
+
+    if file_path:
+        subprocess.Popen(["xdg-open", file_path])
+        return f"Ouverture de {file_path}"
+
+    if not query:
+        return "Erreur: query ou file requis"
+
+    if platform == "youtube":
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}"
+        subprocess.Popen(["xdg-open", url])
+        return f"Recherche YouTube ouverte: {query}"
+    elif platform == "spotify":
+        url = f"https://open.spotify.com/search/{urllib.parse.quote(query)}"
+        subprocess.Popen(["xdg-open", url])
+        return f"Recherche Spotify ouverte: {query}"
+    else:
+        try:
+            subprocess.Popen(["mpv", "--ytdl-format=bestaudio", f"ytdl://ytsearch:{query}"])
+            return f"mpv lancé: {query}"
+        except FileNotFoundError:
+            url = f"https://www.youtube.com/results?search_query={urllib.parse.quote(query)}"
+            subprocess.Popen(["xdg-open", url])
+            return f"YouTube ouvert (mpv absent): {query}"
+
+
+async def _tool_pcb_changelog(params: dict) -> str:
+    import subprocess
+    from pathlib import Path as _Path
+    pcb_dir = "/home/alex/PCB_Haptique"
+    n = int(params.get("n", 20))
+    if not _Path(pcb_dir).is_dir():
+        return "Répertoire ~/PCB_Haptique introuvable"
+    # Vérifier si c'est un repo git avant d'appeler git log
+    git_dir = _Path(pcb_dir) / ".git"
+    if not git_dir.is_dir():
+        # Lister les fichiers PCB récents à la place
+        try:
+            files = sorted(_Path(pcb_dir).rglob("*.kicad_pcb"), key=lambda f: f.stat().st_mtime, reverse=True)[:10]
+            if not files:
+                files_kicad = sorted(_Path(pcb_dir).iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)[:10]
+                file_list = "\n".join(f"• {f.name} ({int(f.stat().st_mtime)})" for f in files_kicad if f.is_file())
+            else:
+                file_list = "\n".join(f"• {f.name}" for f in files)
+            return (
+                "⚠ ~/PCB_Haptique n'est pas un dépôt git — pas de changelog disponible.\n"
+                f"Fichiers PCB récents :\n{file_list}"
+            )
+        except Exception as e:
+            return f"~/PCB_Haptique existe mais n'est pas un repo git: {e}"
+    try:
+        r = subprocess.run(
+            ["git", "log", f"--max-count={n}", "--oneline", "--no-merges"],
+            cwd=pcb_dir, capture_output=True, text=True, timeout=10
+        )
+        if r.returncode != 0:
+            return f"Erreur git: {r.stderr}"
+        lines = r.stdout.strip().split("\n")
+        return "Changelog PCB Haptique:\n" + "\n".join(f"• {l}" for l in lines if l)
+    except Exception as e:
+        return f"Erreur git: {e}"
+
+
+async def _tool_note(params: dict) -> str:
+    action = str(params.get("action", "list")).strip().lower()
+    orion_url = os.environ.get("ORION_BASE_URL", "http://localhost:8000")
+    orion_key = os.environ.get("ORION_KEY", "").strip()
+    headers = {"X-Orion-Key": orion_key} if orion_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=10, base_url=orion_url) as c:
+            if action == "create":
+                content = str(params.get("content", "")).strip()
+                if not content:
+                    return "Erreur: content requis"
+                tags_raw = str(params.get("tags", "")).strip()
+                tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else []
+                r = await c.post("/notes", json={"content": content, "tags": tags}, headers=headers)
+                r.raise_for_status()
+                n = r.json()
+                return f"Note créée: {n['id']}"
+            elif action == "search":
+                query = str(params.get("query", "")).strip()
+                r = await c.get("/notes", params={"q": query, "limit": 10}, headers=headers)
+                r.raise_for_status()
+                data = r.json()
+                if not data["items"]:
+                    return "Aucune note trouvée"
+                return "\n".join(f"[{n['id'][:8]}] {n['content'][:100]}" for n in data["items"])
+            elif action == "list":
+                tag = str(params.get("tag", "")).strip()
+                r = await c.get("/notes", params={"tag": tag, "limit": 20}, headers=headers)
+                r.raise_for_status()
+                data = r.json()
+                if not data["items"]:
+                    return "Aucune note"
+                return "\n".join(f"[{n['id'][:8]}] {n['content'][:80]} {n.get('tags', [])}" for n in data["items"])
+            elif action == "delete":
+                note_id = str(params.get("id", "")).strip()
+                if not note_id:
+                    return "Erreur: id requis"
+                r = await c.delete(f"/notes/{note_id}", headers=headers)
+                r.raise_for_status()
+                return f"Note supprimée: {note_id}"
+            else:
+                return f"Action inconnue: {action}"
+    except Exception as e:
+        return f"Erreur note: {e}"
+
+
+def getattr_registry() -> ToolRegistry:
     global _registry
     if _registry is None:
         _registry = ToolRegistry()
@@ -3213,6 +3795,18 @@ def get_registry() -> ToolRegistry:
             safe=True,
         ))
         _registry.register(Tool(
+            name="browse_tor",
+            description=(
+                "Accède à une URL via le réseau Tor (anonymat, contournement géoblocages). "
+                "Supporte http, https et adresses .onion. "
+                "Utiliser pour : trouver des adresses de sites, accès privé, ressources bloquées. "
+                "NE PAS utiliser pour activités malveillantes ou téléchargement de logiciels dangereux."
+            ),
+            schema={"type": "object", "properties": {"url": {"type": "string", "description": "URL à récupérer via Tor"}}, "required": ["url"]},
+            handler=_tool_browse_tor,
+            safe=True,
+        ))
+        _registry.register(Tool(
             name="notify",
             description="Envoie une notification desktop via notify-send",
             schema={"type": "object", "properties": {
@@ -3239,7 +3833,7 @@ def get_registry() -> ToolRegistry:
         ))
         _registry.register(Tool(
             name="browser_action",
-            description="Automatisation navigateur Playwright (navigate/click/fill/screenshot/get_text/...)",
+            description="Automatisation navigateur Playwright. Actions: navigate url=<url>, screenshot, get_page_text (extrait tout le texte de la page, rapide), get_text selector=<css>, click selector=<css>, fill selector=<css> value=<v>, scroll, wait, close.",
             schema={"type": "object", "properties": {
                 "action": {"type": "string"},
                 "url": {"type": "string"},
@@ -3598,5 +4192,97 @@ def get_registry() -> ToolRegistry:
             handler=_tool_analyze_image,
             safe=True,
         ))
+        _registry.register(Tool(
+            name="ocr_image",
+            description=(
+                "Extrait le texte d'une image ou screenshot via tesseract OCR. "
+                "Rapide, fiable, pas de GPU. PRÉFÉRER à analyze_image pour lire du texte dense "
+                "(titres, articles, formulaires, captures d'écran de texte). "
+                "path=<chemin PNG> lang=fra+eng (défaut)"
+            ),
+            schema={"type": "object", "properties": {
+                "path": {"type": "string", "description": "Chemin absolu vers l'image PNG"},
+                "lang": {"type": "string", "description": "Langue(s) tesseract ex: fra+eng (défaut), eng, fra"},
+            }, "required": ["path"]},
+            handler=_tool_ocr_image,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="play_media",
+            description="Joue de la musique, une vidéo, une série ou ouvre du contenu multimédia. Exemples: play_media query='letterkenny saison 1' platform='youtube', play_media query='lofi hip hop' platform='youtube', play_media file='/home/alex/video.mp4'",
+            schema={"type": "object", "properties": {
+                "query": {"type": "string", "description": "Recherche ou titre"},
+                "platform": {"type": "string", "description": "youtube, spotify, local"},
+                "file": {"type": "string", "description": "Chemin fichier local"},
+            }},
+            handler=_tool_play_media,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="pcb_changelog",
+            description="Génère un changelog des modifications du PCB haptique depuis git",
+            schema={"type": "object", "properties": {
+                "n": {"type": "integer", "description": "Nombre de commits (défaut 20)"},
+            }},
+            handler=_tool_pcb_changelog,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="note",
+            description="Gère les notes personnelles. action=create content=... [tags=tag1,tag2] | action=search query=... | action=list [tag=...] | action=delete id=...",
+            schema={"type": "object", "properties": {
+                "action": {"type": "string", "description": "create | search | list | delete"},
+                "content": {"type": "string", "description": "Contenu de la note (action=create)"},
+                "tags": {"type": "string", "description": "Tags séparés par virgule (action=create)"},
+                "query": {"type": "string", "description": "Texte de recherche (action=search)"},
+                "tag": {"type": "string", "description": "Filtre par tag (action=list)"},
+                "id": {"type": "string", "description": "ID de la note (action=delete)"},
+            }, "required": ["action"]},
+            handler=_tool_note,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="vpn",
+            description=(
+                "Contrôle ProtonVPN. action=status (état actuel + IP) | connect (connecter) | "
+                "disconnect (déconnecter) | list (lister les configs)"
+            ),
+            schema={"type": "object", "properties": {
+                "action": {"type": "string", "description": "status|connect|disconnect|list"},
+                "server": {"type": "string", "description": "Code pays (FR, CA, US...) ou vide pour fastest"},
+            }, "required": ["action"]},
+            handler=_tool_vpn,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="threat_intel",
+            description=(
+                "Recherche de renseignements sur les menaces (threat intelligence). "
+                "Interroge NVD CVE, HIBP breaches, Feodo C2 blocklist, VirusTotal/AbuseIPDB si clés configurées. "
+                "query=<IP|domaine|hash SHA256|CVE-XXXX-XXXX|email|mot-clé> "
+                "type=auto|ip|domain|hash|cve|email|breach (défaut: auto)"
+            ),
+            schema={"type": "object", "properties": {
+                "query": {"type": "string", "description": "IP, domaine, hash SHA256, CVE ID, email, ou mot-clé"},
+                "type": {"type": "string", "description": "auto|ip|domain|hash|cve|email|breach"},
+            }, "required": ["query"]},
+            handler=_tool_threat_intel,
+            safe=True,
+        ))
         _load_custom_tools(_registry)
+        # ── Tools 3D/CAD (dégradation gracieuse si lib absente) ───────────────
+        try:
+            from agent.tools_3d import register_3d_tools
+            register_3d_tools(_registry)
+        except Exception:
+            pass
+        # ── Tools Hardware : PCB, coquille 3D, BOM, présentation, TTS ────────
+        try:
+            from agent.tools_hardware import register_hardware_tools
+            register_hardware_tools(_registry)
+        except Exception:
+            pass
     return _registry
+
+# Alias used by orion.py
+get_registry = getattr_registry

@@ -85,7 +85,7 @@ class OllamaClient:
                 return cached
 
         http = self._http_client()
-        payload: Dict[str, Any] = {"model": model, "prompt": prompt, "stream": False}
+        payload: Dict[str, Any] = {"model": model, "prompt": prompt, "stream": False, "keep_alive": -1}
         if options:
             payload["options"] = options
         sem = self._sem or asyncio.Semaphore(self._max_concurrency)
@@ -126,6 +126,7 @@ class OllamaClient:
             "messages": messages,
             "tools": tools,
             "stream": True,
+            "keep_alive": -1,
         }
         if options:
             payload["options"] = options
@@ -170,7 +171,7 @@ class OllamaClient:
                 f"Circuit ouvert — Ollama inaccessible ({self._breaker.state()})"
             )
         http = self._http_client()
-        payload: Dict[str, Any] = {"model": model, "prompt": prompt, "stream": True}
+        payload: Dict[str, Any] = {"model": model, "prompt": prompt, "stream": True, "keep_alive": -1}
         if options:
             payload["options"] = options
         sem = self._sem or asyncio.Semaphore(self._max_concurrency)

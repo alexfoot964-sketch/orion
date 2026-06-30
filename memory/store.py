@@ -44,7 +44,8 @@ class ConversationStore:
             self._available = False
 
     def _migrate(self):
-        assert self._conn is not None
+        if self._conn is None:
+            raise RuntimeError("ConversationStore: connexion SQLite non initialisée")
         self._conn.executescript("""
             CREATE TABLE IF NOT EXISTS exchanges (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,

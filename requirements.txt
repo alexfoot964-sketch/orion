@@ -31,6 +31,7 @@ weasyprint
 # ─── Réseau & protocoles ──────────────────────────────────────────────────────
 paramiko          # SSH / SFTP
 python-binance>=1.0.19
+ddgs              # DuckDuckGo search (web_search tool)
 
 # ─── Sécurité & credentials ───────────────────────────────────────────────────
 cryptography      # Fernet encryption pour api_credentials
@@ -38,6 +39,14 @@ cryptography      # Fernet encryption pour api_credentials
 # ─── Utilitaires système ──────────────────────────────────────────────────────
 psutil
 dateparser
+
+# ─── 3D / CAD ─────────────────────────────────────────────────────────────────
+# Installation : pip install build123d trimesh sdf-py numpy-stl
+# Système      : sudo apt-get install -y blender xvfb libgl1-mesa-glx libglu1-mesa
+build123d>=0.8.0       # CAD paramétrique (nécessite wheel OCP ~500 Mo)
+sdf-py>=0.0.6          # Modélisation SDF organique (fogleman/sdf)
+trimesh>=4.4.0         # Validation maillage STL/OBJ
+numpy-stl>=3.0.0       # IO STL bas niveau (dépendance trimesh)
 
 # ─── Tests ─────────────────────────────────────────────────────────────────────
 pytest==9.0.3

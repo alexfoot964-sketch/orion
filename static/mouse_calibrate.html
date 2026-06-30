@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Calibration souris — Orion</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: #0d0f14;
+  color: #e0e6f0;
+  font-family: 'Segoe UI', system-ui, sans-serif;
+  height: 100vh;
+  overflow: hidden;
+  user-select: none;
+}
+
+#arena {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  cursor: crosshair;
+}
+
+/* Target */
+.target {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #4af, #0af 60%, #07f);
+  box-shadow: 0 0 20px #0af8, 0 0 60px #0af3;
+  transform: translate(-50%, -50%);
+  transition: transform 0.08s ease;
+  cursor: crosshair;
+}
+.target.pulse { animation: pulse 0.6s ease-out; }
+@keyframes pulse {
+  0%   { box-shadow: 0 0 20px #4f8, 0 0 60px #4f8; transform: translate(-50%,-50%) scale(1.3); }
+  100% { box-shadow: 0 0 20px #0af8, 0 0 60px #0af3; transform: translate(-50%,-50%) scale(1); }
+}
+.target.miss { animation: miss 0.3s ease-out; }
+@keyframes miss {
+  0%   { box-shadow: 0 0 40px #f448; transform: translate(-50%,-50%) scale(0.85); }
+  100% { box-shadow: 0 0 20px #0af8; transform: translate(-50%,-50%) scale(1); }
+}
+
+/* HUD */
+#hud {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 24px;
+  background: #0d0f14cc;
+  border-bottom: 1px solid #2a3050;
+  backdrop-filter: blur(8px);
+  z-index: 10;
+  pointer-events: none;
+}
+#hud .stat { text-align: center; }
+#hud .stat .val { font-size: 1.5rem; font-weight: 700; color: #4af; }
+#hud .stat .lbl { font-size: 0.7rem; color: #8899bb; text-transform: uppercase; letter-spacing: 1px; }
+
+#progress-bar {
+  position: fixed;
+  top: 58px; left: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #0af, #4af);
+  transition: width 0.3s ease;
+  z-index: 10;
+}
+
+/* Phase panels */
+#panel {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  background: #0d0f14ee;
+  z-index: 20;
+}
+#panel h1 { font-size: 2rem; font-weight: 700; color: #4af; }
+#panel p  { font-size: 1rem; color: #8899bb; max-width: 480px; text-align: center; line-height: 1.6; }
+#panel .sub { font-size: 0.85rem; color: #556; }
+
+.btn {
+  padding: 14px 40px;
+  border: none;
+  border-radius: 50px;
+  background: linear-gradient(135deg, #1a6ef5, #0af);
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  letter-spacing: 0.5px;
+  transition: opacity 0.15s, transform 0.1s;
+  pointer-events: all;
+}
+.btn:hover { opacity: 0.88; transform: scale(1.03); }
+.btn.secondary {
+  background: #1a2240;
+  border: 1px solid #2a3a60;
+  color: #8899bb;
+}
+
+/* Results */
+#results {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  width: 100%;
+  max-width: 500px;
+}
+.result-card {
+  background: #141828;
+  border: 1px solid #2a3050;
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+}
+.result-card .rval { font-size: 1.8rem; font-weight: 700; }
+.result-card .rlbl { font-size: 0.75rem; color: #8899bb; text-transform: uppercase; margin-top: 4px; }
+.good  { color: #4f8; }
+.ok    { color: #fa4; }
+.bad   { color: #f44; }
+
+/* Smart indicator */
+#smart-badge {
+  position: fixed;
+  bottom: 20px; right: 20px;
+  background: #141828;
+  border: 1px solid #2a3050;
+  border-radius: 50px;
+  padding: 8px 18px;
+  font-size: 0.8rem;
+  color: #8899bb;
+  z-index: 10;
+  transition: all 0.3s;
+}
+#smart-badge.active { border-color: #4af; color: #4af; }
+
+/* Click burst */
+.burst {
+  position: absolute;
+  width: 60px; height: 60px;
+  border-radius: 50%;
+  transform: translate(-50%,-50%) scale(0);
+  pointer-events: none;
+  animation: burst 0.4s ease-out forwards;
+}
+@keyframes burst {
+  0%   { transform: translate(-50%,-50%) scale(0); opacity: 1; }
+  100% { transform: translate(-50%,-50%) scale(2.5); opacity: 0; }
+}
+</style>
+</head>
+<body>
+
+<!-- HUD -->
+<div id="hud">
+  <div class="stat"><div class="val" id="h-score">0</div><div class="lbl">Score</div></div>
+  <div class="stat"><div class="val" id="h-hits">0/0</div><div class="lbl">Précision</div></div>
+  <div class="stat"><div class="val" id="h-time">—</div><div class="lbl">Temps moy.</div></div>
+  <div class="stat"><div class="val" id="h-speed">—</div><div class="lbl">Vitesse</div></div>
+</div>
+<div id="progress-bar" style="width:0%"></div>
+<div id="arena"></div>
+<div id="smart-badge">Mode adaptatif : OFF</div>
+
+<!-- Start panel -->
+<div id="panel">
+  <h1>Calibration Souris</h1>
+  <p>Clique sur les cercles bleus le plus vite et précisément possible.<br>
+     Le test adapte automatiquement la souris à ton style.</p>
+  <p class="sub">30 cibles • ~60 secondes</p>
+  <div style="display:flex;gap:12px;margin-top:8px">
+    <button class="btn" onclick="startTest('normal')">Commencer</button>
+    <button class="btn secondary" onclick="startTest('pro')">Mode pro (50 cibles)</button>
+  </div>
+</div>
+
+<script>
+const ORION_KEY = localStorage.getItem('orion_key') || '';
+const API = (path, body) => fetch(path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Orion-Key': ORION_KEY },
+  body: JSON.stringify(body)
+}).then(r => r.json());
+
+// ── State ──────────────────────────────────────────────────────────────────
+let phase = 'idle';
+let targets = 0, maxTargets = 30;
+let hits = 0, misses = 0;
+let times = [];       // ms per hit
+let speeds = [];      // pixels/ms
+let overshoots = 0;
+let lastTarget = null;
+let targetTime = 0;
+let mouseX = 0, mouseY = 0;
+let adaptiveEnabled = false;
+let clickHistory = [];  // {dx,dy,dt,hit} for ML
+
+const arena = document.getElementById('arena');
+const panel = document.getElementById('panel');
+
+// ── Mouse tracking ─────────────────────────────────────────────────────────
+document.addEventListener('mousemove', e => {
+  mouseX = e.clientX;
+  mouseY = e.clientY;
+});
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+const rand = (a, b) => Math.random() * (b - a) + a;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const avgArr = arr => arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : 0;
+const pct = (arr, p) => {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a,b)=>a-b);
+  return s[Math.floor(s.length * p / 100)];
+};
+
+function burst(x, y, color='#0af') {
+  const el = document.createElement('div');
+  el.className = 'burst';
+  el.style.cssText = `left:${x}px;top:${y}px;background:${color}44;border:2px solid ${color};`;
+  arena.appendChild(el);
+  setTimeout(()=>el.remove(), 400);
+}
+
+// ── Test phases ────────────────────────────────────────────────────────────
+function startTest(mode) {
+  maxTargets = mode === 'pro' ? 50 : 30;
+  targets = hits = misses = overshoots = 0;
+  times = []; speeds = []; clickHistory = [];
+  panel.style.display = 'none';
+  phase = 'test';
+  nextTarget();
+}
+
+function nextTarget() {
+  // Remove old target
+  document.querySelector('.target')?.remove();
+  if (targets >= maxTargets) { endTest(); return; }
+
+  // Target size: varies based on progress (harder as you go)
+  const progress = targets / maxTargets;
+  // Also adapt based on accuracy so far
+  const acc = hits / Math.max(1, hits + misses);
+  let minSize = 20, maxSize = 80;
+  if (acc > 0.85) { minSize = 16; maxSize = 55; }  // doing great → harder
+  if (acc < 0.60) { minSize = 30; maxSize = 90; }  // struggling → easier
+
+  const size = rand(minSize, maxSize);
+  const margin = size + 60;
+  const x = rand(margin, window.innerWidth - margin);
+  const y = rand(margin + 70, window.innerHeight - margin);
+
+  const t = document.createElement('div');
+  t.className = 'target';
+  t.style.cssText = `width:${size}px;height:${size}px;left:${x}px;top:${y}px`;
+  t.dataset.x = x; t.dataset.y = y; t.dataset.r = size / 2;
+  arena.appendChild(t);
+
+  lastTarget = { x, y, r: size / 2 };
+  targetTime = performance.now();
+  targets++;
+
+  // Progress
+  document.getElementById('progress-bar').style.width = (targets / maxTargets * 100) + '%';
+  document.getElementById('h-hits').textContent = `${hits}/${targets-1}`;
+}
+
+arena.addEventListener('click', e => {
+  if (phase !== 'test') return;
+  const t = document.querySelector('.target');
+  if (!t) return;
+
+  const tx = parseFloat(t.dataset.x), ty = parseFloat(t.dataset.y);
+  const tr = parseFloat(t.dataset.r);
+  const dx = e.clientX - tx, dy = e.clientY - ty;
+  const dist = Math.sqrt(dx*dx + dy*dy);
+  const dt = performance.now() - targetTime;
+
+  const hit = dist <= tr * 1.1;
+
+  // Distance from previous target for speed calc
+  if (lastTarget) {
+    const prevEl = document.querySelector('.target');
+    if (prevEl) {
+      speeds.push(dist / Math.max(1, dt));
+    }
+  }
+
+  clickHistory.push({ dx, dy, dist, dt, tr, hit, speed: dist/dt });
+
+  if (hit) {
+    hits++;
+    times.push(dt);
+    burst(e.clientX, e.clientY, '#4af');
+    t.classList.add('pulse');
+    score();
+    setTimeout(nextTarget, 80);
+  } else {
+    misses++;
+    overshoots += dist > tr ? 1 : 0;
+    burst(e.clientX, e.clientY, '#f44');
+    t.classList.add('miss');
+    updateHUD();
+  }
+});
+
+function score() {
+  const acc = hits / (hits + misses);
+  const avgTime = avgArr(times);
+  const s = Math.round(acc * 1000 + (hits * 500 / Math.max(avgTime, 200)));
+  document.getElementById('h-score').textContent = s;
+  document.getElementById('h-hits').textContent = `${hits}/${hits+misses}`;
+  document.getElementById('h-time').textContent = avgTime > 0 ? Math.round(avgTime) + 'ms' : '—';
+  document.getElementById('h-speed').textContent = speeds.length ? (avgArr(speeds)*1000).toFixed(1)+'px/s' : '—';
+}
+function updateHUD() {
+  document.getElementById('h-hits').textContent = `${hits}/${hits+misses}`;
+}
+
+// ── End + Analysis ─────────────────────────────────────────────────────────
+function endTest() {
+  phase = 'results';
+  document.querySelector('.target')?.remove();
+
+  const acc = hits / (hits + misses);
+  const avgTime = avgArr(times);
+  const p50Time = pct(times, 50);
+  const p90Time = pct(times, 90);
+  const avgSpeed = avgArr(speeds);
+  const consistency = times.length > 1
+    ? 1 - (Math.max(...times) - Math.min(...times)) / Math.max(...times)
+    : 1;
+
+  // ── Compute optimal settings ──────────────────────────────────────────
+  // Speed: fast reaction + good accuracy → flat high; slow → adaptive high
+  let optSpeed, optProfile;
+
+  if (avgTime < 300 && acc > 0.80) {
+    // Fast and precise: flat profile, medium-high speed
+    optProfile = 'flat';
+    optSpeed = clamp(0.4 + (1 - acc) * 0.4, 0.2, 0.8);
+  } else if (avgTime < 500 && acc > 0.65) {
+    // Medium: adaptive
+    optProfile = 'adaptive';
+    optSpeed = clamp(0.3 + (1 - acc) * 0.6, 0.1, 0.8);
+  } else {
+    // Slow or imprecise: adaptive with more boost for big movements
+    optProfile = 'adaptive';
+    optSpeed = clamp(0.5 + (1 - acc) * 0.4, 0.3, 0.9);
+  }
+
+  // Color helpers
+  const col = (v, good, ok) => v >= good ? 'good' : v >= ok ? 'ok' : 'bad';
+
+  // ── Render results ─────────────────────────────────────────────────────
+  const totalScore = Math.round(acc * 1000 + hits * 500 / Math.max(avgTime, 200));
+  const grade = totalScore > 1400 ? 'A+' : totalScore > 1100 ? 'A' : totalScore > 800 ? 'B' : totalScore > 500 ? 'C' : 'D';
+
+  panel.innerHTML = `
+    <h1>Résultats</h1>
+    <div id="results">
+      <div class="result-card">
+        <div class="rval ${col(acc, 0.85, 0.65)}">${Math.round(acc*100)}%</div>
+        <div class="rlbl">Précision</div>
+      </div>
+      <div class="result-card">
+        <div class="rval ${col(1 - avgTime/1000, 0.7, 0.4)}">${Math.round(avgTime)}ms</div>
+        <div class="rlbl">Temps moyen</div>
+      </div>
+      <div class="result-card">
+        <div class="rval ${col(consistency, 0.7, 0.4)}">${Math.round(consistency*100)}%</div>
+        <div class="rlbl">Régularité</div>
+      </div>
+      <div class="result-card">
+        <div class="rval" style="color:#facc15">${grade}</div>
+        <div class="rlbl">Score: ${totalScore}</div>
+      </div>
+    </div>
+    <div style="background:#141828;border:1px solid #2a3050;border-radius:12px;padding:16px 24px;text-align:center;margin-top:4px">
+      <div style="font-size:0.8rem;color:#8899bb;margin-bottom:8px">RÉGLAGES OPTIMAUX CALCULÉS</div>
+      <div style="font-size:1.1rem;font-weight:600;color:#4af">
+        Profil <strong>${optProfile}</strong> — Vitesse <strong>${optSpeed.toFixed(2)}</strong>
+      </div>
+    </div>
+    <div style="display:flex;gap:12px;margin-top:4px;flex-wrap:wrap;justify-content:center">
+      <button class="btn" onclick="applySettings('${optProfile}', ${optSpeed})">
+        Appliquer ces réglages
+      </button>
+      <button class="btn secondary" onclick="enableSmart()">
+        Activer mode adaptatif
+      </button>
+      <button class="btn secondary" onclick="location.reload()">
+        Refaire le test
+      </button>
+    </div>
+  `;
+  panel.style.display = 'flex';
+
+  document.getElementById('h-score').textContent = totalScore;
+  document.getElementById('h-hits').textContent = `${hits}/${hits+misses}`;
+  document.getElementById('h-time').textContent = Math.round(avgTime) + 'ms';
+}
+
+// ── Apply settings via API ─────────────────────────────────────────────────
+async function applySettings(profile, speed) {
+  try {
+    const r = await API('/mouse/settings', { profile, speed });
+    const btn = event.target;
+    if (r.ok) {
+      btn.textContent = 'Appliqué !';
+      btn.style.background = 'linear-gradient(135deg,#0a8,#4f8)';
+    } else {
+      btn.textContent = 'Erreur: ' + (r.error || '?');
+    }
+  } catch(e) {
+    alert('Erreur API: ' + e.message);
+  }
+}
+
+async function enableSmart() {
+  try {
+    const r = await API('/mouse/smart', { enabled: true });
+    const badge = document.getElementById('smart-badge');
+    badge.textContent = 'Mode adaptatif : ON';
+    badge.classList.add('active');
+    event.target.textContent = 'Mode adaptatif actif';
+    event.target.style.background = 'linear-gradient(135deg,#0a8,#4f8)';
+  } catch(e) {
+    alert('Erreur: ' + e.message);
+  }
+}
+</script>
+</body>
+</html>

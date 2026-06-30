@@ -30,7 +30,8 @@ class CircuitBreaker:
 
     def record_failure(self) -> None:
         self._failures += 1
-        if self._failures >= self.fail_threshold and self._opened_at is None:
+        if self._failures >= self.fail_threshold:
+            # Ré-ouvre (ou maintient ouvert) à chaque seuil — couvre aussi half-open → open
             self._opened_at = time.monotonic()
 
     def state(self) -> str:

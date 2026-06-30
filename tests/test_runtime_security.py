@@ -138,10 +138,8 @@ def test_router_dynamic_weights_influence_and_persist(monkeypatch, tmp_path):
         json.dumps({"weights": {"a": 0.7, "b": 1.4}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(orion_mod, "ROUTING_WEIGHTS_FILE", weights_path)
-
     cfg = orion_mod.OrionConfig(cfg_path)
-    r = orion_mod.QueryRouter(cfg)
+    r = orion_mod.QueryRouter(cfg, weights_file=weights_path)
     picked = r.classify("hello")
     assert picked.model_key == "b"
 

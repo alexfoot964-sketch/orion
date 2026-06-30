@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>*{margin:0}body{background:#000}</style></head>
+<body>
+<script type="module">
+import * as THREE from '/assets/three.module.js';
+import {OrbitControls} from '/assets/OrbitControls.js';
+
+const r = new THREE.WebGLRenderer({antialias:true});
+r.setSize(innerWidth, innerHeight);
+document.body.appendChild(r.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111111);
+const cam = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 1000);
+cam.position.set(0, 2, 5);
+
+const ctrl = new OrbitControls(cam, r.domElement);
+scene.add(new THREE.AmbientLight(0xffffff, 1));
+const light = new THREE.DirectionalLight(0xffffff, 2);
+light.position.set(5,10,5); scene.add(light);
+
+const box = new THREE.Mesh(
+  new THREE.BoxGeometry(1,1,1),
+  new THREE.MeshPhongMaterial({color:0x00e676})
+);
+scene.add(box);
+
+(function loop(){
+  requestAnimationFrame(loop);
+  box.rotation.y += 0.01;
+  ctrl.update();
+  r.render(scene, cam);
+})();
+</script>
+</body></html>

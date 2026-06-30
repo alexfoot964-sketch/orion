@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orion — Design Live</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<style>
+:root{
+  --bg0:#090d13;--bg1:#101827;--bg2:#172033;--bg3:#1e2b44;
+  --border:#24324a;--border2:#324767;
+  --fg:#e5ecff;--fg2:#b1bfd8;--fg3:#7988a5;
+  --mint:#2de2b4;--mint2:#19b48f;--mint3:#8ff5dc;
+  --amber:#ffcb70;--red:#ff6d7a;--blue:#7cc6ff;--purple:#9ec7ff;
+  --font:'IBM Plex Sans','Space Grotesk','Segoe UI',sans-serif;
+  --mono:'JetBrains Mono','Fira Code',monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg0);color:var(--fg);font-family:var(--font);font-size:13px;overflow:hidden}
+
+/* ── Layout 3 colonnes ── */
+#root{display:grid;grid-template-rows:50px 1fr;grid-template-columns:280px 1fr 300px;height:100vh}
+
+/* Header full-width */
+#hdr{
+  grid-column:1/-1;
+  display:flex;align-items:center;gap:14px;padding:0 20px;
+  border-bottom:1px solid var(--border);
+  background:rgba(16,24,39,.95);backdrop-filter:blur(10px);
+}
+#logo{color:var(--mint);font-size:16px;font-weight:700;letter-spacing:3px;text-shadow:0 0 20px rgba(45,226,180,.3)}
+#hdr-title{color:var(--fg2);font-size:12px;flex:1}
+.hbtn{padding:5px 14px;border-radius:6px;border:1px solid var(--border2);background:transparent;color:var(--fg2);cursor:pointer;font-size:11px;transition:all .2s}
+.hbtn:hover{border-color:var(--mint);color:var(--mint)}
+.hbtn.active{border-color:var(--mint);color:var(--mint);background:rgba(45,226,180,.08)}
+
+/* ── Left panel : chat / prompt ── */
+#left{
+  border-right:1px solid var(--border);background:var(--bg1);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+#left-title{padding:12px 14px 8px;font-size:10px;color:var(--fg3);letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid var(--border);flex-shrink:0}
+#prompt-input{
+  flex:1;background:transparent;border:none;outline:none;
+  color:var(--fg);font-family:var(--mono);font-size:12px;
+  padding:14px;resize:none;line-height:1.7;
+}
+#prompt-input::placeholder{color:var(--fg3)}
+#left-bottom{padding:10px 14px;border-top:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:8px}
+.preset-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.preset-btn{
+  padding:6px 8px;border-radius:6px;border:1px solid var(--border2);
+  background:var(--bg2);color:var(--fg2);cursor:pointer;font-size:10px;
+  text-align:left;transition:all .2s;line-height:1.4;
+}
+.preset-btn:hover{border-color:var(--mint);color:var(--mint);background:rgba(45,226,180,.06)}
+#send-btn{
+  width:100%;padding:9px;border-radius:8px;border:none;
+  background:var(--mint);color:#090d13;font-weight:700;font-size:12px;
+  cursor:pointer;transition:background .2s;
+}
+#send-btn:hover{background:var(--mint2)}
+#send-btn:disabled{background:var(--bg3);color:var(--fg3);cursor:default}
+
+/* ── Center : 3D Viewer ── */
+#center{position:relative;overflow:hidden}
+#three-canvas{width:100%;height:100%;display:block}
+
+/* ── 3D Overlay ── */
+#view-controls{
+  position:absolute;top:10px;left:10px;
+  display:flex;gap:6px;
+}
+.vbtn{padding:4px 10px;border-radius:5px;border:1px solid var(--border2);background:rgba(16,24,39,.85);color:var(--fg2);cursor:pointer;font-size:11px;transition:all .2s}
+.vbtn:hover,.vbtn.active{border-color:var(--mint);color:var(--mint)}
+
+#status-bar{
+  position:absolute;bottom:0;left:0;right:0;
+  background:linear-gradient(0deg,rgba(9,13,19,.97) 0%,rgba(9,13,19,.7) 60%,transparent 100%);
+  padding:16px 18px 14px;
+}
+#status-title{font-size:16px;font-weight:700;color:var(--fg);margin-bottom:4px}
+#status-desc{font-size:11px;color:var(--fg2);line-height:1.6;max-width:600px}
+#progress-bar-wrap{margin-top:10px;height:3px;background:var(--border);border-radius:2px;overflow:hidden}
+#progress-bar{height:100%;background:var(--mint);width:0;transition:width .4s ease;border-radius:2px}
+
+/* Loader */
+#loader{
+  position:absolute;inset:0;background:var(--bg0);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;
+  z-index:20;
+}
+#loader-ring{width:44px;height:44px;border-radius:50%;border:3px solid var(--border2);border-top-color:var(--mint);animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#loader-txt{color:var(--fg3);font-size:12px}
+#loader.hidden{display:none}
+
+/* Step indicator */
+#steps{
+  position:absolute;top:10px;right:10px;
+  display:flex;flex-direction:column;gap:4px;
+  background:rgba(16,24,39,.88);border:1px solid var(--border);
+  border-radius:8px;padding:10px 12px;
+  max-width:200px;z-index:10;
+}
+.step{display:flex;align-items:center;gap:7px;font-size:10px;color:var(--fg3);transition:all .3s}
+.step.active{color:var(--mint)}
+.step.done{color:var(--fg2)}
+.step-dot{width:7px;height:7px;border-radius:50%;background:var(--border2);flex-shrink:0;transition:all .3s}
+.step.active .step-dot{background:var(--mint);box-shadow:0 0 8px rgba(45,226,180,.6)}
+.step.done .step-dot{background:var(--fg3)}
+
+/* ── Right panel : log + artefacts ── */
+#right{
+  border-left:1px solid var(--border);background:var(--bg1);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+#right-tabs{display:flex;border-bottom:1px solid var(--border);flex-shrink:0}
+.rtab{
+  flex:1;padding:10px 8px;font-size:11px;color:var(--fg3);cursor:pointer;
+  text-align:center;border-bottom:2px solid transparent;transition:all .2s;
+}
+.rtab.active{color:var(--mint);border-bottom-color:var(--mint)}
+.rtab:hover{color:var(--fg2)}
+.rpanel{flex:1;overflow-y:auto;padding:10px 12px;display:none}
+.rpanel.active{display:block}
+
+/* Log */
+#log{font-family:var(--mono);font-size:11px;line-height:1.8;color:var(--fg3)}
+.log-line{padding:1px 0}
+.log-ok{color:var(--mint)}.log-err{color:var(--red)}.log-warn{color:var(--amber)}
+.log-info{color:var(--blue)}.log-step{color:var(--purple);font-weight:600}
+
+/* Artifacts */
+.artifact-card{
+  padding:10px 12px;border-radius:8px;border:1px solid var(--border2);
+  background:var(--bg2);margin-bottom:8px;
+}
+.artifact-card h4{font-size:11px;color:var(--fg);margin-bottom:4px}
+.artifact-card p{font-size:10px;color:var(--fg3);margin-bottom:6px}
+.artifact-card a{
+  display:inline-block;padding:4px 10px;border-radius:5px;
+  background:var(--mint);color:#090d13;font-weight:700;font-size:10px;
+  text-decoration:none;
+}
+.artifact-card a:hover{background:var(--mint2)}
+
+/* BOM table */
+#bom-table{width:100%;border-collapse:collapse;font-size:10px}
+#bom-table th{text-align:left;color:var(--fg3);padding:4px 6px;border-bottom:1px solid var(--border);font-weight:600}
+#bom-table td{padding:4px 6px;border-bottom:1px solid var(--border)}
+#bom-table tr:hover td{background:var(--bg2)}
+
+/* Model selector */
+#model-pills{display:flex;flex-wrap:wrap;gap:5px;padding:8px 12px;border-bottom:1px solid var(--border);flex-shrink:0}
+.mpill{
+  padding:3px 10px;border-radius:20px;border:1px solid var(--border2);
+  font-size:10px;color:var(--fg3);cursor:pointer;transition:all .2s;background:var(--bg2);
+}
+.mpill:hover,.mpill.active{border-color:var(--mint);color:var(--mint);background:rgba(45,226,180,.07)}
+
+/* Voice indicator */
+#voice-fab{
+  position:absolute;bottom:70px;right:14px;
+  width:40px;height:40px;border-radius:50%;
+  background:var(--bg2);border:1px solid var(--border2);
+  display:flex;align-items:center;justify-content:center;
+  cursor:pointer;font-size:18px;transition:all .2s;
+}
+#voice-fab:hover{border-color:var(--mint);transform:scale(1.1)}
+#voice-fab.speaking{border-color:var(--mint);box-shadow:0 0 15px rgba(45,226,180,.4);animation:pulse 1.5s ease-in-out infinite}
+@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
+</style>
+</head>
+<body>
+<div id="root">
+
+<!-- Header -->
+<div id="hdr">
+  <div id="logo">ORION</div>
+  <div id="hdr-title">Design Live — Conception Hardware Temps Réel</div>
+  <button class="hbtn" id="btn-voice" onclick="toggleVoice()">🔊</button>
+  <button class="hbtn" onclick="location.href='/presentation'">📐 Haptique</button>
+  <button class="hbtn" onclick="location.href='/'">← Orion</button>
+</div>
+
+<!-- Left: Prompt -->
+<div id="left">
+  <div id="left-title">Prompt Hardware</div>
+  <textarea id="prompt-input" placeholder="Décris le projet hardware à concevoir...
+
+Ex: Stimulateur clitoridien ESP32-S3, LRA + ERM + voice coil, LiPo 2000mAh, USB-C waterproof IPX7, PCB 120×38mm 2 couches, coquille PA12 SLS...
+
+Orion va générer le PCB, la coquille 3D et la présentation en temps réel."></textarea>
+  <div id="left-bottom">
+    <div class="preset-grid">
+      <button class="preset-btn" onclick="setPreset('haptic')">🎯 Stimulateur Haptique ESP32-S3</button>
+      <button class="preset-btn" onclick="setPreset('wearable')">⌚ Wearable BLE NRF52840</button>
+      <button class="preset-btn" onclick="setPreset('audio')">🎵 Module Audio I2S MAX98357A</button>
+      <button class="preset-btn" onclick="setPreset('power')">⚡ Power bank USB-C 10000mAh</button>
+    </div>
+    <button id="send-btn" onclick="startDesign()">⚡ Lancer la conception</button>
+  </div>
+</div>
+
+<!-- Center: 3D Viewer -->
+<div id="center">
+  <div id="loader">
+    <div id="loader-ring"></div>
+    <div id="loader-txt">En attente d'un projet...</div>
+  </div>
+
+  <canvas id="three-canvas"></canvas>
+
+  <!-- View controls -->
+  <div id="view-controls">
+    <button class="vbtn active" onclick="setView('persp')">3D</button>
+    <button class="vbtn" onclick="setView('top')">Dessus</button>
+    <button class="vbtn" onclick="setView('front')">Face</button>
+    <button class="vbtn" onclick="setView('side')">Côté</button>
+    <button class="vbtn" onclick="resetView()">↺</button>
+  </div>
+
+  <!-- Model pills -->
+  <div id="model-pills" style="position:absolute;top:46px;left:0;right:0;background:rgba(16,24,39,.85)"></div>
+
+  <!-- Steps -->
+  <div id="steps" style="display:none">
+    <div class="step" id="step-pcb"><div class="step-dot"></div>PCB Design</div>
+    <div class="step" id="step-gerber"><div class="step-dot"></div>Gerbers</div>
+    <div class="step" id="step-3d"><div class="step-dot"></div>Coquille 3D</div>
+    <div class="step" id="step-bom"><div class="step-dot"></div>BOM / Coût</div>
+    <div class="step" id="step-pres"><div class="step-dot"></div>Présentation</div>
+  </div>
+
+  <!-- Status -->
+  <div id="status-bar" style="display:none">
+    <div id="status-title"></div>
+    <div id="status-desc"></div>
+    <div id="progress-bar-wrap"><div id="progress-bar"></div></div>
+  </div>
+
+  <!-- Voice FAB -->
+  <div id="voice-fab" onclick="toggleVoice()">🔊</div>
+</div>
+
+<!-- Right: Log + Artifacts -->
+<div id="right">
+  <div id="right-tabs">
+    <div class="rtab active" onclick="showTab('log')">Journal</div>
+    <div class="rtab" onclick="showTab('artifacts')">Fichiers</div>
+    <div class="rtab" onclick="showTab('bom')">BOM</div>
+  </div>
+  <div class="rpanel active" id="panel-log">
+    <div id="log"><div class="log-line log-info">🟦 Prêt. Entrez un projet et cliquez sur Lancer.</div></div>
+  </div>
+  <div class="rpanel" id="panel-artifacts">
+    <div id="artifacts-list"><div style="color:var(--fg3);font-size:11px;padding:10px 0">Aucun fichier généré.</div></div>
+  </div>
+  <div class="rpanel" id="panel-bom">
+    <div id="bom-content"><div style="color:var(--fg3);font-size:11px;padding:10px 0">BOM disponible après conception.</div></div>
+  </div>
+</div>
+
+</div>
+
+<script src="/assets/three.min.js"></script>
+<script>
+// ── Three.js ──────────────────────────────────────────────────────────────────
+let scene, camera, renderer, model = null, animFrame, placeholder = null;
+let rX = 0.4, rY = 0.5, drag = false, pm = {x:0,y:0};
+const loadedSTL = {};
+let currentView = 'persp';
+
+function initThree() {
+  const canvas = document.getElementById("three-canvas");
+  const center = document.getElementById("center");
+  const loaderDiv = document.getElementById("loader");
+
+  // 1. Vérifier WebGL avant tout
+  const testGL = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+  if (!testGL) {
+    loaderDiv.innerHTML = `
+      <div style="color:#ff6d7a;font-size:15px;font-weight:700;margin-bottom:8px">WebGL non disponible</div>
+      <p style="color:#b1bfd8;font-size:12px;text-align:center;line-height:1.8">
+        Activez l'accélération matérielle dans Brave :<br>
+        <b style="color:#2de2b4">Paramètres → Système → Accélération matérielle</b>
+      </p>`;
+    return;
+  }
+
+  // 2. Créer renderer avec gestion d'erreur
+  try {
+    renderer = new THREE.WebGLRenderer({canvas, antialias:true, alpha:false,
+      powerPreference:"default", failIfMajorPerformanceCaveat:false});
+  } catch(e) {
+    loaderDiv.innerHTML = `<div style="color:#ff6d7a;font-size:13px">Erreur WebGL: ${e.message}</div>`;
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setClearColor(0x0f1929, 1);   // fond visible (pas near-black)
+  renderer.shadowMap.enabled = true;
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(45, 1, 0.1, 2000);
+
+  // Lumières — plus vives
+  scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+  const d1 = new THREE.DirectionalLight(0xffffff, 1.5); d1.position.set(100,200,150); d1.castShadow=true; scene.add(d1);
+  const d2 = new THREE.DirectionalLight(0x88aaff, 0.6); d2.position.set(-80,-50,-80); scene.add(d2);
+  const pt = new THREE.PointLight(0x2de2b4, 1.0, 600); pt.position.set(0,100,80); scene.add(pt);
+
+  // Grille visible
+  const grid = new THREE.GridHelper(400, 40, 0x445566, 0x334455); grid.position.y = -60; scene.add(grid);
+  // Axes XYZ
+  const axes = new THREE.AxesHelper(50); axes.position.y = -60; scene.add(axes);
+
+  // Sphère placeholder — visible avant tout chargement
+  placeholder = new THREE.Mesh(
+    new THREE.SphereGeometry(30, 32, 32),
+    new THREE.MeshPhongMaterial({color:0x2de2b4, shininess:60, transparent:true, opacity:0.3})
+  );
+  scene.add(placeholder);
+
+  // Resize — ResizeObserver pour layouts flex/grid
+  function doResize() {
+    const w = center.clientWidth  || window.innerWidth;
+    const h = center.clientHeight || window.innerHeight;
+    if (w > 0 && h > 0) {
+      renderer.setSize(w, h); camera.aspect = w/h; camera.updateProjectionMatrix();
+    }
+  }
+  if (window.ResizeObserver) { new ResizeObserver(doResize).observe(center); }
+  else { window.addEventListener("resize", doResize); }
+  setTimeout(doResize, 0);
+
+  canvas.addEventListener("mousedown", e => { drag=true; pm={x:e.clientX,y:e.clientY}; });
+  window.addEventListener("mouseup",   () => drag=false);
+  canvas.addEventListener("mousemove", e => {
+    if (!drag) return;
+    rY += (e.clientX - pm.x) * 0.008;
+    rX += (e.clientY - pm.y) * 0.008;
+    rX = Math.max(-1.4, Math.min(1.4, rX));
+    pm = {x:e.clientX, y:e.clientY};
+  });
+  canvas.addEventListener("wheel", e => {
+    camera.fov = Math.max(10, Math.min(90, camera.fov + e.deltaY * 0.05));
+    camera.updateProjectionMatrix();
+    e.preventDefault();
+  }, {passive:false});
+
+  function loop() {
+    animFrame = requestAnimationFrame(loop);
+    if (!drag) rY += 0.004;   // rotation auto douce
+    const d = 220;
+    if (currentView === 'persp') {
+      camera.position.set(d*Math.sin(rY)*Math.cos(rX), d*Math.sin(rX)+20, d*Math.cos(rY)*Math.cos(rX));
+      camera.lookAt(0, 0, 0);
+    } else if (currentView === 'top') {
+      camera.position.set(0, d, 0); camera.lookAt(0,0,0);
+    } else if (currentView === 'front') {
+      camera.position.set(0, 20, d); camera.lookAt(0, 20, 0);
+    } else if (currentView === 'side') {
+      camera.position.set(d, 20, 0); camera.lookAt(0, 20, 0);
+    }
+    renderer.render(scene, camera);
+  }
+  loop();
+
+  // Three.js OK — masquer le loader initial
+  loaderDiv.classList.add("hidden");
+}
+
+function setView(v) {
+  currentView = v;
+  document.querySelectorAll(".vbtn").forEach(b => b.classList.remove("active"));
+  event.target.classList.add("active");
+}
+function resetView() { rX=0.4; rY=0.5; currentView='persp'; }
+
+function parseSTL(buf) {
+  const view = new DataView(buf), n = view.getUint32(80, true);
+  const verts = new Float32Array(n*9), norms = new Float32Array(n*9);
+  let off = 84;
+  for (let i = 0; i < n; i++) {
+    const nx=view.getFloat32(off,true), ny=view.getFloat32(off+4,true), nz=view.getFloat32(off+8,true); off+=12;
+    for (let j = 0; j < 3; j++) {
+      const b = i*9+j*3;
+      verts[b]=view.getFloat32(off,true); verts[b+1]=view.getFloat32(off+4,true); verts[b+2]=view.getFloat32(off+8,true);
+      norms[b]=nx; norms[b+1]=ny; norms[b+2]=nz; off+=12;
+    }
+    off += 2;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+  g.setAttribute("normal",   new THREE.BufferAttribute(norms, 3));
+  return g;
+}
+
+function loadAndShowSTL(url, color = 0x2de2b4, name = "") {
+  if (loadedSTL[url]) { swapModel(loadedSTL[url].clone(), name); return; }
+  fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject(`HTTP ${r.status}`))
+    .then(buf => {
+      const g = parseSTL(buf); g.computeBoundingBox(); g.center();
+      const mat = new THREE.MeshPhongMaterial({color, shininess:80, specular:0x888888, transparent:true, opacity:0.93});
+      const mesh = new THREE.Mesh(g, mat);
+      loadedSTL[url] = mesh;
+      swapModel(mesh.clone(), name);
+    }).catch(e => {
+      addLog(`⚠ STL non chargé: ${url} — ${e}`, 'warn');
+      hideLoader();
+      if (placeholder) placeholder.visible = true;
+    });
+}
+
+function swapModel(mesh, name) {
+  if (model) scene.remove(model);
+  if (placeholder) placeholder.visible = false;
+  const box = new THREE.Box3().setFromObject(mesh);
+  const sz = box.getSize(new THREE.Vector3());
+  const maxD = Math.max(sz.x, sz.y, sz.z);
+  if (maxD > 0) mesh.scale.setScalar(120 / maxD);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh); model = mesh;
+  hideLoader();
+  if (name) setStatus(name, "Modèle 3D chargé — rotation libre à la souris");
+}
+
+function showLoader(txt = "Génération en cours...") {
+  document.getElementById("loader").classList.remove("hidden");
+  document.getElementById("loader-txt").textContent = txt;
+}
+function hideLoader() { document.getElementById("loader").classList.add("hidden"); }
+
+// ── SSE — flux temps réel ──────────────────────────────────────────────────────
+let sse = null;
+
+function connectSSE() {
+  if (sse) sse.close();
+  sse = new EventSource("/design/stream");
+  sse.onmessage = e => { try { handleEvent(JSON.parse(e.data)); } catch(err) { console.warn("SSE parse error", err, e.data); } };
+  sse.onerror   = () => { sse.close(); setTimeout(connectSSE, 3000); };
+}
+
+function handleEvent(ev) {
+  switch (ev.type) {
+    case "ping": break;
+    case "step_start":
+      setStepActive(ev.step);
+      setStatus(ev.label || ev.step, ev.desc || "");
+      setProgress(ev.progress || 0);
+      addLog(ev.label || ev.step, 'step');
+      if (ev.narration) speak(ev.narration);
+      break;
+    case "step_done":
+      setStepDone(ev.step);
+      setProgress(ev.progress || 0);
+      addLog(`✓ ${ev.label || ev.step}`, 'ok');
+      break;
+    case "log":
+      addLog(ev.message, ev.level || 'info');
+      break;
+    case "stl_ready":
+      addModelPill(ev.name, ev.url, ev.color || 0x2de2b4);
+      loadAndShowSTL(ev.url, ev.color || 0x2de2b4, ev.name);
+      addArtifact(ev.name + ".stl", ev.url, `Modèle 3D — ${ev.size_kb || "?"}KB`);
+      break;
+    case "gerber_ready":
+      addArtifact("JLCPCB ZIP", ev.url, `Gerbers prêts — ${ev.size_kb || "?"}KB`);
+      addLog(`✓ Gerbers ZIP: ${ev.url}`, 'ok');
+      break;
+    case "bom_ready":
+      renderBOM(ev.items || [], ev.total_usd || 0);
+      showTab('bom');
+      break;
+    case "presentation_ready":
+      addArtifact("Présentation", ev.url, "Cliquez pour ouvrir la présentation 3D");
+      addLog(`✓ Présentation: ${ev.url}`, 'ok');
+      break;
+    case "error":
+      addLog(`✗ ${ev.message}`, 'err');
+      setStatus("Erreur", ev.message);
+      setStepError(ev.step);
+      break;
+    case "done":
+      setProgress(100);
+      addLog("✓ Conception terminée!", 'ok');
+      setStatus("Conception terminée", "Tous les fichiers sont prêts. Cliquez sur un modèle pour le voir.");
+      if (ev.narration) speak(ev.narration);
+      break;
+  }
+}
+
+// ── Design Pipeline ───────────────────────────────────────────────────────────
+const PRESETS = {
+  haptic: `Stimulateur clitoridien externe — ESP32-S3-DevKitC-1 Mini
+PCB 120×38mm 2 couches, waterproof IPX7
+Actionneurs: LRA Vybronics VG0832 (200Hz), ERM coreless 10mm, Voice coil Dayton DAEX25SHF-4 4Ω 5W
+Alimentation: LiPo 2000mAh → TP4056 USB-C → MT3608 boost 5V → ESP32-S3
+Drivers: DRV8833 dual H-bridge, MAX98357A I2S amplifier
+3 boutons (Power, +, -), 3 embouts magnétiques amovibles T1/T2/T3
+Coquille PA12 SLS 130×46×28mm, aimant N52, joint torique`,
+  wearable: `Bracelet wearable avec capteur de fréquence cardiaque
+NRF52840 BLE 5.0, écran OLED 128×64, capteur MAX30102 HR/SpO2
+Batterie LiPo 200mAh, charge qi sans fil, PCB circulaire ⌀35mm
+Boîtier ABS 40×40×12mm, imperméable IPX4`,
+  audio: `Module amplificateur audio stéréo portable
+2× MAX98357A I2S, ESP32 WiFi, entrée AUX, sortie 2×3W
+Alimentation USB-C 5V, PCB 60×40mm 2 couches`,
+  power: `Power bank USB-C 10000mAh avec charge rapide QC3.0
+TP5100 chargeur, IP5328P gestion, 4× 18650 parallèle
+2 ports USB-A + 1 USB-C bidirectionnel, PCB 90×50mm`,
+};
+
+function setPreset(key) {
+  document.getElementById("prompt-input").value = PRESETS[key] || "";
+}
+
+async function startDesign() {
+  const prompt = document.getElementById("prompt-input").value.trim();
+  if (!prompt) return;
+
+  const btn = document.getElementById("send-btn");
+  if (btn.disabled) return;  // éviter double-clic
+  btn.disabled = true; btn.textContent = "Conception en cours...";
+
+  // Clear UI
+  document.getElementById("log").innerHTML = '';
+  document.getElementById("artifacts-list").innerHTML = '';
+  document.getElementById("model-pills").innerHTML = '';
+  document.getElementById("steps").style.display = "flex";
+  document.getElementById("status-bar").style.display = "block";
+  showLoader("Analyse du projet...");
+  setProgress(0);
+  addLog("🚀 Démarrage de la conception hardware", 'step');
+
+  // Reset steps
+  ["pcb","gerber","3d","bom","pres"].forEach(s => {
+    const el = document.getElementById(`step-${s}`);
+    if (el) { el.className = "step"; }
+  });
+
+  // Lancer le vrai pipeline via SSE
+  const r = await fetch("/design/run", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({prompt}),
+  });
+  if (!r.ok) {
+    addLog(`✗ Erreur serveur: ${r.status}`, 'err');
+    btn.disabled = false; btn.textContent = "⚡ Lancer la conception";
+  }
+  // Les résultats arrivent via SSE /design/stream — pas besoin de traiter la réponse ici
+  // btn se réactive dans l'handler SSE "done"
+}
+
+// Pipeline de démo avec les fichiers haptique déjà générés
+async function runDemoPipeline() {
+  const steps = [
+    {step:"pcb", label:"PCB Design — ESP32-S3 + DRV8833 + MAX98357A",
+     desc:"120×38mm, 33 nets, routeur Manhattan BFS", progress:20,
+     narration:"Génération du circuit imprimé en cours. 33 réseaux électriques, routeur Manhattan automatique."},
+    {step:"gerber", label:"Gerbers RS-274X",
+     desc:"F.Cu, B.Cu, Edge.Cuts, Mask, Drill — ZIP JLCPCB", progress:40,
+     narration:"Les fichiers Gerber sont générés. Le ZIP est prêt pour JLCPCB."},
+    {step:"3d", label:"Coquille 3D — 7 pièces PA12",
+     desc:"Coque principale, châssis, bague, capot, T1/T2/T3", progress:65,
+     narration:"Génération des 7 pièces 3D en build123d. Coque effilée 38 par 147 millimètres."},
+    {step:"bom", label:"BOM — 45 composants",
+     desc:"Prix LCSC en temps réel — ~$28 CAD/unité", progress:85,
+     narration:"Évaluation du coût des composants sur LCSC."},
+    {step:"pres", label:"Présentation interactive",
+     desc:"Three.js + voix gTTS — 10 diapositives", progress:95,
+     narration:"Construction de la présentation 3D avec narration vocale."},
+  ];
+
+  const models = [
+    {name:"PCB", url:"/stl/pcb_3d.stl", color:0x2de2b4, delay:1500},
+    {name:"Coque principale", url:"/stl/coque_principale.stl", color:0xe5ecff, delay:3500},
+    {name:"Châssis", url:"/stl/chassis_interne.stl", color:0x7cc6ff, delay:5500},
+    {name:"Bague", url:"/stl/bague_verrouillage.stl", color:0x9ec7ff, delay:7000},
+    {name:"Embout T1", url:"/stl/tip_t1_petit.stl", color:0xf0f8f0, delay:8500},
+    {name:"Embout T2", url:"/stl/tip_t2_moyen.stl", color:0xd0e8ff, delay:10000},
+    {name:"Embout T3", url:"/stl/tip_t3_grand.stl", color:0xfff0d0, delay:11500},
+  ];
+
+  for (const st of steps) {
+    handleEvent({type:"step_start", ...st});
+    await sleep(1800);
+    handleEvent({type:"step_done", ...st});
+    await sleep(400);
+  }
+
+  // Charger les modèles avec délai
+  for (const m of models) {
+    setTimeout(() => {
+      addModelPill(m.name, m.url, m.color);
+      addArtifact(m.name+".stl", m.url, `Modèle 3D disponible`);
+    }, m.delay);
+  }
+
+  // Charger le premier immédiatement
+  loadAndShowSTL(models[0].url, models[0].color, models[0].name);
+
+  setTimeout(() => {
+    handleEvent({type:"gerber_ready", url:"/stl/haptique_esp32s3_JLCPCB.zip", size_kb:5});
+    handleEvent({type:"presentation_ready", url:"/presentation"});
+    handleEvent({type:"bom_ready", total_usd:28.5, items:[
+      {ref:"U1", composant:"ESP32-S3", qte:1, prix:12, source:"AliExpress"},
+      {ref:"BT1", composant:"LiPo 2000mAh", qte:1, prix:8, source:"AliExpress"},
+      {ref:"LS1", composant:"Dayton DAEX25SHF-4", qte:1, prix:12, source:"Parts Express"},
+      {ref:"M1", composant:"Vybronics VG0832", qte:1, prix:4, source:"Mouser"},
+      {ref:"U3", composant:"DRV8833", qte:1, prix:3, source:"LCSC"},
+      {ref:"U4", composant:"MAX98357A", qte:1, prix:5, source:"Adafruit"},
+      {ref:"U5", composant:"MT3608", qte:1, prix:1.50, source:"LCSC"},
+    ]});
+    handleEvent({type:"done", narration:"Conception terminée. Le PCB, les 7 pièces 3D, et la présentation interactive sont prêts."});
+  }, 13000);
+}
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+// ── UI helpers ────────────────────────────────────────────────────────────────
+function addLog(msg, cls="info") {
+  const log = document.getElementById("log");
+  const d = document.createElement("div");
+  d.className = `log-line log-${cls}`;
+  d.textContent = msg;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+
+function setStatus(title, desc) {
+  document.getElementById("status-title").textContent = title;
+  document.getElementById("status-desc").textContent = desc;
+  document.getElementById("status-bar").style.display = "block";
+}
+
+function setProgress(pct) {
+  document.getElementById("progress-bar").style.width = Math.min(100, pct) + "%";
+}
+
+function setStepActive(id) {
+  const el = document.getElementById(`step-${id}`);
+  if (el) el.className = "step active";
+}
+function setStepDone(id) {
+  const el = document.getElementById(`step-${id}`);
+  if (el) el.className = "step done";
+}
+function setStepError(id) {
+  if (!id) return;
+  const el = document.getElementById(`step-${id}`);
+  if (el) el.style.color = "var(--red)";
+}
+
+function addModelPill(name, url, color) {
+  const pills = document.getElementById("model-pills");
+  const p = document.createElement("div");
+  p.className = "mpill";
+  p.textContent = name;
+  p.onclick = () => {
+    document.querySelectorAll(".mpill").forEach(x => x.classList.remove("active"));
+    p.classList.add("active");
+    loadAndShowSTL(url, color, name);
+  };
+  pills.appendChild(p);
+}
+
+function addArtifact(name, url, desc) {
+  const list = document.getElementById("artifacts-list");
+  const card = document.createElement("div");
+  card.className = "artifact-card";
+  card.innerHTML = `<h4>${name}</h4><p>${desc}</p><a href="${url}" target="_blank" download>Télécharger</a>`;
+  list.appendChild(card);
+  showTab('artifacts');
+}
+
+function renderBOM(items, total) {
+  const div = document.getElementById("bom-content");
+  const rows = items.map(it =>
+    `<tr><td>${it.ref||''}</td><td>${it.composant||''}</td><td>${it.qte||1}</td><td>$${(it.prix||0).toFixed(2)}</td><td>${it.source||''}</td></tr>`
+  ).join("");
+  div.innerHTML = `
+    <div style="padding:8px 0 10px;color:var(--mint);font-weight:700;font-size:12px">Total: $${total.toFixed(2)} USD (~$${(total*1.37).toFixed(2)} CAD)</div>
+    <table id="bom-table">
+      <thead><tr><th>Ref</th><th>Composant</th><th>Qté</th><th>Prix</th><th>Source</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+function showTab(id) {
+  document.querySelectorAll(".rpanel").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".rtab").forEach(t => t.classList.remove("active"));
+  document.getElementById(`panel-${id}`).classList.add("active");
+  const tabs = document.querySelectorAll(".rtab");
+  const idx = ["log","artifacts","bom"].indexOf(id);
+  if (idx >= 0) tabs[idx].classList.add("active");
+}
+
+// ── Voice ─────────────────────────────────────────────────────────────────────
+let voiceOn = true, curAudio = null;
+
+function speak(text) {
+  if (!voiceOn || !text) return;
+  if (curAudio) { curAudio.pause(); curAudio = null; }
+  const a = new Audio("/tts?lang=fr&text=" + encodeURIComponent(text));
+  curAudio = a;
+  const fab = document.getElementById("voice-fab");
+  a.onplay   = () => { fab.classList.add("speaking"); fab.textContent = "🔊"; };
+  a.onended  = a.onerror = () => { fab.classList.remove("speaking"); curAudio = null; };
+  a.play().catch(() => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "fr-FR"; u.rate = 0.92;
+    speechSynthesis.speak(u);
+  });
+}
+
+function toggleVoice() {
+  voiceOn = !voiceOn;
+  const fab = document.getElementById("voice-fab");
+  const btn = document.getElementById("btn-voice");
+  fab.textContent = voiceOn ? "🔊" : "🔇";
+  btn.classList.toggle("active", voiceOn);
+  if (!voiceOn) { if(curAudio){curAudio.pause();curAudio=null;} speechSynthesis.cancel(); }
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+window.addEventListener("load", () => {
+  initThree();
+  connectSSE();
+  // Charger le PCB existant au démarrage
+  setTimeout(() => {
+    loadAndShowSTL("/stl/pcb_3d.stl", 0x2de2b4, "PCB Haptique ESP32-S3");
+    addModelPill("PCB", "/stl/pcb_3d.stl", 0x2de2b4);
+    addModelPill("Coque", "/stl/coque_principale.stl", 0xe5ecff);
+    addModelPill("Châssis", "/stl/chassis_interne.stl", 0x7cc6ff);
+    addModelPill("Bague", "/stl/bague_verrouillage.stl", 0x9ec7ff);
+    addModelPill("T1", "/stl/tip_t1_petit.stl", 0xf0f8f0);
+    addModelPill("T2", "/stl/tip_t2_moyen.stl", 0xd0e8ff);
+    addModelPill("T3", "/stl/tip_t3_grand.stl", 0xfff0d0);
+    document.querySelector(".mpill").classList.add("active");
+  }, 300);
+});
+</script>
+</body>
+</html>

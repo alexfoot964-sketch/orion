@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orion</title>
+<style>
+:root {
+  --bg:  #020209;
+  --bg1: #06061a;
+  --bg2: #0a0a22;
+  --bg3: #10102e;
+  --bd:  #1c1c3c;
+  --bd1: #282858;
+  --tx:  #dde0ff;
+  --tx1: #8888b8;
+  --tx2: #3c3c60;
+  --ac:  #6d28d9;
+  --ac1: #8b5cf6;
+  --ac2: #a78bfa;
+  --ok:  #10b981;
+  --err: #f43f5e;
+  --warn: #f59e0b;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--tx); font-size: 14px; overflow: hidden; }
+
+.app { display: flex; flex-direction: column; height: 100vh; background: radial-gradient(ellipse 80% 60% at 20% 0%, #0d0530 0%, var(--bg) 70%); }
+
+/* ── HEADER ──────────────────────────────────────────────────────────────── */
+header {
+  display: flex; align-items: center; gap: 10px;
+  height: 42px; padding: 0 14px;
+  background: rgba(6,6,26,.95); border-bottom: 1px solid var(--bd);
+  flex-shrink: 0; position: relative;
+}
+header::after {
+  content: ''; position: absolute; bottom: 0; left: 0; right: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--ac), var(--ac1), transparent); opacity: .35;
+}
+.logo {
+  width: 26px; height: 26px;
+  background: linear-gradient(135deg, var(--ac), var(--ac2));
+  border-radius: 7px; display: flex; align-items: center; justify-content: center;
+  color: white; box-shadow: 0 0 10px rgba(109,40,217,.5); flex-shrink: 0;
+}
+.logo svg { width: 13px; height: 13px; }
+.brand { font-size: 12px; font-weight: 700; letter-spacing: .15em; color: var(--ac2); }
+.spacer { flex: 1; }
+.hbtn {
+  width: 32px; height: 28px; background: none; border: none; border-radius: 6px;
+  cursor: pointer; color: var(--tx2); font-size: .8rem; transition: background .15s, color .15s;
+  display: flex; align-items: center; justify-content: center; position: relative;
+}
+.hbtn:hover { background: var(--bg3); color: var(--tx); }
+.hbtn.active { background: rgba(11,5,32,.8); color: var(--ac2); }
+.hbtn .badge {
+  position: absolute; top: 1px; right: 1px; width: 14px; height: 14px;
+  background: var(--ac); color: white; font-size: 8px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font-weight: 700;
+}
+.dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 6px var(--ok); margin-left: 2px;
+}
+.dot.err { background: var(--err); box-shadow: 0 0 6px var(--err); }
+.dot.busy { background: var(--warn); box-shadow: 0 0 6px var(--warn); animation: pulse 1.5s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+/* ── AGENT PANEL ────────────────────────────────────────────────────────── */
+#agent-panel {
+  display: none; border-bottom: 1px solid var(--bd); background: var(--bg1);
+  padding: 8px 14px; max-height: 120px; overflow-y: auto; flex-shrink: 0;
+  scrollbar-width: thin; scrollbar-color: var(--bd1) transparent;
+}
+#agent-panel.open { display: block; }
+.task-row {
+  display: flex; align-items: center; gap: 8px; padding: 4px 0;
+  font-size: 11px; color: var(--tx1); border-bottom: 1px solid rgba(28,28,60,.5);
+}
+.task-row:last-child { border-bottom: none; }
+.task-status {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+}
+.task-status.running { background: var(--warn); animation: pulse 1.5s infinite; }
+.task-status.done { background: var(--ok); }
+.task-status.failed { background: var(--err); }
+.task-status.pending { background: var(--tx2); }
+.task-goal { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-time { color: var(--tx2); font-size: 10px; flex-shrink: 0; }
+
+/* ── CHAT ────────────────────────────────────────────────────────────────── */
+#msgs {
+  flex: 1; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px;
+  scrollbar-width: thin; scrollbar-color: var(--bd1) transparent;
+}
+.msg { display: flex; flex-direction: column; gap: 3px; max-width: 720px; }
+.msg-u { align-self: flex-end; }
+.msg-o { align-self: flex-start; }
+.bubble {
+  padding: 11px 15px; border-radius: 16px; line-height: 1.6;
+  word-break: break-word; white-space: pre-wrap; font-size: 14px;
+}
+.msg-u .bubble {
+  background: linear-gradient(135deg, var(--ac), #4f18c4); color: #fff;
+  border-bottom-right-radius: 4px; box-shadow: 0 4px 20px rgba(109,40,217,.3);
+}
+.msg-o .bubble {
+  background: rgba(255,255,255,.03); border: 1px solid var(--bd);
+  backdrop-filter: blur(10px); border-bottom-left-radius: 4px;
+}
+.msg-p .bubble { border-color: var(--ok); border-left: 2px solid var(--ok); background: rgba(16,185,129,.05); }
+.bubble.r { white-space: normal; }
+.bubble.r pre { background: #050510; border: 1px solid var(--bd1); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 12px; margin: 6px 0; }
+.bubble.r code { background: var(--bg3); border-radius: 3px; padding: 1px 5px; font-size: 12px; }
+.bubble.r pre code { background: none; padding: 0; }
+.bubble.r strong { color: var(--ac2); }
+.bubble.r ul, .bubble.r ol { padding-left: 18px; margin: 4px 0; }
+.bubble.r li { margin: 2px 0; }
+.meta { font-size: 10px; color: var(--tx2); padding: 0 4px; display: flex; gap: 8px; }
+.typing span { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--tx1); margin: 0 2px; animation: td .9s infinite; }
+.typing span:nth-child(2) { animation-delay: .2s; }
+.typing span:nth-child(3) { animation-delay: .4s; }
+@keyframes td { 0%,60%,100%{transform:translateY(0);opacity:.3} 30%{transform:translateY(-5px);opacity:1} }
+
+/* ── INPUT BAR ───────────────────────────────────────────────────────────── */
+#bar {
+  border-top: 1px solid var(--bd); padding: 12px 24px 14px;
+  background: rgba(6,6,26,.8); backdrop-filter: blur(20px); flex-shrink: 0;
+}
+#row { display: flex; gap: 8px; align-items: flex-end; max-width: 760px; margin: 0 auto; }
+#input {
+  flex: 1; background: var(--bg2); border: 1px solid var(--bd1);
+  border-radius: 14px; color: var(--tx); padding: 11px 16px;
+  font-size: 14px; font-family: inherit; resize: none;
+  min-height: 44px; max-height: 140px; outline: none;
+  transition: border-color .15s, box-shadow .15s; line-height: 1.5;
+}
+#input:focus { border-color: var(--ac); box-shadow: 0 0 0 3px rgba(109,40,217,.15); }
+#input::placeholder { color: var(--tx2); }
+.ibtn {
+  width: 44px; height: 44px; border: none; border-radius: 12px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  font-size: .95rem; transition: all .15s; flex-shrink: 0;
+  background: var(--bg2); border: 1px solid var(--bd1); color: var(--tx1);
+}
+.ibtn:hover { border-color: var(--ac1); color: var(--ac2); }
+.ibtn.send { background: linear-gradient(135deg, var(--ac), var(--ac1)); border: none; color: #fff; box-shadow: 0 4px 14px rgba(109,40,217,.4); }
+.ibtn.send:hover { box-shadow: 0 4px 20px rgba(109,40,217,.6); }
+.ibtn.send:disabled { opacity: .4; cursor: default; box-shadow: none; }
+.ibtn.listening { background: rgba(244,63,94,.15); border-color: var(--err); color: var(--err); animation: mp 1s infinite; }
+@keyframes mp { 0%,100%{box-shadow:0 0 0 0 rgba(244,63,94,.4)} 50%{box-shadow:0 0 0 6px transparent} }
+#hint { font-size: 10px; color: var(--tx2); margin-top: 6px; max-width: 760px; margin-left: auto; margin-right: auto; display: flex; gap: 10px; align-items: center; }
+#mic-hint { display: none; color: var(--err); }
+
+/* ── FILE UPLOAD ─────────────────────────────────────────────────────────── */
+#file-input { display: none; }
+#file-preview {
+  display: none; align-items: center; gap: 6px; padding: 6px 10px;
+  background: var(--bg3); border: 1px solid var(--bd1); border-radius: 8px;
+  margin-bottom: 8px; max-width: 760px; margin-left: auto; margin-right: auto;
+  font-size: 11px; color: var(--tx1);
+}
+#file-preview.active { display: flex; }
+#file-preview img { max-height: 48px; border-radius: 4px; }
+#file-preview .remove { cursor: pointer; color: var(--err); margin-left: auto; }
+
+/* ── VIDEO ───────────────────────────────────────────────────────────────── */
+#video-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.85); z-index: 200; align-items: center; justify-content: center; }
+#video-overlay.open { display: flex; }
+#video-box { position: relative; width: min(92vw,900px); background: var(--bg1); border: 1px solid var(--bd1); border-radius: 14px; overflow: hidden; }
+#video-hd { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg2); border-bottom: 1px solid var(--bd); }
+#video-title { flex: 1; font-size: 12px; font-weight: 600; color: var(--tx1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#video-close { background: none; border: none; color: var(--tx2); cursor: pointer; font-size: 1rem; width: 28px; height: 28px; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
+#video-close:hover { color: var(--err); }
+#video-wrap { position: relative; padding-bottom: 56.25%; height: 0; background: #000; }
+#video-wrap iframe, #video-wrap video { position: absolute; inset: 0; width: 100%; height: 100%; border: none; }
+
+::-webkit-scrollbar { width: 3px; }
+::-webkit-scrollbar-thumb { background: var(--bd1); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div class="logo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+        <circle cx="12" cy="12" r="3.5"/>
+        <line x1="12" y1="2" x2="12" y2="6.5"/><line x1="12" y1="17.5" x2="12" y2="22"/>
+        <line x1="2" y1="12" x2="6.5" y2="12"/><line x1="17.5" y1="12" x2="22" y2="12"/>
+      </svg>
+    </div>
+    <span class="brand">ORION</span>
+    <span class="spacer"></span>
+    <button class="hbtn" id="btn-agents" onclick="toggleAgents()" title="Taches agent">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+      <span class="badge" id="agent-badge" style="display:none">0</span>
+    </button>
+    <button class="hbtn" id="btn-new" onclick="newSession()" title="Nouvelle session (Ctrl+N)">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    </button>
+    <button class="hbtn" id="btn-tts" onclick="toggleTTS()" title="Voix">
+      <svg id="tts-off" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+      <svg id="tts-on" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+    </button>
+    <div class="dot" id="dot"></div>
+  </header>
+
+  <div id="agent-panel"></div>
+  <div id="msgs"></div>
+
+  <div id="bar">
+    <div id="file-preview"><img id="file-thumb"/><span id="file-name"></span><span class="remove" onclick="clearFile()">x</span></div>
+    <div id="row">
+      <button class="ibtn" id="btn-attach" onclick="document.getElementById('file-input').click()" title="Image / fichier">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>
+      </button>
+      <input type="file" id="file-input" accept="image/*" onchange="handleFile(this)">
+      <textarea id="input" rows="1" placeholder="Parle a Orion..." oninput="autoR(this)" onkeydown="handleKey(event)"></textarea>
+      <button class="ibtn" id="btn-mic" onclick="toggleMic()" title="Micro">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="1" width="6" height="11" rx="3"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+      </button>
+      <button class="ibtn send" id="btn-send" onclick="send()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+      </button>
+    </div>
+    <div id="hint">
+      <span>Entree envoyer · Ctrl+N nouvelle session</span>
+      <span id="mic-hint">Ecoute...</span>
+    </div>
+  </div>
+
+</div>
+
+<div id="video-overlay" onclick="if(event.target===this)hideVideo()">
+  <div id="video-box">
+    <div id="video-hd"><span id="video-title">Video</span><button id="video-close" onclick="hideVideo()">x</button></div>
+    <div id="video-wrap"></div>
+  </div>
+</div>
+
+<script>
+const KEY = localStorage.getItem('orion_key') || prompt('Cle Orion :');
+if (KEY) localStorage.setItem('orion_key', KEY);
+const H = { 'X-Orion-Key': KEY, 'Content-Type': 'application/json' };
+
+let busy = false, sid = 'chat-' + Date.now().toString(36);
+let pendingFile = null;
+
+function autoR(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 140) + 'px'; }
+
+function handleKey(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  if (e.key === 'n' && e.ctrlKey) { e.preventDefault(); newSession(); }
+}
+
+function newSession() {
+  sid = 'chat-' + Date.now().toString(36);
+  document.getElementById('msgs').innerHTML = '';
+  addMsg('orion', 'Nouvelle session.', null, false);
+  document.getElementById('input').focus();
+}
+
+function fmt(t) {
+  t = t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  t = t.replace(/```(\w*)\n?([\s\S]*?)```/g, '<pre><code>$2</code></pre>');
+  t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+  t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\)]+)\)/g, '<a href="$2" target="_blank" style="color:var(--ac2)">$1</a>');
+  t = t.replace(/(?<!["=])(https?:\/\/[^\s<"]+)/g, '<a href="$1" target="_blank" style="color:var(--ac2)">$1</a>');
+  t = t.replace(/^[\*\-] (.+)$/gm, '<li>$1</li>');
+  t = t.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>');
+  t = t.replace(/\n/g, '<br>');
+  return t;
+}
+
+function addMsg(role, text, meta, proactive) {
+  const el = document.getElementById('msgs');
+  const div = document.createElement('div');
+  div.className = 'msg ' + (role === 'user' ? 'msg-u' : 'msg-o') + (proactive ? ' msg-p' : '');
+  const b = document.createElement('div');
+  b.className = 'bubble' + (role !== 'user' ? ' r' : '');
+  if (role !== 'user') b.innerHTML = fmt(text); else b.textContent = text;
+  div.appendChild(b);
+  if (meta) {
+    const m = document.createElement('div'); m.className = 'meta'; m.textContent = meta;
+    div.appendChild(m);
+  }
+  el.appendChild(div);
+  el.scrollTop = el.scrollHeight;
+}
+
+function addTyping() {
+  const el = document.getElementById('msgs');
+  const div = document.createElement('div'); div.className = 'msg msg-o'; div.id = 'typing';
+  const b = document.createElement('div'); b.className = 'bubble typing';
+  b.innerHTML = '<span></span><span></span><span></span>';
+  div.appendChild(b); el.appendChild(div); el.scrollTop = el.scrollHeight;
+}
+
+// ── File handling ────
+function handleFile(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    pendingFile = { name: file.name, data: e.target.result.split(',')[1], type: file.type };
+    document.getElementById('file-name').textContent = file.name;
+    const thumb = document.getElementById('file-thumb');
+    if (file.type.startsWith('image/')) { thumb.src = e.target.result; thumb.style.display = 'block'; }
+    else { thumb.style.display = 'none'; }
+    document.getElementById('file-preview').classList.add('active');
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearFile() {
+  pendingFile = null;
+  document.getElementById('file-input').value = '';
+  document.getElementById('file-preview').classList.remove('active');
+}
+
+// ── Send ─────
+async function send() {
+  if (busy) return;
+  const inp = document.getElementById('input');
+  const text = inp.value.trim();
+  if (!text && !pendingFile) return;
+  inp.value = ''; inp.style.height = 'auto';
+  document.getElementById('btn-send').disabled = true;
+  busy = true;
+  addMsg('user', text || '(image)');
+  addTyping();
+  const dot = document.getElementById('dot');
+  dot.className = 'dot busy';
+  const t0 = performance.now();
+  try {
+    let reply, model, d;
+    if (pendingFile && pendingFile.type.startsWith('image/')) {
+      // Vision endpoint
+      const r = await fetch('/vision', {
+        method: 'POST', headers: H,
+        body: JSON.stringify({ image_base64: pendingFile.data, prompt: text || 'Decris cette image.' })
+      });
+      if (!r.ok) throw new Error(await r.text());
+      d = await r.json();
+      reply = d.analysis || d.reply || JSON.stringify(d);
+      model = d.model || 'vision';
+      clearFile();
+    } else {
+      const payload = { message: text, session_id: sid };
+      const r = await fetch('/chat', { method: 'POST', headers: H, body: JSON.stringify(payload) });
+      if (!r.ok) throw new Error(await r.text());
+      d = await r.json();
+      sid = d.session_id || sid;
+      reply = d.reply || d.response || JSON.stringify(d);
+      model = d.model_used || '';
+    }
+    const dur = Math.round(performance.now() - t0);
+    const t = document.getElementById('typing'); if (t) t.remove();
+    const meta = model ? `${model} · ${dur}ms` : `${dur}ms`;
+    addMsg('orion', reply, meta);
+    speak(reply);
+    if (d && d.video_embed) showVideo(d.video_embed, d.video_title || '', true);
+    if (d && d.video_url) showVideo(d.video_url, d.video_title || '', d.video_url.includes('youtube'));
+    if (d && d.video_close) hideVideo();
+  } catch(e) {
+    const t = document.getElementById('typing'); if (t) t.remove();
+    addMsg('orion', 'Erreur: ' + e.message);
+  }
+  busy = false;
+  dot.className = 'dot';
+  document.getElementById('btn-send').disabled = false;
+  inp.focus();
+}
+
+// ── Voice input ────
+let recog = null, listening = false;
+function toggleMic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return;
+  if (listening) { recog && recog.stop(); return; }
+  recog = new SR(); recog.lang = 'fr-FR'; recog.continuous = false; recog.interimResults = true;
+  recog.onstart = () => { listening = true; document.getElementById('btn-mic').classList.add('listening'); document.getElementById('mic-hint').style.display = 'inline'; };
+  recog.onresult = (e) => {
+    const t = Array.from(e.results).map(r => r[0].transcript).join('');
+    document.getElementById('input').value = t; autoR(document.getElementById('input'));
+    if (e.results[e.results.length-1].isFinal) send();
+  };
+  const stop = () => { listening = false; document.getElementById('btn-mic').classList.remove('listening'); document.getElementById('mic-hint').style.display = 'none'; };
+  recog.onend = stop; recog.onerror = stop;
+  recog.start();
+}
+
+// ── TTS ──────
+let ttsOn = localStorage.getItem('orion_tts') === '1';
+function toggleTTS() { ttsOn = !ttsOn; localStorage.setItem('orion_tts', ttsOn ? '1' : '0'); updTTS(); }
+function updTTS() {
+  document.getElementById('tts-on').style.display = ttsOn ? 'block' : 'none';
+  document.getElementById('tts-off').style.display = ttsOn ? 'none' : 'block';
+  document.getElementById('btn-tts').classList.toggle('active', ttsOn);
+}
+function speak(text) {
+  if (!ttsOn || !text) return;
+  const c = text.replace(/```[\s\S]*?```/g,'').replace(/`[^`]+`/g,'').replace(/\*\*([^*]+)\*\*/g,'$1').replace(/https?:\/\/[^\s]+/g,'').replace(/[#*_~>]/g,'').trim().slice(0,400);
+  if (!c) return;
+  const a = new Audio('/voice/speak?text=' + encodeURIComponent(c) + '&key=' + encodeURIComponent(KEY || ''));
+  a.play().catch(() => {});
+}
+
+// ── Video ────
+function showVideo(url, title, isEmbed) {
+  const w = document.getElementById('video-wrap');
+  document.getElementById('video-title').textContent = title || 'Video';
+  w.innerHTML = '';
+  if (isEmbed) { const f = document.createElement('iframe'); f.src = url; f.allow = 'autoplay; fullscreen'; f.allowFullscreen = true; w.appendChild(f); }
+  else { const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; w.appendChild(v); }
+  document.getElementById('video-overlay').classList.add('open');
+}
+function hideVideo() { document.getElementById('video-overlay').classList.remove('open'); document.getElementById('video-wrap').innerHTML = ''; }
+
+// ── Agent panel ────
+let agentPanelOpen = false;
+function toggleAgents() {
+  agentPanelOpen = !agentPanelOpen;
+  document.getElementById('agent-panel').classList.toggle('open', agentPanelOpen);
+  document.getElementById('btn-agents').classList.toggle('active', agentPanelOpen);
+  if (agentPanelOpen) refreshAgents();
+}
+
+async function refreshAgents() {
+  try {
+    const r = await fetch('/agent/list/all', { headers: { 'X-Orion-Key': KEY } });
+    if (!r.ok) return;
+    const tasks = await r.json();
+    const panel = document.getElementById('agent-panel');
+    const list = Array.isArray(tasks) ? tasks : (tasks.tasks || []);
+    const recent = list.slice(-10).reverse();
+    const running = list.filter(t => t.status === 'running').length;
+    const badge = document.getElementById('agent-badge');
+    if (running > 0) { badge.textContent = running; badge.style.display = 'flex'; }
+    else { badge.style.display = 'none'; }
+
+    if (recent.length === 0) { panel.innerHTML = '<div style="font-size:11px;color:var(--tx2);padding:4px 0">Aucune tache agent</div>'; return; }
+    panel.innerHTML = recent.map(t => {
+      const st = t.status || 'pending';
+      const goal = (t.goal || '').slice(0, 80);
+      const ago = t.updated_at ? timeAgo(t.updated_at) : '';
+      return `<div class="task-row"><div class="task-status ${st}"></div><span class="task-goal">${goal}</span><span class="task-time">${st} ${ago}</span></div>`;
+    }).join('');
+  } catch {}
+}
+
+function timeAgo(iso) {
+  const d = Date.now() - new Date(iso).getTime();
+  if (d < 60000) return 'maintenant';
+  if (d < 3600000) return Math.floor(d/60000) + 'min';
+  if (d < 86400000) return Math.floor(d/3600000) + 'h';
+  return Math.floor(d/86400000) + 'j';
+}
+
+// ── SSE ────
+function connectSSE() {
+  const src = new EventSource('/events/activity?key=' + encodeURIComponent(KEY));
+  src.onerror = () => { src.close(); setTimeout(connectSSE, 5000); };
+  src.onmessage = (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      if (d.kind === 'proactive_chat' && d.msg) { addMsg('orion', d.msg, 'proactif', true); speak(d.msg); }
+      if (d.kind === 'dj') { try { const j = JSON.parse(d.msg); if (j.action === 'play') showVideo(j.url, j.title, j.url.includes('youtube')); } catch{} }
+      if (d.kind === 'agent' && agentPanelOpen) refreshAgents();
+    } catch {}
+  };
+}
+
+// ── Ping ─────
+async function ping() {
+  try {
+    const r = await fetch('/health', { headers: { 'X-Orion-Key': KEY } });
+    const d = await r.json();
+    document.getElementById('dot').className = 'dot';
+    // Update agent badge from health
+    const running = d.agent?.active_tasks || 0;
+    const badge = document.getElementById('agent-badge');
+    if (running > 0) { badge.textContent = running; badge.style.display = 'flex'; }
+    else if (!agentPanelOpen) { badge.style.display = 'none'; }
+  } catch { document.getElementById('dot').className = 'dot err'; }
+}
+
+// ── Init ─────
+updTTS(); ping(); setInterval(ping, 15000); connectSSE();
+document.getElementById('input').focus();
+</script>
+</body>
+</html>

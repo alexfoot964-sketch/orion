@@ -92,7 +92,7 @@ document.getElementById("send").onclick = async () => {
   if(!text) return;
   inp.value = "";
   const key = document.getElementById("key").value.trim();
-  localStorage.setItem("orion_mobile_key", key);
+  try { localStorage.setItem("orion_mobile_key", key); } catch(_) {}
   addMsg("user", text);
   setStatus("Envoi…");
 
@@ -150,7 +150,7 @@ document.getElementById("send").onclick = async () => {
 
 document.getElementById("new").onclick = () => {
   sid = "m_" + Date.now();
-  localStorage.setItem("orion_mobile_sid", sid);
+  try { localStorage.setItem("orion_mobile_sid", sid); } catch(_) {}
   document.getElementById("sid").textContent = sid.slice(-8);
   document.getElementById("msgs").innerHTML = "";
   lastReply = "";

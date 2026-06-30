@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>PCB 3D — Haptique ESP32-S3</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;background:#0a0f0a;overflow:hidden;font-family:ui-monospace,"JetBrains Mono",monospace}
+canvas{display:block}
+#ui{position:fixed;top:12px;left:12px;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+#title{background:#101810dd;border:1px solid #1d2c1d;border-radius:8px;padding:8px 14px;color:#00e676;font-size:13px;font-weight:700;letter-spacing:1px}
+#subtitle{color:#8aa68a;font-size:11px;font-weight:400;margin-top:2px}
+#views{position:fixed;top:12px;right:12px;display:flex;flex-direction:column;gap:6px}
+.vbtn{background:#101810dd;border:1px solid #1d2c1d;border-radius:6px;padding:6px 12px;
+  color:#8aa68a;font-size:11px;cursor:pointer;font-family:inherit;text-align:center;pointer-events:all}
+.vbtn:hover{background:#1d2c1d;color:#d3edd3}
+#info{position:fixed;bottom:12px;left:12px;background:#101810dd;border:1px solid #1d2c1d;
+  border-radius:8px;padding:10px 14px;font-size:11px;color:#8aa68a;pointer-events:none;max-width:320px}
+#info b{color:#d3edd3;display:block;margin-bottom:4px;font-size:12px}
+#info .specs{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin-top:6px}
+#info .k{color:#8aa68a} #info .v{color:#00e676}
+#tip{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);
+  background:#101810cc;border:1px solid #1d2c1d;border-radius:6px;
+  padding:5px 12px;font-size:11px;color:#8aa68a;pointer-events:none}
+#legend{position:fixed;bottom:12px;right:12px;background:#101810dd;border:1px solid #1d2c1d;
+  border-radius:8px;padding:10px 14px;font-size:11px;pointer-events:none}
+#legend div{display:flex;align-items:center;gap:8px;margin-bottom:4px;color:#8aa68a}
+#legend .dot{width:10px;height:10px;border-radius:2px;flex-shrink:0}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="title">PCB HAPTIQUE ESP32-S3
+    <div id="subtitle">120×38mm · 2 couches · FR4 1.6mm · 45 composants</div>
+  </div>
+</div>
+<div id="views">
+  <button class="vbtn" onclick="setView('iso')">Isométrique</button>
+  <button class="vbtn" onclick="setView('top')">Vue dessus</button>
+  <button class="vbtn" onclick="setView('front')">Vue face</button>
+  <button class="vbtn" onclick="setView('power')">Zone alim.</button>
+  <button class="vbtn" onclick="setView('mcu')">Zone MCU</button>
+  <button class="vbtn" onclick="setView('haptic')">Zone haptique</button>
+  <button class="vbtn" onclick="toggleXray()">X-Ray</button>
+</div>
+<div id="info" style="display:none">
+  <b id="info-name"></b>
+  <div class="specs" id="info-specs"></div>
+</div>
+<div id="tip">Glisser pour tourner · Scroll pour zoomer · Clic sur un composant</div>
+<div id="legend">
+  <div><div class="dot" style="background:#f59e0b"></div>Alimentation</div>
+  <div><div class="dot" style="background:#6366f1"></div>MCU ESP32</div>
+  <div><div class="dot" style="background:#06b6d4"></div>Haptique</div>
+  <div><div class="dot" style="background:#8b5cf6"></div>Audio</div>
+  <div><div class="dot" style="background:#10b981"></div>Interface</div>
+  <div><div class="dot" style="background:#ef4444"></div>Connecteurs</div>
+  <div><div class="dot" style="background:#94a3b8"></div>Passifs</div>
+</div>
+
+<script type="module" src="/assets/pcb3d.js"></script>
+</body>
+</html>
