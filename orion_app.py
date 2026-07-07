@@ -66,6 +66,12 @@ class OrionApp(Gtk.Window):
         settings.set_enable_media(True)
         settings.set_enable_html5_local_storage(True)
         settings.set_allow_file_access_from_file_urls(False)
+        settings.set_enable_page_cache(False)
+        # Bloquer notifications push
+        try:
+            settings.set_enable_notifications(False)
+        except Exception:
+            pass
         # User-agent Chrome pour éviter les blocages YouTube/Google
         settings.set_user_agent(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -78,6 +84,8 @@ class OrionApp(Gtk.Window):
         # Injecter la clé à chaque chargement de page
         self.webview.connect("load-changed", self._on_load_changed)
         self.webview.connect("decide-policy", self._on_decide_policy)
+        self.webview.connect("create", self._on_create)
+        self.webview.connect("permission-request", self._on_permission)
 
         self.add(self.webview)
         self.connect("destroy", Gtk.main_quit)
@@ -98,10 +106,22 @@ class OrionApp(Gtk.Window):
                 decision.use()
             else:
                 decision.ignore()
-                # Ouvrir les liens externes dans le navigateur système
                 subprocess.Popen(["xdg-open", uri])
             return True
+        # Bloquer les popups / new windows
+        if decision_type == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+            decision.ignore()
+            return True
         return False
+
+    def _on_create(self, view, nav_action):
+        """Bloque toute création de nouvelle fenêtre WebKit."""
+        return None
+
+    def _on_permission(self, view, request):
+        """Refuse toutes les permissions (notifications, géoloc, etc.)."""
+        request.deny()
+        return True
 
 
 def main():

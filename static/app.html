@@ -67,6 +67,21 @@ header::after {
 .dot.busy { background: var(--warn); box-shadow: 0 0 6px var(--warn); animation: pulse 1.5s infinite; }
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
 
+/* ── BROWSER PANEL ─────────────────────────────────────────────────────── */
+#browser-panel {
+  display: none; border-bottom: 1px solid var(--bd); background: #050510;
+  flex-shrink: 0; position: relative;
+}
+#browser-panel.open { display: flex; flex-direction: column; align-items: center; }
+#browser-panel img {
+  width: 100%; max-height: 45vh; object-fit: contain; border-radius: 0;
+}
+#browser-panel .browser-bar {
+  width: 100%; padding: 4px 12px; background: var(--bg1); border-bottom: 1px solid var(--bd);
+  font-size: 11px; color: var(--ac2); display: flex; align-items: center; gap: 8px;
+}
+#browser-panel .browser-bar .browser-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+
 /* ── AGENT PANEL ────────────────────────────────────────────────────────── */
 #agent-panel {
   display: none; border-bottom: 1px solid var(--bd); background: var(--bg1);
@@ -98,21 +113,23 @@ header::after {
 .msg-u { align-self: flex-end; }
 .msg-o { align-self: flex-start; }
 .bubble {
-  padding: 11px 15px; border-radius: 16px; line-height: 1.6;
-  word-break: break-word; white-space: pre-wrap; font-size: 14px;
+  padding: 14px 18px; border-radius: 16px; line-height: 1.7;
+  word-break: break-word; white-space: pre-wrap; font-size: 16px;
+  color: #d0d0e8;
 }
 .msg-u .bubble {
   background: linear-gradient(135deg, var(--ac), #4f18c4); color: #fff;
   border-bottom-right-radius: 4px; box-shadow: 0 4px 20px rgba(109,40,217,.3);
 }
 .msg-o .bubble {
-  background: rgba(255,255,255,.03); border: 1px solid var(--bd);
+  background: rgba(255,255,255,.06); border: 1px solid var(--bd);
   backdrop-filter: blur(10px); border-bottom-left-radius: 4px;
+  color: #e0e0f0;
 }
 .msg-p .bubble { border-color: var(--ok); border-left: 2px solid var(--ok); background: rgba(16,185,129,.05); }
 .bubble.r { white-space: normal; }
-.bubble.r pre { background: #050510; border: 1px solid var(--bd1); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 12px; margin: 6px 0; }
-.bubble.r code { background: var(--bg3); border-radius: 3px; padding: 1px 5px; font-size: 12px; }
+.bubble.r pre { background: #050510; border: 1px solid var(--bd1); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 14px; margin: 6px 0; }
+.bubble.r code { background: var(--bg3); border-radius: 3px; padding: 1px 5px; font-size: 14px; }
 .bubble.r pre code { background: none; padding: 0; }
 .bubble.r strong { color: var(--ac2); }
 .bubble.r ul, .bubble.r ol { padding-left: 18px; margin: 4px 0; }
@@ -193,6 +210,9 @@ header::after {
     </div>
     <span class="brand">ORION</span>
     <span class="spacer"></span>
+    <button class="hbtn" id="btn-browser" onclick="toggleBrowser()" title="Navigateur Orion">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+    </button>
     <button class="hbtn" id="btn-agents" onclick="toggleAgents()" title="Taches agent">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
       <span class="badge" id="agent-badge" style="display:none">0</span>
@@ -207,6 +227,10 @@ header::after {
     <div class="dot" id="dot"></div>
   </header>
 
+  <div id="browser-panel">
+    <div class="browser-bar"><span class="browser-dot"></span> Navigateur Orion (display :99)</div>
+    <img id="browser-stream" alt="Browser stream"/>
+  </div>
   <div id="agent-panel"></div>
   <div id="msgs"></div>
 
@@ -420,6 +444,20 @@ function showVideo(url, title, isEmbed) {
 }
 function hideVideo() { document.getElementById('video-overlay').classList.remove('open'); document.getElementById('video-wrap').innerHTML = ''; }
 
+// ── Browser panel ────
+let browserPanelOpen = false;
+function toggleBrowser() {
+  browserPanelOpen = !browserPanelOpen;
+  document.getElementById('browser-panel').classList.toggle('open', browserPanelOpen);
+  document.getElementById('btn-browser').classList.toggle('active', browserPanelOpen);
+  const img = document.getElementById('browser-stream');
+  if (browserPanelOpen) {
+    img.src = '/browser/stream?key=' + encodeURIComponent(KEY || '') + '&fps=4&quality=60';
+  } else {
+    img.src = '';
+  }
+}
+
 // ── Agent panel ────
 let agentPanelOpen = false;
 function toggleAgents() {
@@ -468,6 +506,7 @@ function connectSSE() {
     try {
       const d = JSON.parse(e.data);
       if (d.kind === 'proactive_chat' && d.msg) { addMsg('orion', d.msg, 'proactif', true); speak(d.msg); }
+      if (d.kind === 'vision' && d.msg) { const vt = d.msg.replace(/^\[vision:\w+\]\s*/, ''); addMsg('orion', vt, 'vision', false); speak(vt); }
       if (d.kind === 'dj') { try { const j = JSON.parse(d.msg); if (j.action === 'play') showVideo(j.url, j.title, j.url.includes('youtube')); } catch{} }
       if (d.kind === 'agent' && agentPanelOpen) refreshAgents();
     } catch {}

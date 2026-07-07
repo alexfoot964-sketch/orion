@@ -121,7 +121,7 @@ class ToolRegistry:
     def register(self, tool: Tool):
         self._tools[tool.name] = tool
 
-    def getattr(self, name: str) -> Optional[Tool]:
+    def get(self, name: str) -> Optional[Tool]:
         return self._tools.get(name)
 
     def list_available(self) -> List[Dict]:
@@ -622,7 +622,14 @@ async def _ensure_playwright_browser() -> tuple[Any, str]:
         if _PLAYWRIGHT_OBJ is None:
             _PLAYWRIGHT_OBJ = await async_playwright().start()
         if _PLAYWRIGHT_BROWSER is None:
-            _PLAYWRIGHT_BROWSER = await _PLAYWRIGHT_OBJ.chromium.launch(headless=True)
+            import os as _os
+            _orion_display = _os.environ.get("ORION_BROWSER_DISPLAY", ":99")
+            _headless = not _os.path.exists(f"/tmp/.X11-unix/X{_orion_display.lstrip(':')}")
+            _launch_args = {}
+            if not _headless:
+                _os.environ["DISPLAY"] = _orion_display
+                _launch_args["args"] = ["--no-sandbox", "--disable-gpu"]
+            _PLAYWRIGHT_BROWSER = await _PLAYWRIGHT_OBJ.chromium.launch(headless=_headless, **_launch_args)
         _PLAYWRIGHT_TIMEOUT_EXC = PWTimeoutError
     return _PLAYWRIGHT_BROWSER, ""
 
@@ -3724,6 +3731,40 @@ async def _tool_note(params: dict) -> str:
         return f"Erreur note: {e}"
 
 
+# ── workspace (mémoire de travail inter-steps) ──────────────────────────────
+
+async def _tool_workspace_write(params: Dict) -> str:
+    """Écrit une clé dans le workspace de la tâche courante."""
+    key = str(params.get("key", "")).strip()
+    if not key:
+        return "ERREUR workspace_write: key requis"
+    value = params.get("value", "")
+    # Le workspace est injecté dans params par le loop
+    ws = params.get("_workspace")
+    if ws is None:
+        return "ERREUR workspace_write: workspace non disponible"
+    ws[key] = value
+    return f"OK workspace[{key}] = {str(value)[:200]}"
+
+
+async def _tool_workspace_read(params: Dict) -> str:
+    """Lit une ou toutes les clés du workspace."""
+    ws = params.get("_workspace")
+    if ws is None:
+        return "ERREUR workspace_read: workspace non disponible"
+    key = str(params.get("key", "")).strip()
+    if key:
+        if key not in ws:
+            return f"workspace[{key}] non trouvé. Clés disponibles: {', '.join(ws.keys()) or '(vide)'}"
+        val = ws[key]
+        return f"workspace[{key}] = {str(val)[:3000]}"
+    # Pas de clé → dump tout
+    if not ws:
+        return "workspace vide"
+    lines = [f"  {k}: {str(v)[:200]}" for k, v in ws.items()]
+    return "workspace:\n" + "\n".join(lines)
+
+
 def getattr_registry() -> ToolRegistry:
     global _registry
     if _registry is None:
@@ -4267,6 +4308,25 @@ def getattr_registry() -> ToolRegistry:
                 "type": {"type": "string", "description": "auto|ip|domain|hash|cve|email|breach"},
             }, "required": ["query"]},
             handler=_tool_threat_intel,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="workspace_write",
+            description="Sauvegarde une valeur dans le workspace partagé entre steps. Utilise key/value pour stocker un résultat intermédiaire réutilisable plus tard.",
+            schema={"type": "object", "properties": {
+                "key": {"type": "string", "description": "Nom de la clé (ex: 'search_results', 'file_content')"},
+                "value": {"type": "string", "description": "Valeur à stocker"},
+            }, "required": ["key", "value"]},
+            handler=_tool_workspace_write,
+            safe=True,
+        ))
+        _registry.register(Tool(
+            name="workspace_read",
+            description="Lit une valeur du workspace partagé. Sans key, liste toutes les clés disponibles.",
+            schema={"type": "object", "properties": {
+                "key": {"type": "string", "description": "Clé à lire (optionnel, sans = liste tout)"},
+            }, "required": []},
+            handler=_tool_workspace_read,
             safe=True,
         ))
         _load_custom_tools(_registry)

@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orion v3</title>
+<style>
+:root{
+  --bg-1:#f6f8fb;
+  --bg-2:#eef3ff;
+  --panel:#ffffffd9;
+  --line:#d5ddeb;
+  --text:#1c2433;
+  --muted:#687086;
+  --brand:#1769e0;
+  --brand-soft:#e8f0ff;
+  --accent:#e07a17;
+  --ok:#0e9f6e;
+  --bad:#cc3344;
+  --shadow:0 20px 55px rgba(14,38,79,.13);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0;
+  color:var(--text);
+  font:500 15px/1.45 "IBM Plex Sans","Manrope","Segoe UI",sans-serif;
+  background:
+    radial-gradient(1100px 700px at 10% -10%,#d8e6ff 0%,transparent 55%),
+    radial-gradient(1000px 800px at 100% 0%,#ffe6cf 0%,transparent 50%),
+    linear-gradient(160deg,var(--bg-1),var(--bg-2));
+  padding:22px;
+}
+.noise{
+  position:fixed; inset:0; pointer-events:none; opacity:.06;
+  background-image:radial-gradient(#24324d 1px,transparent 1px);
+  background-size:3px 3px;
+}
+.app{
+  max-width:1020px; height:calc(100vh - 44px); margin:0 auto;
+  display:flex; flex-direction:column; gap:14px;
+}
+.shell{
+  background:var(--panel); border:1px solid var(--line); border-radius:18px;
+  box-shadow:var(--shadow); backdrop-filter: blur(8px);
+}
+.top{
+  display:flex; align-items:center; justify-content:space-between;
+  padding:14px 16px; gap:12px;
+}
+.brand{
+  display:flex; align-items:center; gap:10px;
+}
+.dot{
+  width:12px; height:12px; border-radius:50%;
+  background:linear-gradient(135deg,var(--brand),#54a1ff);
+  box-shadow:0 0 0 7px #e7f1ff;
+}
+.title{font:700 20px/1 "Space Grotesk","IBM Plex Sans",sans-serif; letter-spacing:.2px}
+.subtitle{color:var(--muted); font-size:12px}
+.chips{display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end}
+.chip{
+  border:1px solid var(--line); border-radius:999px; padding:5px 10px;
+  font-size:12px; color:var(--muted); background:#fff;
+}
+.chip.ok{border-color:#bfe7d8;background:#edfcf6;color:#0e8662}
+.chip.bad{border-color:#f2c7cd;background:#fff1f3;color:#b32737}
+
+#chat{
+  flex:1; overflow:auto; padding:14px 16px 10px;
+}
+.hint{
+  border:1px dashed var(--line); border-radius:12px; padding:10px 12px;
+  color:var(--muted); background:#f9fbff; margin-bottom:12px;
+}
+.bubble{
+  margin:10px 0; max-width:min(84%,760px);
+  border-radius:14px; padding:10px 12px;
+  border:1px solid var(--line); background:#fff;
+  animation:fadeUp .28s ease;
+}
+.bubble.oracle{
+  margin-left:auto; background:var(--brand-soft); border-color:#bdd4ff;
+}
+.bubble.orion{
+  margin-right:auto;
+}
+.who{
+  font:700 12px/1 "Space Grotesk","IBM Plex Sans",sans-serif;
+  letter-spacing:.2px; margin-bottom:4px;
+}
+.bubble.oracle .who{color:var(--brand)}
+.bubble.orion .who{color:#2f3542}
+.txt{white-space:pre-wrap; word-break:break-word}
+.meta{margin-top:5px; font-size:12px; color:var(--muted)}
+.routing{
+  margin:8px 0 2px; color:#7a4a0f; font-size:12px;
+  background:#fff5e8; border:1px solid #ffd8a8;
+  border-radius:10px; padding:6px 8px;
+  display:inline-block;
+}
+.cursor{
+  display:inline-block; width:8px; height:15px; margin-left:3px;
+  background:var(--accent); vertical-align:text-bottom;
+  animation:blink .8s step-end infinite;
+}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+.composer{padding:14px 16px 16px}
+.controls{
+  display:flex; align-items:center; justify-content:space-between;
+  gap:10px; flex-wrap:wrap; margin-bottom:10px;
+}
+.left-controls,.right-controls{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.toggle{
+  display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px;
+  background:#fff; border:1px solid var(--line); padding:6px 10px; border-radius:999px;
+}
+button{
+  border:1px solid var(--line); background:#fff; color:var(--text);
+  border-radius:10px; padding:9px 12px; cursor:pointer;
+  font:600 13px/1.1 "IBM Plex Sans","Manrope",sans-serif;
+  transition:.18s ease;
+}
+button:hover{transform:translateY(-1px); border-color:#b7c5e0}
+button.primary{
+  background:linear-gradient(145deg,var(--brand),#2f88ff);
+  color:#fff; border-color:#155ec6;
+}
+button.primary:hover{filter:brightness(1.04)}
+button:disabled{opacity:.6; cursor:not-allowed; transform:none}
+#model-badge{
+  font-size:12px; color:var(--muted); background:#fff;
+  border:1px solid var(--line); border-radius:999px; padding:6px 10px;
+}
+.input-row{display:flex; gap:8px}
+#input{
+  width:100%; min-height:54px; max-height:180px; resize:vertical;
+  border:1px solid #b8c9e8; border-radius:12px; padding:12px 13px;
+  font:500 14px/1.45 "IBM Plex Sans","Manrope",sans-serif;
+  color:var(--text); background:#fff;
+}
+#input:focus{outline:2px solid #d4e3ff; border-color:#86acec}
+#sendBtn{min-width:108px}
+.subline{
+  margin-top:8px; display:flex; justify-content:space-between; gap:10px;
+  color:var(--muted); font-size:12px; flex-wrap:wrap;
+}
+
+@media (max-width:760px){
+  body{padding:12px}
+  .app{height:calc(100vh - 24px)}
+  .top{padding:12px}
+  .bubble{max-width:100%}
+  .input-row{flex-direction:column}
+  #sendBtn{width:100%}
+}
+</style>
+</head>
+<body>
+<div class="noise"></div>
+<main class="app">
+  <section class="shell top">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <div class="title">Orion Console</div>
+        <div class="subtitle">Interface locale simple et complète</div>
+      </div>
+    </div>
+    <div class="chips">
+      <span id="chip-health" class="chip">santé: ...</span>
+      <span id="chip-models" class="chip">modèles: ...</span>
+      <span id="chip-memory" class="chip">session: ...</span>
+    </div>
+  </section>
+
+  <section id="chat" class="shell">
+    <div class="hint">Mode d’emploi: envoie une demande, active ou non le streaming, puis crée une nouvelle session si besoin.</div>
+  </section>
+
+  <section class="shell composer">
+    <div class="controls">
+      <div class="left-controls">
+        <label class="toggle"><input type="checkbox" id="stream" checked> Streaming</label>
+        <button onclick="newSession()">Nouvelle session</button>
+        <button onclick="clearChat()">Effacer l’écran</button>
+      </div>
+      <div class="right-controls">
+        <span id="model-badge">Dernier modèle: -</span>
+      </div>
+    </div>
+    <div class="input-row">
+      <textarea id="input" placeholder="Oracle: écris ici ta demande..." autofocus></textarea>
+      <button id="sendBtn" class="primary" onclick="send()">Envoyer</button>
+    </div>
+    <div class="subline">
+      <span id="session-label">session: -</span>
+      <span id="status-line">Connexion...</span>
+    </div>
+  </section>
+</main>
+
+<script>
+const BASE = location.origin;
+let SID = localStorage.getItem("orion_sid") || "session_"+Date.now();
+localStorage.setItem("orion_sid", SID);
+let lastModel = "", lastReason = "", lastConf = "";
+let busy = false;
+
+function el(id){ return document.getElementById(id); }
+
+function errMsg(payload, fallback){
+  if(!payload) return fallback;
+  if(typeof payload.detail === "string") return payload.detail;
+  if(payload.detail && typeof payload.detail === "object"){
+    if(typeof payload.detail.message === "string"){
+      const aid = payload.detail.approval_id ? ` (approval: ${payload.detail.approval_id})` : "";
+      return payload.detail.message + aid;
+    }
+  }
+  if(typeof payload.message === "string") return payload.message;
+  return fallback;
+}
+
+function setBusy(v){
+  busy = v;
+  el("sendBtn").disabled = v;
+  el("sendBtn").textContent = v ? "Envoi..." : "Envoyer";
+}
+
+function scrollChat(){
+  const c = el("chat");
+  c.scrollTop = c.scrollHeight + 9999;
+}
+
+function addMsg(who, text, cls, meta=""){
+  const d = document.createElement("div");
+  d.className = `bubble ${cls}`;
+  const w = document.createElement("div");
+  w.className = "who";
+  w.textContent = who;
+  const t = document.createElement("div");
+  t.className = "txt";
+  t.textContent = text;
+  d.appendChild(w);
+  d.appendChild(t);
+  if(meta){
+    const m = document.createElement("div");
+    m.className = "meta";
+    m.textContent = meta;
+    d.appendChild(m);
+  }
+  el("chat").appendChild(d);
+  scrollChat();
+  return d;
+}
+
+function addRouting(model, reason, conf){
+  const d = document.createElement("div");
+  d.className = "routing";
+  d.textContent = `→ ${model} [${conf}] — ${reason}`;
+  el("chat").appendChild(d);
+  scrollChat();
+  return d;
+}
+
+function updateChips(j){
+  const ok = !!j.ollama && !j.kill_switch;
+  const modelsOk = Object.values(j.models || {}).filter(Boolean).length;
+  const modelsTotal = Object.keys(j.models || {}).length;
+  const exchanges = j.memory?.total_exchanges_session ?? 0;
+
+  el("chip-health").textContent = ok ? "santé: healthy" : "santé: degraded";
+  el("chip-health").className = `chip ${ok ? "ok" : "bad"}`;
+  el("chip-models").textContent = `modèles: ${modelsOk}/${modelsTotal}`;
+  el("chip-memory").textContent = `session: ${exchanges} msg`;
+}
+
+async function updateStatus(){
+  el("session-label").textContent = `session: ${SID}`;
+  try{
+    const r = await fetch(BASE + "/health?session_id=" + encodeURIComponent(SID));
+    const j = await r.json();
+    updateChips(j);
+    el("status-line").textContent =
+      `Orion v${j.version} · ollama:${j.ollama ? "ok" : "ko"} · profil:${j.memory?.profile_facts ?? 0}`;
+    el("model-badge").textContent =
+      lastModel ? `Dernier modèle: ${lastModel} (${lastReason})` : "Dernier modèle: -";
+  }catch(e){
+    el("chip-health").textContent = "santé: offline";
+    el("chip-health").className = "chip bad";
+    el("status-line").textContent = "ERROR — Orion non joignable";
+  }
+}
+
+async function send(){
+  if(busy) return;
+  const inp = el("input");
+  const prompt = inp.value.trim();
+  if(!prompt) return;
+  setBusy(true);
+  addMsg("Oracle", prompt, "oracle");
+  inp.value = "";
+  try{
+    if(el("stream").checked){
+      await sendStream(prompt);
+    } else {
+      await sendBlocking(prompt);
+    }
+  } finally {
+    await updateStatus();
+    setBusy(false);
+    inp.focus();
+  }
+}
+
+async function sendBlocking(prompt){
+  try{
+    const r = await fetch(BASE + "/execute", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({session_id: SID, prompt, mode: "chat"})
+    });
+    let j = {};
+    try{ j = await r.json(); }catch(_){}
+    if(!r.ok){
+      addMsg("Erreur", errMsg(j, `Requête échouée (HTTP ${r.status})`), "orion");
+      return;
+    }
+    lastModel = j.model_used || "";
+    lastReason = j.route_reason || "";
+    lastConf = j.confidence || "";
+    addRouting(lastModel, lastReason, lastConf);
+    addMsg("Orion", j.reply || "", "orion", `${j.model_used} · ${j.duration_ms}ms`);
+  }catch(e){
+    addMsg("Erreur", e.message, "orion");
+  }
+}
+
+async function sendStream(prompt){
+  const routeDiv = document.createElement("div");
+  routeDiv.className = "routing";
+  routeDiv.textContent = "→ routage...";
+  el("chat").appendChild(routeDiv);
+
+  const bubble = addMsg("Orion", "", "orion");
+  const textDiv = bubble.querySelector(".txt");
+  const metaDiv = document.createElement("div");
+  metaDiv.className = "meta";
+  bubble.appendChild(metaDiv);
+  const cursor = document.createElement("span");
+  cursor.className = "cursor";
+  const textNode = document.createTextNode("");
+  textDiv.appendChild(textNode);
+  textDiv.appendChild(cursor);
+  scrollChat();
+
+  let pendingText = "";
+  let rafId = 0;
+  function flushTokens(){
+    if(pendingText){
+      textNode.data += pendingText;
+      pendingText = "";
+      scrollChat();
+    }
+    rafId = 0;
+  }
+  function scheduleFlush(){
+    if(!rafId) rafId = requestAnimationFrame(flushTokens);
+  }
+
+  try{
+    const resp = await fetch(BASE + "/execute/stream", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({session_id: SID, prompt, mode: "auto"})
+    });
+    if(!resp.ok){
+      cursor.remove();
+      textDiv.textContent = `Erreur stream (HTTP ${resp.status})`;
+      routeDiv.textContent = "→ échec du stream";
+      return;
+    }
+    if(!resp.body){
+      cursor.remove();
+      textDiv.textContent = "Erreur: flux indisponible";
+      routeDiv.textContent = "→ flux indisponible";
+      return;
+    }
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+
+    function handleSseLine(line){
+      if(!line.startsWith("data: ")) return;
+      try{
+        const ev = JSON.parse(line.slice(6));
+        if(ev.type === "route"){
+          lastModel = ev.model || "";
+          lastReason = ev.reason || "";
+          lastConf = ev.confidence || "";
+          routeDiv.textContent = `→ ${ev.model} [${ev.confidence}] — ${ev.reason}`;
+        }else if(ev.type === "token"){
+          pendingText += (ev.content || "");
+          scheduleFlush();
+        }else if(ev.type === "done"){
+          flushTokens();
+          cursor.remove();
+          metaDiv.textContent = `${ev.model_used} · ${ev.duration_ms}ms`;
+        }else if(ev.type === "error"){
+          flushTokens();
+          cursor.remove();
+          textDiv.textContent = `Erreur: ${ev.message}`;
+          routeDiv.textContent = "→ erreur côté serveur";
+        }
+      }catch(_){}
+    }
+
+    while(true){
+      const {done, value} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      const lines = buf.split("\\n");
+      buf = lines.pop();
+      for(const line of lines){
+        handleSseLine(line);
+      }
+    }
+    if(buf && buf.trim()){
+      for(const line of buf.split("\\n")){
+        handleSseLine(line);
+      }
+    }
+    flushTokens();
+    if(cursor.isConnected) cursor.remove();
+  }catch(e){
+    if(rafId) cancelAnimationFrame(rafId);
+    flushTokens();
+    if(cursor.isConnected) cursor.remove();
+    textDiv.textContent = `Erreur: ${e.message}`;
+    routeDiv.textContent = "→ erreur réseau";
+  }
+}
+
+function clearChat(){
+  el("chat").innerHTML = '<div class="hint">Historique visuel effacé. La mémoire Orion reste disponible côté serveur.</div>';
+}
+
+function newSession(){
+  SID = "session_" + Date.now();
+  localStorage.setItem("orion_sid", SID);
+  lastModel = ""; lastReason = ""; lastConf = "";
+  clearChat();
+  updateStatus();
+}
+
+el("input").addEventListener("keydown", (e) => {
+  if(e.key === "Enter" && !e.shiftKey){
+    e.preventDefault();
+    send();
+  }
+});
+
+updateStatus();
+setInterval(updateStatus, 5000);
+</script>
+</body>
+</html>

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orion — Brain Dashboard</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0a0a0f;color:#e0e0e0;padding:20px}
+h1{color:#ff7c7c;margin-bottom:20px;font-size:1.5em}
+h2{color:#ff9a9a;margin:16px 0 8px;font-size:1.1em}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-bottom:24px}
+.card{background:#14141f;border:1px solid #2a2a3a;border-radius:8px;padding:16px}
+.card h3{color:#ff7c7c;font-size:0.95em;margin-bottom:8px}
+.stat{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #1a1a2a}
+.stat .label{color:#888}
+.stat .value{color:#fff;font-weight:600}
+.ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}
+table{width:100%;border-collapse:collapse;margin:8px 0}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #1a1a2a;font-size:0.8em}
+th{color:#ff7c7c;font-weight:600}
+.bar{height:8px;background:#1a1a2a;border-radius:4px;overflow:hidden;margin-top:2px}
+.bar-fill{height:100%;border-radius:4px;transition:width 0.5s}
+.strategy-badge{display:inline-block;padding:2px 8px;border-radius:4px;font-size:0.75em;font-weight:600;margin:1px}
+.s-chat{background:#1a2f1a;color:#4ade80}
+.s-code{background:#1a1a3f;color:#818cf8}
+.s-research{background:#3f2a1a;color:#fbbf24}
+.s-system{background:#3f1a1a;color:#f87171}
+.s-mission{background:#2a1a3f;color:#c084fc}
+.s-hybrid{background:#1a3f3f;color:#22d3ee}
+.s-analysis{background:#2f2f1a;color:#e5e550}
+.btn{padding:6px 14px;border:1px solid #5a3a3a;background:#2f1a1a;color:#ff9a9a;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px}
+.btn:hover{background:#4f2a2a}
+input[type="text"]{padding:6px 10px;border:1px solid #3a3a5a;background:#14141f;color:#e0e0e0;border-radius:4px;font-size:0.85em;width:300px}
+#status{padding:8px 12px;border-radius:4px;margin-bottom:16px;font-size:0.85em}
+</style>
+</head>
+<body>
+<h1>Orion Brain</h1>
+<div id="status"></div>
+
+<h2>Pipeline</h2>
+<div class="grid" id="pipeline"></div>
+
+<h2>Strategy Distribution</h2>
+<div id="strategy-dist"></div>
+
+<h2>Learning</h2>
+<div class="grid" id="learning"></div>
+
+<h2>Recent Exchanges</h2>
+<div id="exchanges"></div>
+
+<h2>Test Intent Parser</h2>
+<div style="display:flex;gap:8px;align-items:center;margin:12px 0;flex-wrap:wrap">
+<input type="text" id="test-input" placeholder="Texte a analyser...">
+<button class="btn" onclick="testParse()">Parse</button>
+<button class="btn" onclick="testStrategy()">Strategize</button>
+<button class="btn" onclick="refresh()">Refresh</button>
+</div>
+<div id="test-result"></div>
+
+<script>
+const BASE = '';
+async function api(path, opts) {
+  const r = await fetch(BASE + path, opts);
+  return r.json();
+}
+
+async function refresh() {
+  try {
+    const d = await api('/brain/stats');
+    const sr = d.success_rate || 0;
+    const srColor = sr >= 0.8 ? 'ok' : sr >= 0.5 ? 'warn' : 'err';
+    document.getElementById('pipeline').innerHTML = `
+      <div class="card">
+        <h3>Cycles</h3>
+        <div class="stat"><span class="label">Total</span><span class="value">${d.total_cycles||0}</span></div>
+        <div class="stat"><span class="label">Succes</span><span class="value ok">${d.successes||0}</span></div>
+        <div class="stat"><span class="label">Echecs</span><span class="value err">${d.failures||0}</span></div>
+        <div class="stat"><span class="label">Taux succes</span><span class="value ${srColor}">${(sr*100).toFixed(1)}%</span></div>
+        <div class="stat"><span class="label">Dernier cycle</span><span class="value">${d.last_cycle_ms||0} ms</span></div>
+      </div>
+      <div class="card">
+        <h3>Mission</h3>
+        <div class="stat"><span class="label">Etat</span><span class="value">${d.mission_state||'idle'}</span></div>
+        <div class="stat"><span class="label">Erreurs actives</span><span class="value">${d.active_errors||0}</span></div>
+      </div>
+      <div class="card">
+        <h3>Memory</h3>
+        <div class="stat"><span class="label">Echanges session</span><span class="value">${(d.memory||{}).session_writes||0}</span></div>
+        <div class="stat"><span class="label">Total</span><span class="value">${(d.memory||{}).total_entries||0}</span></div>
+        <div class="stat"><span class="label">Taille</span><span class="value">${(d.memory||{}).file_size_kb||0} KB</span></div>
+      </div>`;
+
+    // Strategy distribution
+    const dist = d.strategy_distribution || {};
+    const total = Object.values(dist).reduce((a,b) => a+b, 0) || 1;
+    let distHtml = '<div class="card" style="max-width:600px">';
+    for (const [k,v] of Object.entries(dist).sort((a,b)=>b[1]-a[1])) {
+      const pct = ((v/total)*100).toFixed(1);
+      const cls = 's-' + k;
+      distHtml += `<div style="margin:4px 0">
+        <span class="strategy-badge ${cls}">${k}</span> <span style="color:#aaa">${v} (${pct}%)</span>
+        <div class="bar"><div class="bar-fill" style="width:${pct}%;background:${k==='chat'?'#4ade80':k==='code'?'#818cf8':k==='research'?'#fbbf24':k==='system'?'#f87171':k==='mission'?'#c084fc':'#22d3ee'}"></div></div>
+      </div>`;
+    }
+    distHtml += '</div>';
+    document.getElementById('strategy-dist').innerHTML = distHtml;
+
+    // Learning
+    const lr = d.learning || {};
+    document.getElementById('learning').innerHTML = `
+      <div class="card">
+        <h3>Apprentissage</h3>
+        <div class="stat"><span class="label">Updates session</span><span class="value">${lr.session_updates||0}</span></div>
+        <div class="stat"><span class="label">Succes</span><span class="value ok">${lr.session_successes||0}</span></div>
+        <div class="stat"><span class="label">Echecs</span><span class="value err">${lr.session_failures||0}</span></div>
+        <div class="stat"><span class="label">Taux</span><span class="value">${((lr.success_rate||0)*100).toFixed(1)}%</span></div>
+        <div class="stat"><span class="label">Log total</span><span class="value">${lr.total_log_entries||0}</span></div>
+      </div>`;
+
+    // Recent exchanges
+    const mem = await api('/brain/memory?limit=10');
+    const exs = mem.exchanges || [];
+    let exHtml = '<table><tr><th>Temps</th><th>Strategy</th><th>Model</th><th>Input</th><th>Verified</th><th>ms</th></tr>';
+    exs.reverse().forEach(e => {
+      const t = e.timestamp ? new Date(e.timestamp).toLocaleTimeString() : '?';
+      const cls = 's-' + (e.strategy||'chat');
+      exHtml += `<tr>
+        <td>${t}</td>
+        <td><span class="strategy-badge ${cls}">${e.strategy||'?'}</span></td>
+        <td>${e.model||'?'}</td>
+        <td title="${(e.input||'').substring(0,200)}">${(e.input||'').substring(0,50)}${(e.input||'').length>50?'...':''}</td>
+        <td>${e.verified ? '<span class="ok">oui</span>' : '<span class="err">non</span>'}</td>
+        <td>${e.duration_ms||0}</td>
+      </tr>`;
+    });
+    exHtml += '</table>';
+    document.getElementById('exchanges').innerHTML = exHtml;
+
+    document.getElementById('status').innerHTML = '<span class="ok">Charge</span> — ' + new Date().toLocaleTimeString();
+  } catch(e) {
+    document.getElementById('status').innerHTML = '<span class="err">Erreur: ' + e.message + '</span>';
+  }
+}
+
+async function testParse() {
+  const text = document.getElementById('test-input').value.trim();
+  if (!text) return;
+  const r = await api('/brain/parse', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+  document.getElementById('test-result').innerHTML = `<div class="card" style="max-width:600px;margin-top:8px">
+    <h3>Intent Parse</h3>
+    <div class="stat"><span class="label">Type</span><span class="value"><span class="strategy-badge s-${r.type}">${r.type}</span></span></div>
+    <div class="stat"><span class="label">Complexity</span><span class="value">${r.complexity}</span></div>
+    <div class="stat"><span class="label">Risk</span><span class="value ${r.risk>0.3?'err':r.risk>0?'warn':'ok'}">${r.risk}</span></div>
+    <div class="stat"><span class="label">Sources</span><span class="value">${r.needs_sources?'oui':'non'}</span></div>
+    <div class="stat"><span class="label">Tools</span><span class="value">${r.needs_tools?'oui':'non'}</span></div>
+    <div class="stat"><span class="label">Keywords</span><span class="value">${(r.keywords||[]).join(', ')}</span></div>
+    <div class="stat"><span class="label">Langue</span><span class="value">${r.language}</span></div>
+  </div>`;
+}
+
+async function testStrategy() {
+  const text = document.getElementById('test-input').value.trim();
+  if (!text) return;
+  const r = await api('/brain/strategize', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+  const i = r.intent || {};
+  document.getElementById('test-result').innerHTML = `<div class="card" style="max-width:600px;margin-top:8px">
+    <h3>Strategy Plan</h3>
+    <div class="stat"><span class="label">Intent</span><span class="value"><span class="strategy-badge s-${i.type}">${i.type}</span> (${i.complexity})</span></div>
+    <div class="stat"><span class="label">Strategy</span><span class="value"><span class="strategy-badge s-${r.strategy}">${r.strategy}</span></span></div>
+    <div class="stat"><span class="label">Model hint</span><span class="value">${r.model_hint||'auto'}</span></div>
+    <div class="stat"><span class="label">Source hint</span><span class="value">${r.source_hint||'none'}</span></div>
+    <div class="stat"><span class="label">Max sources</span><span class="value">${r.max_sources}</span></div>
+    <div class="stat"><span class="label">Tools</span><span class="value">${r.needs_tools?'oui':'non'}</span></div>
+    <div class="stat"><span class="label">Verification</span><span class="value">${r.needs_verification?'oui':'non'}</span></div>
+    <div class="stat"><span class="label">Risk</span><span class="value ${r.risk_level>=3?'err':r.risk_level>0?'warn':'ok'}">${r.risk_level}/5</span></div>
+    <div class="stat"><span class="label">Timeout</span><span class="value">${r.timeout_sec}s</span></div>
+    <div class="stat"><span class="label">Raison</span><span class="value">${r.reason}</span></div>
+  </div>`;
+}
+
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

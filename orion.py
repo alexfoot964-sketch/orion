@@ -31,13 +31,31 @@ pyautogui: Optional[Any] = None
 mss: Optional[Any] = None
 mss_tools: Optional[Any] = None
 try:
-    import pyautogui as _pyautogui
-    import mss as _mss
-    import mss.tools as _mss_tools
-    pyautogui = _pyautogui
-    mss = _mss
-    mss_tools = _mss_tools
-    DESKTOP_AVAILABLE = True
+    # Xlib.support.unix_connect bloque indéfiniment si DISPLAY inaccessible
+    # → XAUTHORITY auto-detect + timeout SIGALRM 5s
+    import os as _os_tmp
+    if _os_tmp.environ.get("DISPLAY") and not _os_tmp.environ.get("XAUTHORITY"):
+        _xa = Path(f"/run/user/{_os_tmp.getuid()}/gdm/Xauthority")
+        if _xa.exists():
+            _os_tmp.environ["XAUTHORITY"] = str(_xa)
+    del _os_tmp
+
+    def _pyautogui_timeout_handler(signum, frame):
+        raise TimeoutError("pyautogui import bloqué (X11 inaccessible)")
+    _old_handler = signal.signal(signal.SIGALRM, _pyautogui_timeout_handler)
+    signal.alarm(5)  # 5s max pour l'import
+    try:
+        import pyautogui as _pyautogui
+        import mss as _mss
+        import mss.tools as _mss_tools
+        pyautogui = _pyautogui
+        mss = _mss
+        mss_tools = _mss_tools
+        DESKTOP_AVAILABLE = True
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, _old_handler)
+    del _pyautogui_timeout_handler, _old_handler
 except Exception:
     DESKTOP_AVAILABLE = False
 
@@ -64,64 +82,117 @@ from memory.preferences import PreferencesStore, PREF_DETECT, PREF_RESET, PREF_L
 from memory.profile import UserProfile, PROFILE_PATTERNS, _default_delivery_address, _sanitize_delivery_address
 
 # ─── Modules Orion ────────────────────────────────────────────────────────────
-_SemanticMemoryCls: Optional[Any] = None
-try:
-    from memory.semantic import SemanticMemory as _SemanticMemory
-    _SemanticMemoryCls = _SemanticMemory
-except ImportError:
-    pass
+def _try_import(module: str, *names: str):
+    try:
+        mod = __import__(module, fromlist=names)
+        return tuple(getattr(mod, n) for n in names)
+    except ImportError:
+        return (None,) * len(names)
 
-_AgentTaskCls: Optional[Any] = None
-_TaskStoreCls: Optional[Any] = None
-_AgentLoopCls: Optional[Any] = None
+(_SemanticMemoryCls,) = _try_import("memory.semantic", "SemanticMemory")
+(_ConvStoreCls,) = _try_import("memory.store", "ConversationStore")
+(_RelationalMemoryCls,) = _try_import("memory.relational", "RelationalMemory")
+(_GoalStoreCls,) = _try_import("agent.goals", "GoalStore")
+(_ProjectStoreCls, _BOMEntryCls) = _try_import("agent.project", "ProjectStore", "BOMEntry")
+(_CapabilityCycleCls,) = _try_import("agent.capabilities", "CapabilityCycle")
+
+_AgentLoopCls = _AgentTaskCls = _TaskStoreCls = None
+_agent_loop_module = None  # type: ignore
+_AGENT_IMPORT_OK = False
 try:
-    from agent.task import AgentTask as _AgentTask, TaskStore as _TaskStore
-    from agent.loop import AgentLoop as _AgentLoop
+    from agent.task import AgentTask as _AgentTaskCls, TaskStore as _TaskStoreCls
+    from agent.loop import AgentLoop as _AgentLoopCls
     import agent.loop as _agent_loop_module
-    _AgentTaskCls = _AgentTask
-    _TaskStoreCls = _TaskStore
-    _AgentLoopCls = _AgentLoop
     _AGENT_IMPORT_OK = True
 except ImportError:
-    _agent_loop_module = None  # type: ignore
-    _AGENT_IMPORT_OK = False
-
-_ConvStoreCls: Optional[Any] = None
-try:
-    from memory.store import ConversationStore as _ConvStore
-    _ConvStoreCls = _ConvStore
-except ImportError:
     pass
 
-_RelationalMemoryCls: Optional[Any] = None
+# ─── Nouveaux modules noyau (core loop, mission, verification, etc.) ─────────
+_CoreLoopCls = _MissionMgrCls = _LifecycleMgrCls = _VerificationEngineCls = None
+_ToolPolicyEngineCls = _ErrorTrackerCls = _ActionRouterCls = _HabitEngineCls = None
+_CriticCls = _StrictPlannerCls = _RecoveryManagerCls = _ProjectManagerCls = None
+_ProceduralMemoryCls = _ErrorMemoryCls = _DecisionMemoryCls = _CapabilityMemoryCls = None
+_DailySummaryEngineCls = _SecurityJournalCls = _RollbackManagerCls = _SafeModeCls = None
+_ImprovementBacklogCls = _SelfImproveEngineCls = _OrionRuntimeCls = None
+_ActionRegistryCls = _RegisteredActionCls = _ExecutionTransactionCls = None
+_ContextBuilderCls = _AutonomyModeCls = None
 try:
-    from memory.relational import RelationalMemory as _RelationalMemory
-    _RelationalMemoryCls = _RelationalMemory
-except ImportError:
-    pass
+    from core.models import (
+        MissionState as _MissionStateModel,
+        ManagedTask as _ManagedTaskModel,
+        TaskStatus as _TaskStatusEnum,
+        ActionRequest as _ActionRequestModel,
+        ActionResult as _ActionResultModel,
+        ActionType as _ActionTypeEnum,
+        RiskLevel as _RiskLevelEnum,
+    )
+    from core.mission_state import MissionStateManager as _MissionMgrCls
+    from core.task_lifecycle import TaskLifecycleManager as _LifecycleMgrCls
+    from core.verification import VerificationEngine as _VerificationEngineCls
+    from core.tool_policy import ToolPolicyEngine as _ToolPolicyEngineCls
+    from core.error_tracker import ErrorTracker as _ErrorTrackerCls
+    from core.action_router import ActionRouter as _ActionRouterCls
+    from core.habits import (
+        HabitEngine as _HabitEngineCls,
+        TRIGGER_STARTUP, TRIGGER_AFTER_CHAT, TRIGGER_AFTER_ERROR,
+        TRIGGER_AFTER_COMMAND, TRIGGER_AFTER_CODE_CHANGE,
+        TRIGGER_AFTER_TOOL_FAIL, TRIGGER_DAILY,
+        TRIGGER_BEFORE_MODIFY_SELF, TRIGGER_AFTER_MODIFY_SELF,
+    )
+    from core.core_loop import OrionCoreLoop as _CoreLoopCls
+    from core.security import SecurityJournal as _SecurityJournalCls, RollbackManager as _RollbackManagerCls, SafeMode as _SafeModeCls
+    from core.self_improve import ImprovementBacklog as _ImprovementBacklogCls, SelfImproveEngine as _SelfImproveEngineCls
+    from core.daily_summary import DailySummaryEngine as _DailySummaryEngineCls
+    from core.runtime import OrionRuntime as _OrionRuntimeCls, AutonomyMode as _AutonomyModeCls
+    from core.action_registry import ActionRegistry as _ActionRegistryCls, RegisteredAction as _RegisteredActionCls
+    from core.execution_transaction import ExecutionTransaction as _ExecutionTransactionCls
+    from core.context_builder import ContextBuilder as _ContextBuilderCls, DecisionContext as _DecisionContext
+    from agent.critic import Critic as _CriticCls
+    from agent.planner import StrictPlanner as _StrictPlannerCls
+    from agent.recovery import RecoveryManager as _RecoveryManagerCls
+    from agent.projects import ProjectManager as _ProjectManagerCls
+    from memory.procedural import ProceduralMemory as _ProceduralMemoryCls
+    from memory.errors import ErrorMemory as _ErrorMemoryCls
+    from memory.decisions import DecisionMemory as _DecisionMemoryCls
+    from memory.capabilities import CapabilityMemory as _CapabilityMemoryCls
+    _CORE_MODULES_OK = True
+except ImportError as _core_err:
+    import logging as _log_tmp
+    _log_tmp.getLogger("orion").warning("Core modules import failed: %s", _core_err)
+    _CORE_MODULES_OK = False
 
-_GoalStoreCls: Optional[Any] = None
+# ─── Model & Source Intelligence ──────────────────────────────────────────────
+_ModelRegistryCls = _ResourceManagerCls = _ModelBenchmarkCls = _ModelRouterCls = None
+_ModelScoutCls = _ModelInstallerCls = _DatasetCollectorCls = None
+_SourceRegistryCls = _SourceCheckerCls = _SourceScoutCls = _SourceCrawlerCls = None
+_SourceScoringCls = _SourceRouterCls = _SourceMonitorCls = None
+_OllamaAdapterCls = _GroqAdapterCls = _CerebrasAdapterCls = None
+_INTELLIGENCE_OK = False
 try:
-    from agent.goals import GoalStore as _GoalStore
-    _GoalStoreCls = _GoalStore
-except ImportError:
-    pass
-
-_ProjectStoreCls: Optional[Any] = None
-_BOMEntryCls: Optional[Any] = None
-try:
-    from agent.project import ProjectStore as _ProjectStore, BOMEntry as _BOMEntry
-    _ProjectStoreCls = _ProjectStore
-    _BOMEntryCls = _BOMEntry
-except ImportError:
-    pass
-
-_CapabilityCycleCls: Optional[Any] = None
-try:
-    from agent.capabilities import CapabilityCycle as _CapabilityCycle
-    _CapabilityCycleCls = _CapabilityCycle
-except ImportError:
-    pass
+    from core.model_registry import ModelRegistry as _ModelRegistryCls
+    from core.resource_manager import ResourceManager as _ResourceManagerCls
+    from core.model_benchmark import ModelBenchmark as _ModelBenchmarkCls
+    from core.model_router import ModelRouter as _ModelRouterCls
+    from core.model_scout import ModelScout as _ModelScoutCls
+    from core.model_installer import ModelInstaller as _ModelInstallerCls
+    from core.model_adapters import OllamaAdapter as _OllamaAdapterCls, GroqAdapter as _GroqAdapterCls, CerebrasAdapter as _CerebrasAdapterCls
+    from core.source_registry import SourceRegistry as _SourceRegistryCls
+    from core.source_checker import SourceChecker as _SourceCheckerCls
+    from core.source_scout import SourceScout as _SourceScoutCls
+    from core.source_crawler import SourceCrawler as _SourceCrawlerCls
+    from core.source_scoring import SourceScoring as _SourceScoringCls
+    from core.source_router import SourceRouter as _SourceRouterCls
+    from core.source_monitor import SourceMonitor as _SourceMonitorCls
+    from core.dataset_collector import DatasetCollector as _DatasetCollectorCls
+    from core.intent_parser import IntentParser as _IntentParserCls
+    from core.strategy_engine import StrategyEngine as _StrategyEngineCls
+    from core.learning_loop import LearningLoop as _LearningLoopCls
+    from core.memory_writer import MemoryWriter as _MemoryWriterCls
+    from core.orion_brain import OrionBrain as _OrionBrainCls
+    _INTELLIGENCE_OK = True
+except ImportError as _intel_err:
+    import logging as _log_tmp2
+    _log_tmp2.getLogger("orion").warning("Intelligence modules import failed: %s", _intel_err)
 
 # ─── Paths ────────────────────────────────────────────────────────────────────
 
@@ -164,7 +235,22 @@ PREDICTIONS_FILE  = ROOT / "data" / "learned" / "predictions.jsonl"
 CRYSTAL_FACTS_FILE = ROOT / "data" / "learned" / "crystal_facts.jsonl"
 AGENT_CHANGELOG   = ROOT / "data" / "agent" / "changelog.md"
 
-for p in [JOURNAL.parent, MEMORY_FILE.parent, ERROR_LOG.parent, OPS_DIR, OUTBOX_DIR, PROJECTS_DIR, IDENTITY_DIR, VOICE_TMP_DIR, HYPOTHESES_FILE.parent, AGENT_CHANGELOG.parent]:
+# ─── Paths nouveaux modules ──────────────────────────────────────────────────
+MISSION_STATE_FILE = ROOT / "data" / "ops" / "mission_state.json"
+MANAGED_TASKS_DIR  = ROOT / "data" / "ops" / "managed_tasks"
+ERROR_PATTERNS_DIR = ROOT / "data" / "ops" / "error_tracking"
+PROCEDURAL_MEMORY_FILE = ROOT / "data" / "memory" / "procedural.json"
+ERROR_MEMORY_FILE  = ROOT / "data" / "memory" / "error_memory.json"
+DECISION_MEMORY_FILE = ROOT / "data" / "memory" / "decisions.json"
+CAPABILITY_MEMORY_FILE = ROOT / "data" / "memory" / "capabilities.json"
+DAILY_SUMMARY_DIR  = ROOT / "data" / "journal" / "daily"
+SECURITY_JOURNAL_FILE = ROOT / "data" / "ops" / "security_journal.jsonl"
+BACKUP_DIR         = ROOT / "data" / "ops" / "backups"
+IMPROVEMENT_BACKLOG_FILE = ROOT / "data" / "ops" / "improvement_backlog.json"
+PROJECT_MANAGER_DIR = ROOT / "data" / "projects" / "managed"
+
+for p in [JOURNAL.parent, MEMORY_FILE.parent, ERROR_LOG.parent, OPS_DIR, OUTBOX_DIR, PROJECTS_DIR, IDENTITY_DIR, VOICE_TMP_DIR, HYPOTHESES_FILE.parent, AGENT_CHANGELOG.parent,
+          MANAGED_TASKS_DIR, ERROR_PATTERNS_DIR, DAILY_SUMMARY_DIR, BACKUP_DIR, PROJECT_MANAGER_DIR]:
     p.mkdir(parents=True, exist_ok=True)
 for f in [ERROR_LOG, SECURITY_LOG, ALERT_LOG, CAPABILITY_TRACE_LOG]:
     if not f.exists():
@@ -193,33 +279,20 @@ def _env_bool(name: str, default: bool = False) -> bool:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
-def _env_int(name: str, default: int, min_value: int, max_value: int) -> int:
+def _env_num(name: str, default, min_value, max_value, cast=int):
     raw = os.environ.get(name)
     if raw is None:
         return default
     try:
-        v = int(raw)
-        if v < min_value:
-            return min_value
-        if v > max_value:
-            return max_value
-        return v
+        return max(min_value, min(max_value, cast(raw)))
     except Exception:
         return default
 
+def _env_int(name: str, default: int, min_value: int, max_value: int) -> int:
+    return _env_num(name, default, min_value, max_value, int)
+
 def _env_float(name: str, default: float, min_value: float, max_value: float) -> float:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        v = float(raw)
-        if v < min_value:
-            return min_value
-        if v > max_value:
-            return max_value
-        return v
-    except Exception:
-        return default
+    return _env_num(name, default, min_value, max_value, float)
 
 ORION_REQUIRE_APPROVAL = _env_bool("ORION_REQUIRE_APPROVAL", STRICT_PROD)
 ORION_SUPERVISOR_KEY = os.environ.get("ORION_SUPERVISOR_KEY", "").strip()
@@ -407,7 +480,6 @@ Terminologie haptique (OBLIGATOIRE — ne jamais inventer de signification) :
 - Ne pose JAMAIS de questions du genre "veux-tu en savoir plus ?" — agis ou réponds directement.
 - Jamais d'inventions sur tes capacités. Tu es {assistant}, pas ChatGPT ni Claude."""
 
-
 def _default_identity_payload() -> Dict[str, Any]:
     return {
         "version": 1,
@@ -422,7 +494,6 @@ def _default_identity_payload() -> Dict[str, Any]:
         "self_notes": [],
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-
 
 class IdentityStore:
     def __init__(self, path: Path):
@@ -517,11 +588,8 @@ class IdentityStore:
             await self._save_locked()
             return dict(self._data)
 
-
-
 # OutboxStore → store/outbox.py
 # AutonomousBacklogStore → store/backlog.py
-
 
 def _refresh_names_cache():
     now = time.monotonic()
@@ -540,27 +608,22 @@ def _refresh_names_cache():
         _IDENTITY_NAMES_CACHE["owner"]     = ORION_OWNER_NAME
     _IDENTITY_NAMES_CACHE["ts"] = now
 
-
 def _assistant_display_name() -> str:
     _refresh_names_cache()
     return _IDENTITY_NAMES_CACHE["assistant"] or ORION_INSTANCE_NAME
-
 
 def _owner_display_name() -> str:
     _refresh_names_cache()
     return _IDENTITY_NAMES_CACHE["owner"] or ORION_OWNER_NAME
 
-
 _IDENTITY_BLOCK_CACHE: Dict[str, Any] = {"value": None, "ts": 0.0}
 _IDENTITY_NAMES_CACHE: Dict[str, Any] = {"owner": None, "assistant": None, "ts": 0.0}
 _IDENTITY_BLOCK_TTL = 60.0  # secondes — invalidé aussi via identity_invalidate_cache()
-
 
 def identity_invalidate_cache():
     """Appelé après chaque PATCH /identity pour invalider le cache."""
     _IDENTITY_BLOCK_CACHE["ts"] = 0.0
     _IDENTITY_NAMES_CACHE["ts"] = 0.0
-
 
 def _identity_prompt_block() -> str:
     now = time.monotonic()
@@ -607,7 +670,6 @@ MODEL_SPECIALIZATIONS = {
 # _detect_hesitation → memory.preferences.detect_hesitation
 # _COMM_STYLE_ONBOARDING_AT → memory.preferences.COMM_STYLE_ONBOARDING_AT
 
-
 # ─── Context compression ──────────────────────────────────────────────────────
 
 ORION_CTX_MAX_TOKENS = _env_int("ORION_CTX_MAX_TOKENS", 2048, 256, 8192)
@@ -627,16 +689,12 @@ def _estimate_tokens(text: str) -> int:
     """Estimation tokens : ~1.3 tokens/mot, meilleur pour le français et l'Unicode."""
     return max(1, int(len(_WORD_RE.findall(text)) * 1.3))
 
-
 def _load_session_summary(session_id: str) -> str:
     p = _SUMMARIES_DIR / f"{session_id}.txt"
     if p.exists():
-        try:
+        with suppress(Exception):
             return p.read_text(encoding="utf-8").strip()
-        except Exception:
-            pass
     return ""
-
 
 def _save_session_summary(session_id: str, summary: str):
     try:
@@ -645,7 +703,6 @@ def _save_session_summary(session_id: str, summary: str):
             conv_store.update_summary(session_id, summary)
     except Exception:
         pass
-
 
 # ─── Conversation Memory ──────────────────────────────────────────────────────
 
@@ -842,7 +899,6 @@ _CACHE_SKIP_RE = re.compile(
     re.I,
 )
 
-
 class OrionResponseCache:
     def __init__(self, max_entries: int = 200, ttl_sec: int = 3600):
         self._max    = max_entries
@@ -910,9 +966,7 @@ class OrionResponseCache:
             "max_entries": self._max,
         }
 
-
 response_cache = OrionResponseCache(ORION_CACHE_MAX_ENTRIES, ORION_CACHE_TTL_SEC)
-
 
 # ─── Instances LLM (circuit breakers + clients depuis llm/) ──────────────────
 
@@ -996,6 +1050,143 @@ class Orion:
         except Exception:
             pass
         return "auto"
+
+    async def _try_agent_delegation(self, session_id, prompt, capability_mode, capability_trace, *, source="chat_auto", max_iter=40):
+        """Try to delegate to agent if capability_mode=='act'. Returns (reply, task_id, duration_ms) or None."""
+        if not (capability_mode == "act"
+                and capability_trace is not None
+                and getattr(capability_trace.decision, "can_act_via_agent", False)
+                and _AgentTaskCls is not None and task_store is not None and agent_loop is not None):
+            return None
+        if _running_agent_count() >= AGENT_MAX_RUNNING:
+            return None
+        t0 = time.monotonic()
+        goal = getattr(capability_trace.understanding, "distilled_goal", None) or prompt
+        task = _AgentTaskCls(goal=goal, shared_context={"source": source, "prompt": prompt[:500]})
+        task_store.save(task)
+        await agent_loop.start(task)
+        for _ in range(max_iter):
+            await asyncio.sleep(0.5)
+            loaded = task_store.load(task.id)
+            if loaded and loaded.status in {"done", "failed", "stopped"}:
+                task = loaded
+                break
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        if task.status == "done":
+            reply = "\n".join(str(r) for r in task.results if r) or "Tâche terminée."
+        elif task.status == "failed":
+            reply = f"Échec : {task.error or 'erreur inconnue'}"
+        else:
+            reply = f"Tâche en cours dans l'onglet Agent (id: {task.id})"
+        await self.memory.add_exchange(session_id, prompt, reply, "agent", "chat_auto_act", duration_ms)
+        return reply, task.id, duration_ms
+
+    async def _classify_and_route(self, session_id, prompt, *, chat_only=False):
+        """Classify intent, analyze capabilities, route to model. Returns (spec, effective_model_key, route_reason, capability_mode, capability_trace, high_load)."""
+        adaptive_state = await _update_runtime_adaptive_state()
+        high_load = adaptive_state.get("mode") == "high_load"
+        _mode_hint = "auto" if chat_only else await self._llm_classify_intent(prompt)
+        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True, mode_hint=_mode_hint)
+        route = self.router.classify(prompt)
+        spec = self.config.get_model(route.model_key)
+        effective_model_key = route.model_key
+        route_reason = route.reason
+        capability_mode = ""
+        if capability_trace is not None:
+            try:
+                capability_mode = str(capability_trace.decision.mode)
+            except Exception:
+                capability_mode = ""
+            preferred_key = self._capability_model_key(capability_trace, effective_model_key)
+            if preferred_key != effective_model_key:
+                spec = self.config.get_model(preferred_key)
+                effective_model_key = preferred_key
+                route_reason = f"{route_reason}|capability:{capability_mode or preferred_key}"
+        return spec, effective_model_key, route_reason, capability_mode, capability_trace, high_load
+
+    async def _prepare_prompt_context(self, session_id, prompt, spec, effective_model_key, route_reason, capability_trace, high_load, *, detach_label="context_refresh_bg"):
+        """Prefetch context, build prompt. Returns (full, model_timeout, gen_options, history_pairs, semantic_sources, route_reason, spec, effective_model_key)."""
+        refresh_task = asyncio.create_task(self._refresh_user_context(session_id, prompt))
+        use_semantic = self._should_use_semantic(prompt, high_load)
+        sem_support_task = asyncio.create_task(self._semantic_support(prompt)) if use_semantic else None
+        spec, effective_model_key = await self._ensure_model_available(spec, effective_model_key)
+        history, history_pairs, prof_ctx, prefs_ctx, _stripped = await self._resolve_context(
+            session_id, prompt, effective_model_key, high_load, refresh_task, detach_label)
+        if _stripped:
+            route_reason = f"{route_reason}|ctx_stripped"
+        extra_parts: List[str] = []
+        if _detect_hesitation(prompt):
+            extra_parts.append("L'utilisateur hésite. Propose exactement 2 options numérotées, sans introduction.")
+        sem_ctx, semantic_sources = await self._resolve_sem_and_cap(sem_support_task, capability_trace, extra_parts)
+        extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
+        full = self.build_prompt(effective_model_key, spec.name,
+                                 history, prof_ctx, prefs_ctx, prompt, extra)
+        model_timeout = self._effective_timeout(effective_model_key, spec.timeout, prompt, high_load)
+        gen_options = self._generation_options(effective_model_key, prompt, high_load)
+        return full, model_timeout, gen_options, history_pairs, semantic_sources, route_reason, spec, effective_model_key, prof_ctx, prefs_ctx, extra
+
+    async def _ensure_model_available(self, spec, effective_model_key):
+        """Check model is available in Ollama, fallback to default if not. Returns (spec, key)."""
+        avail = await self.client.list_models()
+        if avail and spec.name not in avail:
+            fb = self.config.get_model(self.config.default_model)
+            log_decision({"type": "model_fallback", "from": spec.name, "to": fb.name, "reason": "model_absent"})
+            return fb, self.config.default_model
+        return spec, effective_model_key
+
+    async def _launch_agent_task(self, task, session_id, prompt, trace, response):
+        task_store.save(task)
+        await agent_loop.start(task)
+        _v = {"status": "ok", "checks": ["agent_task_created"], "issues": []}
+        self._log_capability_result(session_id=session_id, prompt=prompt, trace=trace,
+                                     verification=_v, reply=task.id, outcome="act")
+        response.update({"task": task.to_dict(), "verification": _v})
+        return response
+
+    def _handle_clarify(self, session_id, prompt, trace, response):
+        question = self.capability_cycle.clarification_question(trace) if self.capability_cycle is not None else "Quel résultat exact veux-tu obtenir ?"
+        verification = self._verify_capability_output(prompt, question, trace)
+        self._log_capability_result(session_id=session_id, prompt=prompt, trace=trace,
+                                     verification=verification, reply=question, outcome="clarify")
+        response.update({"reply": question, "verification": verification or {}})
+        return response
+
+    def _finalize_plan(self, session_id, prompt, trace, verification, plan_steps, response):
+        plan_text = "\n".join(str(step) for step in plan_steps)
+        verification = self._verify_capability_output(prompt, plan_text, trace)
+        self._log_capability_result(session_id=session_id, prompt=prompt, trace=trace,
+                                     verification=verification, reply=plan_text, outcome="plan")
+        response.update({"plan": plan_steps, "tools_likely_used": _extract_tools_from_plan(plan_steps),
+                         "verification": verification or {}})
+        return response
+
+    async def _resolve_context(self, session_id, prompt, effective_model_key, high_load, refresh_task, detach_label="context_refresh_bg"):
+        """Resolve history/profile/prefs context. Returns (history, history_pairs, prof_ctx, prefs_ctx, stripped)."""
+        minimal = self._should_minimize_context(effective_model_key, prompt, high_load)
+        if minimal:
+            _detach_background_task(refresh_task, detach_label)
+            return "", [], "", "", True
+        await refresh_task
+        budget = self._history_budget_for_prompt(prompt, high_load)
+        return (
+            self.memory.get_history_text(session_id, max_tokens=budget),
+            self.memory.get_context_window(session_id, max_tokens=budget),
+            self.profile.get_context_block(),
+            self.prefs_store.get_context_block(session_id),
+            False,
+        )
+
+    async def _resolve_sem_and_cap(self, sem_support_task, capability_trace, extra_parts: list) -> tuple:
+        """Resolve semantic support + capability context, append to extra_parts. Returns (sem_ctx, semantic_sources)."""
+        sem_support = await sem_support_task if sem_support_task is not None else {"context": "", "sources": []}
+        sem_ctx = str((sem_support or {}).get("context", "") or "")
+        semantic_sources = list((sem_support or {}).get("sources", []) or [])
+        if sem_ctx:
+            extra_parts.append(sem_ctx)
+        cap_ctx = self._capability_prompt_extra(capability_trace)
+        if cap_ctx:
+            extra_parts.append(cap_ctx)
+        return sem_ctx, semantic_sources
 
     def _capability_prompt_extra(self, trace: Optional[Any]) -> str:
         cycle = self.capability_cycle
@@ -1302,70 +1493,27 @@ class Orion:
         *,
         capability_trace: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        adaptive_state = await _update_runtime_adaptive_state()
-        high_load = adaptive_state.get("mode") == "high_load"
-        route = self.router.classify(prompt)
-        spec = self.config.get_model(route.model_key)
-        effective_model_key = route.model_key
-        route_reason = route.reason
-        capability_mode = ""
-        if capability_trace is not None:
-            with suppress(Exception):
-                capability_mode = str(capability_trace.decision.mode)
-            preferred_key = self._capability_model_key(capability_trace, effective_model_key)
-            if preferred_key != effective_model_key:
-                spec = self.config.get_model(preferred_key)
-                effective_model_key = preferred_key
-                route_reason = f"{route_reason}|capability:{capability_mode or preferred_key}"
-
+        spec, effective_model_key, route_reason, capability_mode, capability_trace, high_load = \
+            await self._classify_and_route(session_id, prompt, chat_only=True)
         refresh_task = asyncio.create_task(self._refresh_user_context(session_id, prompt))
-        use_semantic = self._should_use_semantic(prompt, high_load)
-        sem_support_task = asyncio.create_task(self._semantic_support(prompt)) if use_semantic else None
-
-        _avail = await self.client.list_models()
-        if _avail and spec.name not in _avail:
-            _fb = self.config.get_model(self.config.default_model)
-            log_decision({"type": "model_fallback", "from": spec.name, "to": _fb.name, "reason": "model_absent"})
-            spec = _fb
-            effective_model_key = self.config.default_model
-
-        minimal_context = self._should_minimize_context(effective_model_key, prompt, high_load)
-        history_pairs: List[Dict] = []
-        if minimal_context:
-            _detach_background_task(refresh_task, "context_refresh_bg_document")
-            history = ""
-            prof_ctx = ""
-            prefs_ctx = ""
+        sem_support_task = asyncio.create_task(self._semantic_support(prompt)) if self._should_use_semantic(prompt, high_load) else None
+        spec, effective_model_key = await self._ensure_model_available(spec, effective_model_key)
+        history, history_pairs, prof_ctx, prefs_ctx, _stripped = await self._resolve_context(
+            session_id, prompt, effective_model_key, high_load, refresh_task, "context_refresh_bg_document")
+        if _stripped:
             route_reason = f"{route_reason}|ctx_stripped"
-        else:
-            await refresh_task
-            history_budget = self._history_budget_for_prompt(prompt, high_load)
-            history = self.memory.get_history_text(session_id, max_tokens=history_budget)
-            history_pairs = self.memory.get_context_window(session_id, max_tokens=history_budget)
-            prof_ctx = self.profile.get_context_block()
-            prefs_ctx = self.prefs_store.get_context_block(session_id)
-
         extra_parts: List[str] = []
-        sem_support = await sem_support_task if sem_support_task is not None else {"context": "", "sources": []}
-        sem_ctx = str((sem_support or {}).get("context", "") or "")
-        semantic_sources = list((sem_support or {}).get("sources", []) or [])
-        if sem_ctx:
-            extra_parts.append(sem_ctx)
-        cap_ctx = self._capability_prompt_extra(capability_trace)
-        if cap_ctx:
-            extra_parts.append(cap_ctx)
+        sem_ctx, semantic_sources = await self._resolve_sem_and_cap(sem_support_task, capability_trace, extra_parts)
         extra_parts.append(
-            "\n".join(
-                [
-                    "[DOCUMENT]",
-                    f"Nom: {extracted.get('name', path.name)}",
-                    f"Type: {extracted.get('suffix', path.suffix.lower()) or 'inconnu'}",
-                    f"Extracteur: {extracted.get('extractor', '')}",
-                    f"Taille: {extracted.get('size', 0)} octets",
-                    "Extrait:",
-                    str(extracted.get("text", "")),
-                ]
-            )
+            "\n".join([
+                "[DOCUMENT]",
+                f"Nom: {extracted.get('name', path.name)}",
+                f"Type: {extracted.get('suffix', path.suffix.lower()) or 'inconnu'}",
+                f"Extracteur: {extracted.get('extractor', '')}",
+                f"Taille: {extracted.get('size', 0)} octets",
+                "Extrait:",
+                str(extracted.get("text", "")),
+            ])
         )
         extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
         full = self.build_prompt(effective_model_key, spec.name, history, prof_ctx, prefs_ctx, prompt, extra)
@@ -1529,40 +1677,14 @@ class Orion:
         }
 
         if mode == "clarify":
-            question = self.capability_cycle.clarification_question(trace) if self.capability_cycle is not None else "Quel résultat exact veux-tu obtenir ?"
-            verification = self._verify_capability_output(prompt, question, trace)
-            self._log_capability_result(
-                session_id=session_id,
-                prompt=prompt,
-                trace=trace,
-                verification=verification,
-                reply=question,
-                outcome="clarify",
-            )
-            response.update({"reply": question, "verification": verification or {}})
-            return response
+            return self._handle_clarify(session_id, prompt, trace, response)
 
         if mode == "plan":
             if agent_loop is not None:
                 try:
                     goal = f"{trace.understanding.distilled_goal or prompt}\nDocument: {path.name}\nType: {path.suffix.lower() or 'inconnu'}"
                     plan_steps = await agent_loop._plan(goal, "")
-                    plan_text = "\n".join(str(step) for step in plan_steps)
-                    verification = self._verify_capability_output(prompt, plan_text, trace)
-                    self._log_capability_result(
-                        session_id=session_id,
-                        prompt=prompt,
-                        trace=trace,
-                        verification=verification,
-                        reply=plan_text,
-                        outcome="plan",
-                    )
-                    response.update({
-                        "plan": plan_steps,
-                        "tools_likely_used": _extract_tools_from_plan(plan_steps),
-                        "verification": verification or {},
-                    })
-                    return response
+                    return self._finalize_plan(session_id, prompt, trace, None, plan_steps, response)
                 except Exception as e:
                     log_error("capability_file_plan", f"{type(e).__name__}: {e}")
 
@@ -1600,21 +1722,7 @@ class Orion:
                     },
                 },
             )
-            task_store.save(task)
-            await agent_loop.start(task)
-            self._log_capability_result(
-                session_id=session_id,
-                prompt=prompt,
-                trace=trace,
-                verification={"status": "ok", "checks": ["agent_task_created"], "issues": []},
-                reply=task.id,
-                outcome="act",
-            )
-            response.update({
-                "task": task.to_dict(),
-                "verification": {"status": "ok", "checks": ["agent_task_created"], "issues": []},
-            })
-            return response
+            return await self._launch_agent_task(task, session_id, prompt, trace, response)
 
         result = await self.process_document_reply(
             session_id,
@@ -1844,10 +1952,8 @@ class Orion:
     async def process(self, session_id: str, prompt: str, *, chat_only: bool = False) -> dict:
         async with _SESSION_LAST_SEEN_LOCK:
             if session_id not in _session_last_seen and len(_session_last_seen) >= _SESSION_LAST_SEEN_MAX:
-                try:
+                with suppress(StopIteration):
                     _session_last_seen.pop(next(iter(_session_last_seen)))
-                except StopIteration:
-                    pass
             _session_last_seen[session_id] = time.monotonic()
         if KILL_SWITCH.exists():
             raise HTTPException(503, "Kill switch actif")
@@ -1872,118 +1978,20 @@ class Orion:
                 "circuit_open": True,
             }
 
-        adaptive_state = await _update_runtime_adaptive_state()
-        high_load = adaptive_state.get("mode") == "high_load"
-        # chat_only=True : /chat a déjà classifié via chat_with_tools (Groq), pas de doublon
-        _mode_hint = "auto" if chat_only else await self._llm_classify_intent(prompt)
-        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True, mode_hint=_mode_hint)
-        route = self.router.classify(prompt)
-        spec  = self.config.get_model(route.model_key)
-        effective_model_key = route.model_key
-        route_reason = route.reason
-        capability_mode = ""
-        if capability_trace is not None:
-            try:
-                capability_mode = str(capability_trace.decision.mode)
-            except Exception:
-                capability_mode = ""
-            preferred_key = self._capability_model_key(capability_trace, effective_model_key)
-            if preferred_key != effective_model_key:
-                spec = self.config.get_model(preferred_key)
-                effective_model_key = preferred_key
-                route_reason = f"{route_reason}|capability:{capability_mode or preferred_key}"
+        spec, effective_model_key, route_reason, capability_mode, capability_trace, high_load = \
+            await self._classify_and_route(session_id, prompt, chat_only=chat_only)
 
-        # NOTE: le shortcut "act → _chat_execute" a été supprimé.
-        # _chat_groq_tools_dispatch() gère l'action avant que orion.process() soit appelé.
-        # Ce bloc envoyait "exécute date" vers YouTube (bug de routing récursif).
+        _agent = await self._try_agent_delegation(session_id, prompt, capability_mode, capability_trace,
+                                                      source="chat_auto", max_iter=20 if chat_only else 40)
+        if _agent is not None:
+            reply, task_id, duration_ms = _agent
+            return {"session_id": session_id, "reply": reply, "task_id": task_id,
+                    "model_used": "agent", "model_key": "agent", "route_reason": "chat_auto_act",
+                    "confidence": "high", "duration_ms": duration_ms, "capability_mode": "act",
+                    "sources": [], "verification_status": "ok"}
 
-        # Délégation automatique à l'agent quand la demande est une action
-        if (capability_mode == "act"
-                and capability_trace is not None
-                and getattr(capability_trace.decision, "can_act_via_agent", False)
-                and _AgentTaskCls is not None and task_store is not None and agent_loop is not None):
-            if _running_agent_count() < AGENT_MAX_RUNNING:
-                t0_act = time.monotonic()
-                goal = getattr(capability_trace.understanding, "distilled_goal", None) or prompt
-                task = _AgentTaskCls(goal=goal, shared_context={"source": "chat_auto", "prompt": prompt[:500]})
-                task_store.save(task)
-                await agent_loop.start(task)
-                # chat_only : 10s max. Sinon : 20s.
-                _max_iter = 20 if chat_only else 40
-                for _ in range(_max_iter):
-                    await asyncio.sleep(0.5)
-                    loaded = task_store.load(task.id)
-                    if loaded and loaded.status in {"done", "failed", "stopped"}:
-                        task = loaded
-                        break
-                duration_ms = int((time.monotonic() - t0_act) * 1000)
-                if task.status == "done":
-                    results_text = "\n".join(str(r) for r in task.results if r)
-                    reply = results_text or "Tâche terminée."
-                elif task.status == "failed":
-                    reply = f"Échec : {task.error or 'erreur inconnue'}"
-                else:
-                    reply = f"Tâche en cours dans l'onglet Agent (id: {task.id})"
-                await self.memory.add_exchange(session_id, prompt, reply, "agent", "chat_auto_act", duration_ms)
-                return {
-                    "session_id": session_id,
-                    "reply": reply,
-                    "task_id": task.id,
-                    "model_used": "agent",
-                    "model_key": "agent",
-                    "route_reason": "chat_auto_act",
-                    "confidence": "high",
-                    "duration_ms": duration_ms,
-                    "capability_mode": "act",
-                    "sources": [],
-                    "verification_status": "ok",
-                }
-
-        # Précharge en parallèle pour réduire la latence du chemin /chat.
-        refresh_task = asyncio.create_task(self._refresh_user_context(session_id, prompt))
-        use_semantic = self._should_use_semantic(prompt, high_load)
-        sem_support_task = asyncio.create_task(self._semantic_support(prompt)) if use_semantic else None
-
-        # Fallback automatique si le modèle choisi est absent d'Ollama
-        _avail = await self.client.list_models()
-        if _avail and spec.name not in _avail:
-            _fb = self.config.get_model(self.config.default_model)
-            log_decision({"type": "model_fallback", "from": spec.name,
-                          "to": _fb.name, "reason": "model_absent"})
-            spec = _fb
-            effective_model_key = self.config.default_model
-
-        minimal_context = self._should_minimize_context(effective_model_key, prompt, high_load)
-        history_pairs: List[Dict] = []
-        if minimal_context:
-            _detach_background_task(refresh_task, "context_refresh_bg")
-            history = ""
-            prof_ctx = ""
-            prefs_ctx = ""
-            route_reason = f"{route_reason}|ctx_stripped"
-        else:
-            await refresh_task
-            history_budget = self._history_budget_for_prompt(prompt, high_load)
-            history = self.memory.get_history_text(session_id, max_tokens=history_budget)
-            history_pairs = self.memory.get_context_window(session_id, max_tokens=history_budget)
-            prof_ctx = self.profile.get_context_block()
-            prefs_ctx = self.prefs_store.get_context_block(session_id)
-        extra_parts: List[str] = []
-        if _detect_hesitation(prompt):
-            extra_parts.append("L'utilisateur hésite. Propose exactement 2 options numérotées, sans introduction.")
-        sem_support = await sem_support_task if sem_support_task is not None else {"context": "", "sources": []}
-        sem_ctx = str((sem_support or {}).get("context", "") or "")
-        semantic_sources = list((sem_support or {}).get("sources", []) or [])
-        if sem_ctx:
-            extra_parts.append(sem_ctx)
-        cap_ctx = self._capability_prompt_extra(capability_trace)
-        if cap_ctx:
-            extra_parts.append(cap_ctx)
-        extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
-        full      = self.build_prompt(effective_model_key, spec.name,
-                                             history, prof_ctx, prefs_ctx, prompt, extra)
-        model_timeout = self._effective_timeout(effective_model_key, spec.timeout, prompt, high_load)
-        gen_options = self._generation_options(effective_model_key, prompt, high_load)
+        full, model_timeout, gen_options, history_pairs, semantic_sources, route_reason, spec, effective_model_key, prof_ctx, prefs_ctx, extra = \
+            await self._prepare_prompt_context(session_id, prompt, spec, effective_model_key, route_reason, capability_trace, high_load)
         t0 = time.monotonic()
 
         # ── GitHub Models en primaire pour tout ce qui n'est pas fast/lightweight ─
@@ -2030,10 +2038,8 @@ class Orion:
                               "capability_mode": capability_mode,
                               "sources_count": len(semantic_sources),
                               "verification_status": (verification or {}).get("status", "")})
-                try:
+                with suppress(Exception):
                     emit_activity(f"[chat] {effective_model_key} · {duration_ms}ms · \"{prompt[:60]}\"", kind="chat")
-                except Exception:
-                    pass
                 return {"session_id": session_id, "reply": reply, "model_used": spec.name,
                         "model_key": effective_model_key, "route_reason": route_reason,
                         "confidence": route.confidence, "duration_ms": duration_ms,
@@ -2218,10 +2224,8 @@ class Orion:
             output = str(exec_raw)[:500]
 
         reply = f"```python\n{code}\n```\n\n**Résultat :**\n```\n{output}\n```"
-        try:
+        with suppress(Exception):
             await self.memory.add_exchange(session_id, prompt, reply, model_used=spec.name)
-        except Exception:
-            pass
         return {
             "session_id": session_id,
             "reply": reply,
@@ -2241,107 +2245,24 @@ class Orion:
             yield json.dumps({"type": "error", "message": "Kill switch actif"})
             return
 
-        adaptive_state = await _update_runtime_adaptive_state()
-        high_load = adaptive_state.get("mode") == "high_load"
-        _mode_hint = await self._llm_classify_intent(prompt)
-        capability_trace = self._analyze_capabilities(session_id, prompt, allow_actions=True, mode_hint=_mode_hint)
-        route = self.router.classify(prompt)
-        spec  = self.config.get_model(route.model_key)
-        effective_model_key = route.model_key
-        route_reason = route.reason
-        capability_mode = ""
-        if capability_trace is not None:
-            try:
-                capability_mode = str(capability_trace.decision.mode)
-            except Exception:
-                capability_mode = ""
-            preferred_key = self._capability_model_key(capability_trace, effective_model_key)
-            if preferred_key != effective_model_key:
-                spec = self.config.get_model(preferred_key)
-                effective_model_key = preferred_key
-                route_reason = f"{route_reason}|capability:{capability_mode or preferred_key}"
+        spec, effective_model_key, route_reason, capability_mode, capability_trace, high_load = \
+            await self._classify_and_route(session_id, prompt)
 
-        # Délégation automatique à l'agent quand la demande est une action
-        if (capability_mode == "act"
-                and capability_trace is not None
-                and getattr(capability_trace.decision, "can_act_via_agent", False)
-                and _AgentTaskCls is not None and task_store is not None and agent_loop is not None):
-            if _running_agent_count() < AGENT_MAX_RUNNING:
-                t0_act = time.monotonic()
-                goal = getattr(capability_trace.understanding, "distilled_goal", None) or prompt
-                task = _AgentTaskCls(goal=goal, shared_context={"source": "chat_stream_auto", "prompt": prompt[:500]})
+        _agent = await self._try_agent_delegation(session_id, prompt, capability_mode, capability_trace,
+                                                      source="chat_stream_auto")
+        if _agent is not None:
+            reply, task_id, duration_ms = _agent
+            yield json.dumps({"type": "route", "model": "agent", "model_key": "agent",
+                              "reason": "chat_auto_act", "confidence": "high"})
+            yield json.dumps({"type": "token", "content": "\n" + reply})
+            yield json.dumps({"type": "done", "duration_ms": duration_ms, "model_used": "agent",
+                              "model_key": "agent", "route_reason": "chat_auto_act",
+                              "confidence": "high", "capability_mode": "act",
+                              "task_id": task_id, "sources": [], "verification_status": "ok"})
+            return
 
-                task_store.save(task)
-                await agent_loop.start(task)
-                yield json.dumps({"type": "route", "model": "agent", "model_key": "agent",
-                                  "reason": "chat_auto_act", "confidence": "high"})
-                yield json.dumps({"type": "token", "content": "⏳ Exécution en cours..."})
-                # Attendre jusqu'à 20s pour un résultat inline
-                for _ in range(40):
-                    await asyncio.sleep(0.5)
-                    loaded = task_store.load(task.id)
-                    if loaded and loaded.status in {"done", "failed", "stopped"}:
-                        task = loaded
-                        break
-                duration_ms = int((time.monotonic() - t0_act) * 1000)
-                if task.status == "done":
-                    results_text = "\n".join(str(r) for r in task.results if r)
-                    reply = results_text or "Tâche terminée."
-                elif task.status == "failed":
-                    reply = f"Échec : {task.error or 'erreur inconnue'}"
-                else:
-                    reply = f"Tâche en cours dans l'onglet Agent (id: {task.id})"
-                await self.memory.add_exchange(session_id, prompt, reply, "agent", "chat_auto_act", duration_ms)
-                yield json.dumps({"type": "token", "content": "\n" + reply})
-                yield json.dumps({"type": "done", "duration_ms": duration_ms, "model_used": "agent",
-                                  "model_key": "agent", "route_reason": "chat_auto_act",
-                                  "confidence": "high", "capability_mode": "act",
-                                  "task_id": task.id, "sources": [], "verification_status": "ok"})
-                return
-
-        refresh_task = asyncio.create_task(self._refresh_user_context(session_id, prompt))
-        use_semantic = self._should_use_semantic(prompt, high_load)
-        sem_support_task = asyncio.create_task(self._semantic_support(prompt)) if use_semantic else None
-
-        # Fallback automatique si modèle absent
-        _avail = await self.client.list_models()
-        if _avail and spec.name not in _avail:
-            _fb = self.config.get_model(self.config.default_model)
-            log_decision({"type": "model_fallback", "from": spec.name,
-                          "to": _fb.name, "reason": "model_absent"})
-            spec = _fb
-            effective_model_key = self.config.default_model
-
-        minimal_context = self._should_minimize_context(effective_model_key, prompt, high_load)
-        history_pairs: List[Dict] = []
-        if minimal_context:
-            _detach_background_task(refresh_task, "context_refresh_bg_stream")
-            history = ""
-            prof_ctx = ""
-            prefs_ctx = ""
-        else:
-            await refresh_task
-            history_budget = self._history_budget_for_prompt(prompt, high_load)
-            history = self.memory.get_history_text(session_id, max_tokens=history_budget)
-            history_pairs = self.memory.get_context_window(session_id, max_tokens=history_budget)
-            prof_ctx = self.profile.get_context_block()
-            prefs_ctx = self.prefs_store.get_context_block(session_id)
-        extra_parts: List[str] = []
-        if _detect_hesitation(prompt):
-            extra_parts.append("L'utilisateur hésite. Propose exactement 2 options numérotées, sans introduction.")
-        sem_support = await sem_support_task if sem_support_task is not None else {"context": "", "sources": []}
-        sem_ctx = str((sem_support or {}).get("context", "") or "")
-        semantic_sources = list((sem_support or {}).get("sources", []) or [])
-        if sem_ctx:
-            extra_parts.append(sem_ctx)
-        cap_ctx = self._capability_prompt_extra(capability_trace)
-        if cap_ctx:
-            extra_parts.append(cap_ctx)
-        extra = "\n".join(part.strip() for part in extra_parts if str(part).strip())
-        full      = self.build_prompt(effective_model_key, spec.name,
-                                             history, prof_ctx, prefs_ctx, prompt, extra)
-        model_timeout = self._effective_timeout(effective_model_key, spec.timeout, prompt, high_load)
-        gen_options = self._generation_options(effective_model_key, prompt, high_load)
+        full, model_timeout, gen_options, history_pairs, semantic_sources, route_reason, spec, effective_model_key, prof_ctx, prefs_ctx, extra = \
+            await self._prepare_prompt_context(session_id, prompt, spec, effective_model_key, route_reason, capability_trace, high_load, detach_label="context_refresh_bg_stream")
         ollama_spec = spec
         ollama_model_key = effective_model_key
         ollama_route_reason = route_reason
@@ -2529,42 +2450,13 @@ class Orion:
         }
 
         if mode == "clarify":
-            question = self.capability_cycle.clarification_question(trace) if self.capability_cycle is not None else "Quel résultat exact veux-tu obtenir ?"
-            verification = self._verify_capability_output(prompt, question, trace)
-            self._log_capability_result(
-                session_id=session_id,
-                prompt=prompt,
-                trace=trace,
-                verification=verification,
-                reply=question,
-                outcome="clarify",
-            )
-            response.update({
-                "reply": question,
-                "verification": verification or {},
-            })
-            return response
+            return self._handle_clarify(session_id, prompt, trace, response)
 
         if mode == "plan":
             if agent_loop is not None:
                 try:
                     plan_steps = await agent_loop._plan(trace.understanding.distilled_goal or prompt, "")
-                    plan_text = "\n".join(str(step) for step in plan_steps)
-                    verification = self._verify_capability_output(prompt, plan_text, trace)
-                    self._log_capability_result(
-                        session_id=session_id,
-                        prompt=prompt,
-                        trace=trace,
-                        verification=verification,
-                        reply=plan_text,
-                        outcome="plan",
-                    )
-                    response.update({
-                        "plan": plan_steps,
-                        "tools_likely_used": _extract_tools_from_plan(plan_steps),
-                        "verification": verification or {},
-                    })
-                    return response
+                    return self._finalize_plan(session_id, prompt, trace, None, plan_steps, response)
                 except Exception as e:
                     log_error("capability_plan", f"{type(e).__name__}: {e}")
             result = await self.process(session_id, prompt)
@@ -2603,21 +2495,7 @@ class Orion:
                     "has_image": bool(image_base64),
                 },
             )
-            task_store.save(task)
-            await agent_loop.start(task)
-            self._log_capability_result(
-                session_id=session_id,
-                prompt=prompt,
-                trace=trace,
-                verification={"status": "ok", "checks": ["agent_task_created"], "issues": []},
-                reply=task.id,
-                outcome="act",
-            )
-            response.update({
-                "task": task.to_dict(),
-                "verification": {"status": "ok", "checks": ["agent_task_created"], "issues": []},
-            })
-            return response
+            return await self._launch_agent_task(task, session_id, prompt, trace, response)
 
         result = await (
             self.process_vision(session_id, prompt, image_base64, source="capability_run")
@@ -2632,14 +2510,12 @@ class Orion:
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
-
 # ─── Mode nuit ────────────────────────────────────────────────────────────────
 
 def _is_night_mode() -> bool:
     """Retourne True entre 22h et 7h heure locale."""
     h = time.localtime().tm_hour
     return h >= 22 or h < 7
-
 
 # ─── Telegram push ────────────────────────────────────────────────────────────
 
@@ -2657,7 +2533,6 @@ async def _send_telegram_msg(text: str) -> None:
     except Exception:
         pass
 
-
 # ─── Chain-of-Thought helper ──────────────────────────────────────────────────
 
 _COT_KEYWORDS = re.compile(
@@ -2666,7 +2541,6 @@ _COT_KEYWORDS = re.compile(
     r"d[eé]cision|choisir|recommande|impact|pros|cons|déboguer|optimis)\b",
     re.I,
 )
-
 
 def _is_complex_query(prompt: str, capability_trace: Optional[Any]) -> bool:
     """Détecte si la requête mérite un raisonnement structuré."""
@@ -2682,20 +2556,17 @@ def _is_complex_query(prompt: str, capability_trace: Optional[Any]) -> bool:
         pass
     return False
 
-
 def _cot_prefix(capability_trace: Optional[Any], prompt: str = "") -> str:
     """Retourne un préfixe CoT si la requête est complexe."""
     if _is_complex_query(prompt, capability_trace):
         return "[Réfléchis étape par étape avant de répondre]\n\n"
     return ""
 
-
 def _cot_system_hint(capability_trace: Optional[Any], prompt: str = "") -> str:
     """Instruction CoT à injecter dans le system prompt."""
     if _is_complex_query(prompt, capability_trace):
         return "Pour les questions complexes, structure ta réponse: analyse → raisonnement → conclusion."
     return ""
-
 
 def _length_hint(capability_trace: Optional[Any], prompt: str = "") -> str:
     """Guidance longueur selon le type de prompt."""
@@ -2719,7 +2590,6 @@ def _log_to_file(path: Path, line: str) -> None:
     except Exception:
         pass
 
-
 def _log_async_or_sync(path: Path, line: str) -> None:
     """Lance l'écriture en arrière-plan si une boucle asyncio tourne, sinon écrit en sync.
     Évite de bloquer le event loop sur le chemin critique /chat."""
@@ -2730,7 +2600,6 @@ def _log_async_or_sync(path: Path, line: str) -> None:
     except RuntimeError:
         # Contexte sync (boot, tests) : écriture directe
         _log_to_file(path, line)
-
 
 def log_decision(d: dict):
     line = json.dumps({"timestamp": now_iso(), **d}, ensure_ascii=False) + "\n"
@@ -2753,10 +2622,8 @@ def log_error(kind: str, detail: str, model: str = ""):
     except Exception:
         pass
     # Diffuser dans le flux d'activité
-    try:
+    with suppress(Exception):
         emit_activity(f"[erreur] {kind} · {detail[:120]}", kind="error")
-    except Exception:
-        pass
     # Signal NeedDetector — tool_failure vs erreur générique
     try:
         from agent.self_improvement import get_need_detector
@@ -2765,6 +2632,13 @@ def log_error(kind: str, detail: str, model: str = ""):
             asyncio.ensure_future(_fire_self_improvement(f"log_error:{kind}"))
     except Exception:
         pass
+    # ── Tracking erreurs dans les nouveaux modules ────────────────────────
+    if error_tracker is not None:
+        with suppress(Exception):
+            error_tracker.record(kind, detail[:300], source=kind, context=model)
+    if error_memory is not None:
+        with suppress(Exception):
+            error_memory.record(kind, detail[:300], source=kind)
 
 def _detach_background_task(task: "asyncio.Task[Any]", label: str) -> None:
     """Exécute une tâche en arrière-plan sans bloquer la réponse, avec journalisation d'erreur."""
@@ -3008,7 +2882,6 @@ _REMINDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
 _REMINDERS_LOCK = asyncio.Lock()
 _reminders_list: List[Dict[str, Any]] = []
 
-
 def _reminders_load():
     global _reminders_list
     if not _REMINDERS_FILE.exists():
@@ -3019,7 +2892,6 @@ def _reminders_load():
     except Exception:
         _reminders_list = []
 
-
 def _reminders_save():
     """Écriture synchrone — appeler uniquement depuis un thread (asyncio.to_thread) ou au boot."""
     try:
@@ -3029,13 +2901,10 @@ def _reminders_save():
     except Exception:
         pass
 
-
 async def _reminders_save_async():
     await asyncio.to_thread(_reminders_save)
 
-
 _reminders_load()
-
 
 async def _task_check_reminders():
     """Vérifie les rappels expirés toutes les 30s (schedulé dans lifespan)."""
@@ -3052,11 +2921,8 @@ async def _task_check_reminders():
     for r in fired:
         txt = r.get("text", "")
         await _send_telegram_msg(f"⏰ Rappel: {txt}")
-        try:
+        with suppress(Exception):
             await _notify_agent("Rappel", txt, "info")
-        except Exception:
-            pass
-
 
 # ─── Système de notes ─────────────────────────────────────────────────────────
 
@@ -3064,7 +2930,6 @@ _NOTES_FILE = ROOT / "data" / "memory" / "notes.json"
 _NOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
 _NOTES_LOCK = asyncio.Lock()
 _notes_list: List[Dict[str, Any]] = []
-
 
 def _notes_load():
     global _notes_list
@@ -3076,7 +2941,6 @@ def _notes_load():
     except Exception:
         _notes_list = []
 
-
 def _notes_save():
     """Écriture synchrone — appeler uniquement depuis un thread (asyncio.to_thread) ou au boot."""
     try:
@@ -3086,13 +2950,10 @@ def _notes_save():
     except Exception:
         pass
 
-
 async def _notes_save_async():
     await asyncio.to_thread(_notes_save)
 
-
 _notes_load()
-
 
 # ─── App & Singletons ─────────────────────────────────────────────────────────
 
@@ -3141,6 +3002,8 @@ async def lifespan(_: FastAPI):
     scheduler.add("self_improvement", 21_600, _task_self_improvement)  # toutes les 6h — tools.py protégé (444+bak+health_check)
     scheduler.add("maintenance",       7_200, _task_maintenance)       # toutes les 2h
     scheduler.add("morning_briefing",  3_600, _task_morning_briefing)  # toutes les 1h (parle seulement 8h-9h)
+    scheduler.add("daily_summary",   43_200, _task_daily_summary)      # toutes les 12h
+    scheduler.add("error_cleanup",   21_600, _task_error_cleanup)      # toutes les 6h
     runner = asyncio.create_task(scheduler._run_loop())
     await identity_store.ensure()
     await autonomy_backlog.ensure()
@@ -3153,6 +3016,11 @@ async def lifespan(_: FastAPI):
         _agent_loop_module._activity_callback = emit_activity
     # Vérifier les capacités en arrière-plan au démarrage
     asyncio.create_task(_check_capabilities())
+    # Trigger habitude startup (health, git status, erreurs récentes)
+    if habit_engine is not None:
+        asyncio.create_task(habit_engine.trigger(TRIGGER_STARTUP, {}))
+    # Peupler contenu initial (projets + mémoire procédurale) si premier lancement
+    asyncio.create_task(_init_core_content())
     # Pre-warm du modèle orion — le charge en RAM immédiatement, élimine le cold start
     asyncio.create_task(_warmup_orion_model())
     prewarm_task = None
@@ -3227,7 +3095,6 @@ _RUNTIME_METRICS: Dict[str, Any] = {
     "by_model": {},   # {model_name: {requests, errors, total_ms, max_ms}}
 }
 
-
 async def _metrics_record_model(model: str, duration_ms: int, error: bool = False):
     async with _METRICS_LOCK:
         m = _RUNTIME_METRICS["by_model"].setdefault(
@@ -3263,7 +3130,6 @@ _RUNTIME_ADAPTIVE: Dict[str, Any] = {
     "requests_in_flight": 0,
 }
 
-
 @dataclass(frozen=True)
 class SensorDef:
     sensor_id: str
@@ -3275,7 +3141,6 @@ class SensorDef:
     crit_above: Optional[float] = None
     warn_below: Optional[float] = None
     crit_below: Optional[float] = None
-
 
 _SENSOR_DEFS: List[SensorDef] = [
     # runtime (5)
@@ -3362,7 +3227,6 @@ _SENSOR_DEFS: List[SensorDef] = [
     SensorDef("scheduler_enabled_tasks", "autonomy", "gauge", "Nombre de tâches scheduler activées", warn_below=1.0, crit_below=1.0),
 ]
 
-
 def _sensor_status(defn: SensorDef, value: Optional[float]) -> str:
     if value is None:
         return "unknown"
@@ -3377,7 +3241,6 @@ def _sensor_status(defn: SensorDef, value: Optional[float]) -> str:
         return "warning"
     return "ok"
 
-
 def _sensor_thresholds(defn: SensorDef) -> Dict[str, float]:
     out: Dict[str, float] = {}
     if defn.warn_above is not None:
@@ -3389,7 +3252,6 @@ def _sensor_thresholds(defn: SensorDef) -> Dict[str, float]:
     if defn.crit_below is not None:
         out["crit_below"] = float(defn.crit_below)
     return out
-
 
 async def _sensor_values_snapshot() -> Dict[str, float]:
     adaptive_state = await _update_runtime_adaptive_state()
@@ -3483,7 +3345,6 @@ async def _sensor_values_snapshot() -> Dict[str, float]:
         "scheduler_enabled_tasks": scheduler_enabled_count,
     }
 
-
 async def _ops_sensors_payload() -> Dict[str, Any]:
     values = await _sensor_values_snapshot()
     sensors: List[Dict[str, Any]] = []
@@ -3517,7 +3378,6 @@ async def _ops_sensors_payload() -> Dict[str, Any]:
         "sensors": sensors,
     }
 
-
 def _read_swap_ratio() -> float:
     """Retourne la pression swap [0..1] depuis /proc/meminfo (Linux), sinon 0."""
     try:
@@ -3535,7 +3395,6 @@ def _read_swap_ratio() -> float:
         return max(0.0, min(1.0, used / total))
     except Exception:
         return 0.0
-
 
 def _read_mem_available_ratio() -> float:
     """Retourne la mémoire disponible [0..1] depuis /proc/meminfo (Linux), sinon 1."""
@@ -3555,14 +3414,12 @@ def _read_mem_available_ratio() -> float:
     except Exception:
         return 1.0
 
-
 def _adaptive_route_key(exclude: Optional[set] = None) -> str:
     excluded = exclude or set()
     for key in ("lightweight", "fast", "conversational", config.default_model):
         if key in config.models and key not in excluded:
             return key
     return config.default_model
-
 
 def _runtime_route_override(prompt: str) -> Optional[str]:
     if not ORION_ADAPTIVE_ROUTING:
@@ -3576,7 +3433,6 @@ def _runtime_route_override(prompt: str) -> Optional[str]:
         return key
     return None
 
-
 def _chat_metrics_from_paths(by_path: Dict[str, Any]) -> tuple[int, int]:
     count = 0
     lat_total = 0
@@ -3585,7 +3441,6 @@ def _chat_metrics_from_paths(by_path: Dict[str, Any]) -> tuple[int, int]:
         count += int(bucket.get("count", 0))
         lat_total += int(bucket.get("lat_ms_total", 0))
     return count, lat_total
-
 
 async def _update_runtime_adaptive_state(force: bool = False) -> Dict[str, Any]:
     if not ORION_ADAPTIVE_ROUTING:
@@ -3690,7 +3545,6 @@ if not FEEDBACK_LOG.exists():
 
 _FEEDBACK_LOCK = asyncio.Lock()
 
-
 class RoutingScoreBoard:
     """Calcule un score glissant par route_key à partir du feedback."""
     _WINDOW = 50
@@ -3766,7 +3620,6 @@ class RoutingScoreBoard:
             return None
         best = max(model_scores, key=lambda m: sum(model_scores[m]) / len(model_scores[m]))
         return best if len(model_scores[best]) >= 3 else None  # min 3 feedbacks
-
 
 routing_scoreboard = RoutingScoreBoard()
 
@@ -3978,7 +3831,6 @@ _DEGRADED_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 def _sanitize_orion_reply(reply: str) -> str:
     """Supprime les auto-introductions de modèle qui brisent l'identité Orion."""
     lines = reply.strip().splitlines()
@@ -3988,12 +3840,10 @@ def _sanitize_orion_reply(reply: str) -> str:
         reply = "\n".join(lines).strip()
     return reply or "..."
 
-
 def _is_degraded_reply(reply: str) -> bool:
     """True si la réponse est manifestement inutilisable."""
     r = reply.strip()
     return len(r) < 6 or bool(_DEGRADED_RE.match(r))
-
 
 def _is_loopback_request(request: Request) -> bool:
     """True si la requête provient de localhost/loopback."""
@@ -4103,10 +3953,7 @@ async def _enforce_sensitive_budget(request: Request):
             headers={"Retry-After": str(retry_after)},
         )
 
-
-
 # ApprovalStore → store/approval.py
-
 
 def _approval_fingerprint(action: str, payload: Dict[str, Any]) -> str:
     base = json.dumps({"action": action, "payload": payload}, sort_keys=True, ensure_ascii=False)
@@ -4178,7 +4025,6 @@ async def require_sensitive_access(
     await require_desktop_auth(request, x_orion_key)
     await _enforce_sensitive_rate_limit(request)
     await _enforce_sensitive_budget(request)
-
 
 async def require_chat_access(
     request: Request,
@@ -4252,6 +4098,1314 @@ semantic_memory = _SemanticMemoryCls(SEMANTIC_DB) if _SemanticMemoryCls is not N
 if relational_memory is not None and semantic_memory is not None:
     with suppress(Exception):
         relational_memory.set_semantic_callback(semantic_memory.add)
+
+# ─── Initialisation nouveaux modules noyau ────────────────────────────────────
+mission_manager: Optional[Any] = None
+lifecycle_manager: Optional[Any] = None
+verification_engine: Optional[Any] = None
+tool_policy_engine: Optional[Any] = None
+error_tracker: Optional[Any] = None
+action_router: Optional[Any] = None
+habit_engine: Optional[Any] = None
+critic: Optional[Any] = None
+strict_planner: Optional[Any] = None
+recovery_manager: Optional[Any] = None
+project_manager: Optional[Any] = None
+procedural_memory: Optional[Any] = None
+error_memory: Optional[Any] = None
+decision_memory: Optional[Any] = None
+capability_memory: Optional[Any] = None
+daily_summary_engine: Optional[Any] = None
+security_journal: Optional[Any] = None
+rollback_manager: Optional[Any] = None
+safe_mode: Optional[Any] = None
+improvement_backlog: Optional[Any] = None
+self_improve_engine: Optional[Any] = None
+core_loop: Optional[Any] = None
+orion_runtime: Optional[Any] = None
+action_registry: Optional[Any] = None
+execution_tx: Optional[Any] = None
+context_builder: Optional[Any] = None
+
+if _CORE_MODULES_OK:
+    try:
+        mission_manager = _MissionMgrCls(MISSION_STATE_FILE)
+        lifecycle_manager = _LifecycleMgrCls(MANAGED_TASKS_DIR)
+        verification_engine = _VerificationEngineCls(http_client=client)
+        tool_policy_engine = _ToolPolicyEngineCls(
+            require_approval_above=_RiskLevelEnum.destructive,
+            safe_mode=False,
+        )
+        error_tracker = _ErrorTrackerCls(ERROR_PATTERNS_DIR, threshold=3, window_hours=24)
+        action_router = _ActionRouterCls()
+        habit_engine = _HabitEngineCls()
+        critic = _CriticCls()
+        strict_planner = _StrictPlannerCls()
+        recovery_manager = _RecoveryManagerCls(max_retries=2)
+        project_manager = _ProjectManagerCls(PROJECT_MANAGER_DIR)
+        procedural_memory = _ProceduralMemoryCls(PROCEDURAL_MEMORY_FILE)
+        error_memory = _ErrorMemoryCls(ERROR_MEMORY_FILE)
+        decision_memory = _DecisionMemoryCls(DECISION_MEMORY_FILE)
+        capability_memory = _CapabilityMemoryCls(CAPABILITY_MEMORY_FILE)
+        def _get_tasks_for_summary():
+            """Callback: récupère les tâches pour le résumé quotidien."""
+            if lifecycle_manager is None:
+                return []
+            return [t.model_dump(mode="json") for t in lifecycle_manager.list_recent(50)]
+
+        def _get_errors_for_summary():
+            """Callback: récupère les erreurs pour le résumé quotidien."""
+            if error_tracker is None:
+                return []
+            return [p.model_dump(mode="json") for p in error_tracker.get_active_patterns()]
+
+        def _get_caps_for_summary():
+            """Callback: récupère les capacités pour le résumé quotidien."""
+            if capability_memory is None:
+                return {}
+            return capability_memory.get_context_block()
+
+        daily_summary_engine = _DailySummaryEngineCls(
+            DAILY_SUMMARY_DIR,
+            get_tasks_fn=_get_tasks_for_summary,
+            get_errors_fn=_get_errors_for_summary,
+            get_capabilities_fn=_get_caps_for_summary,
+        )
+        security_journal = _SecurityJournalCls(SECURITY_JOURNAL_FILE)
+        rollback_manager = _RollbackManagerCls(BACKUP_DIR, ROOT)
+        safe_mode = _SafeModeCls()
+        improvement_backlog = _ImprovementBacklogCls(IMPROVEMENT_BACKLOG_FILE)
+
+        # Assembler la boucle principale
+        core_loop = _CoreLoopCls(
+            mission=mission_manager,
+            lifecycle=lifecycle_manager,
+            verifier=verification_engine,
+            policy=tool_policy_engine,
+            errors=error_tracker,
+        )
+        # Intelligence wiring (injecté après init, les singletons sont créés plus bas)
+        # Sera complété dans le bloc _INTELLIGENCE_OK ci-dessous
+        # ── Runtime Kernel v4 ────────────────────────────────────────────────
+        action_registry = _ActionRegistryCls()
+        execution_tx = _ExecutionTransactionCls()
+        context_builder = _ContextBuilderCls(
+            get_mission_fn=lambda: mission_manager.state.model_dump(mode="json") if mission_manager else {},
+            get_failures_fn=lambda prompt: [
+                {"type": p.error_type, "message": p.sample_message[:80]}
+                for p in (error_tracker.get_active_patterns() if error_tracker else [])
+            ],
+            get_procedures_fn=lambda prompt: [
+                p.model_dump(mode="json")
+                for p in (procedural_memory.find_matching(prompt) if procedural_memory else [])
+            ][:3],
+            get_tasks_fn=lambda: [
+                t.model_dump(mode="json")
+                for t in (lifecycle_manager.list_active() if lifecycle_manager else [])
+            ],
+            get_errors_fn=lambda: [
+                p.model_dump(mode="json")
+                for p in (error_tracker.get_active_patterns() if error_tracker else [])
+            ],
+        )
+        orion_runtime = _OrionRuntimeCls(
+            registry=action_registry,
+            transaction=execution_tx,
+            context_builder=context_builder,
+        )
+
+        import logging as _log_init
+        _log_init.getLogger("orion").info("Core modules + Runtime Kernel initialisés")
+    except Exception as _init_err:
+        import logging as _log_init
+        _log_init.getLogger("orion").error("Core modules init failed: %s", _init_err)
+
+# ── Media Player singleton ────────────────────────────────────────────────────
+orion_media: Optional[Any] = None
+try:
+    from core.media_player import OrionMediaPlayer
+    orion_media = OrionMediaPlayer()
+    import logging as _log_media
+    _log_media.getLogger("orion").info("OrionMediaPlayer initialisé")
+except Exception as _media_err:
+    import logging as _log_media
+    _log_media.getLogger("orion").warning("Media player init failed: %s", _media_err)
+
+# ── Model & Source Intelligence singletons ───────────────────────────────────
+model_registry: Optional[Any] = None
+resource_manager: Optional[Any] = None
+model_benchmark: Optional[Any] = None
+model_router: Optional[Any] = None
+model_scout: Optional[Any] = None
+model_installer: Optional[Any] = None
+source_registry: Optional[Any] = None
+source_checker: Optional[Any] = None
+source_scout: Optional[Any] = None
+source_crawler: Optional[Any] = None
+source_scoring: Optional[Any] = None
+source_router: Optional[Any] = None
+source_monitor: Optional[Any] = None
+dataset_collector: Optional[Any] = None
+
+if _INTELLIGENCE_OK:
+    try:
+        model_registry = _ModelRegistryCls()
+        resource_manager = _ResourceManagerCls()
+        model_benchmark = _ModelBenchmarkCls()
+        source_registry = _SourceRegistryCls()
+        source_checker = _SourceCheckerCls()
+        source_scoring = _SourceScoringCls(source_registry)
+        source_scout = _SourceScoutCls(source_registry)
+        source_crawler = _SourceCrawlerCls()
+        source_router = _SourceRouterCls(source_registry)
+        source_monitor = _SourceMonitorCls(source_registry, source_checker, source_scoring)
+        dataset_collector = _DatasetCollectorCls()
+
+        # Adapters — wrappent les clients LLM existants
+        _adapters: dict = {}
+        if client is not None:
+            _adapters["ollama"] = _OllamaAdapterCls(client)
+        if groq_cloud_client is not None:
+            _adapters["groq"] = _GroqAdapterCls(groq_cloud_client)
+        if cerebras_client is not None:
+            _adapters["cerebras"] = _CerebrasAdapterCls(cerebras_client)
+
+        model_router = _ModelRouterCls(
+            registry=model_registry,
+            resource_manager=resource_manager,
+            adapters=_adapters,
+            mode="active",
+        )
+        model_scout = _ModelScoutCls(model_registry)
+        model_installer = _ModelInstallerCls(model_registry)
+
+        # Import seeds si vide
+        if source_registry.stats().get("total", 0) == 0:
+            _seeds = ROOT / "data" / "sources" / "seeds.json"
+            if _seeds.exists():
+                source_registry.import_seeds(_seeds)
+
+        # Wire intelligence au core_loop
+        if core_loop is not None:
+            core_loop.model_router = model_router
+            core_loop.source_router = source_router
+            core_loop.dataset_collector = dataset_collector
+
+        import logging as _log_intel
+        _log_intel.getLogger("orion").info(
+            "Intelligence modules OK: %d models, %d sources, adapters=%s",
+            model_registry.stats()["total"],
+            source_registry.stats().get("total", 0),
+            list(_adapters.keys()),
+        )
+    except Exception as _intel_init_err:
+        import logging as _log_intel
+        _log_intel.getLogger("orion").error("Intelligence init failed: %s", _intel_init_err)
+
+# ─── ORION BRAIN — Cerveau unique ────────────────────────────────────────────
+orion_brain: Optional[Any] = None
+_BRAIN_OK = False
+if _INTELLIGENCE_OK and _CORE_MODULES_OK and _OrionBrainCls is not None:
+    try:
+        _brain_strategy = _StrategyEngineCls()
+        _brain_learning = _LearningLoopCls(
+            model_router=model_router,
+            source_scoring=source_scoring,
+            strategy_engine=_brain_strategy,
+            dataset_collector=dataset_collector,
+        )
+        _brain_memory = _MemoryWriterCls()
+
+        async def _brain_execute(prompt: str, model_id: str, strategy: str, needs_tools: bool = False) -> dict:
+            """Callback d'exécution du Brain → délègue au Runtime.
+
+            Le Brain passe model_id + strategy + needs_tools.
+            - needs_tools=False → skip classify, exécuteur pur (chat direct)
+            - needs_tools=True  → laisse le Runtime classifier via Groq tool-calling
+                                  pour dispatcher les actions (open_app, run_command, etc.)
+            """
+            if orion_runtime is None:
+                return {"response": "Runtime non initialisé.", "error": True}
+            rt_result = await orion_runtime.handle(
+                prompt, source="brain",
+                model_override=model_id if model_id else None,
+                # Ne PAS bypass classify si la requête nécessite des tools
+                strategy_override=strategy if (strategy and not needs_tools) else None,
+            )
+            return {
+                "response": rt_result.response or rt_result.error or "",
+                "action_taken": rt_result.action_taken,
+                "action_name": rt_result.action_name,
+                "verified": rt_result.verified,
+                "duration_ms": rt_result.duration_ms,
+                "route_reason": rt_result.route_reason,
+                "model_used": model_id,
+            }
+
+        orion_brain = _OrionBrainCls(
+            mission=mission_manager,
+            verifier=verification_engine,
+            policy=tool_policy_engine,
+            errors=error_tracker,
+            intent_parser=_IntentParserCls(),
+            strategy_engine=_brain_strategy,
+            learning_loop=_brain_learning,
+            memory_writer=_brain_memory,
+            execute_fn=_brain_execute,
+        )
+        # Wire intelligence
+        orion_brain.model_router = model_router
+        orion_brain.source_router = source_router
+        orion_brain.dataset_collector = dataset_collector
+        _BRAIN_OK = True
+
+        import logging as _log_brain
+        _log_brain.getLogger("orion").info("OrionBrain initialized OK")
+    except Exception as _brain_err:
+        import logging as _log_brain
+        _log_brain.getLogger("orion").error("Brain init failed: %s", _brain_err)
+
+# ── Enregistrement des habitudes concrètes ──────────────────────────────────
+
+def _register_concrete_habits():
+    """Enregistre les habitudes automatiques d'Orion."""
+    if habit_engine is None:
+        return
+
+    import subprocess
+
+    # Startup: health check + vérifier erreurs récentes
+    async def _habit_startup_health(ctx):
+        try:
+            proc = await asyncio.create_subprocess_shell(
+                "curl -sf http://127.0.0.1:8000/health",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            return f"health: {out.decode()[:100]}"
+        except Exception as e:
+            return f"health check failed: {e}"
+
+    habit_engine.register_simple(
+        "startup_health", TRIGGER_STARTUP, _habit_startup_health,
+        description="Vérifie la santé d'Orion au démarrage",
+    )
+
+    # After error: enregistrer dans error_memory + chercher solution connue
+    async def _habit_after_error(ctx):
+        err_type = ctx.get("error_type", "unknown")
+        err_msg = ctx.get("message", "")[:200]
+        if error_memory is not None:
+            similar = error_memory.find_similar(err_type, err_msg)
+            if similar:
+                return f"Solution connue: {similar[0].get('solution', 'aucune')[:100]}"
+        return "Pas de solution connue"
+
+    habit_engine.register_simple(
+        "after_error_lookup", TRIGGER_AFTER_ERROR, _habit_after_error,
+        cooldown_sec=10,
+        description="Cherche une solution connue dans error_memory après erreur",
+    )
+
+    # After code change: py_compile
+    async def _habit_compile_check(ctx):
+        filepath = ctx.get("filepath", "")
+        if not filepath or not filepath.endswith(".py"):
+            return "skip — pas un .py"
+        try:
+            proc = await asyncio.create_subprocess_shell(
+                f"python3 -m py_compile {filepath}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+            if proc.returncode == 0:
+                return "compile OK"
+            return f"compile FAIL: {stderr.decode()[:200]}"
+        except Exception as e:
+            return f"compile check error: {e}"
+
+    habit_engine.register_simple(
+        "after_code_compile", TRIGGER_AFTER_CODE_CHANGE, _habit_compile_check,
+        description="Vérifie la compilation après modification de code Python",
+    )
+
+    # After command: log dans le security journal
+    async def _habit_log_command(ctx):
+        cmd = ctx.get("cmd", "")[:200]
+        if security_journal is not None and cmd:
+            security_journal.log(
+                action=f"habit_log: {cmd[:80]}",
+                risk_level=_RiskLevelEnum.shell_command,
+                approved=True, approved_by="habit",
+                details={"cmd": cmd},
+            )
+        return "logged"
+
+    habit_engine.register_simple(
+        "after_command_log", TRIGGER_AFTER_COMMAND, _habit_log_command,
+        description="Log chaque commande exécutée dans le journal sécurité",
+    )
+
+    # Daily: générer résumé quotidien
+    async def _habit_daily_summary(ctx):
+        if daily_summary_engine is not None:
+            summary = daily_summary_engine.generate()
+            return f"Résumé: {summary.get('tasks_completed', 0)} tâches OK"
+        return "daily_summary_engine absent"
+
+    habit_engine.register_simple(
+        "daily_summary", TRIGGER_DAILY, _habit_daily_summary,
+        cooldown_sec=3600,
+        description="Génère le résumé quotidien automatiquement",
+    )
+
+if _CORE_MODULES_OK:
+    with suppress(Exception):
+        _register_concrete_habits()
+
+# ── Contenu initial au startup (projets + procédures) ───────────────────────
+
+async def _init_core_content():
+    """Peuple les projets initiaux et la mémoire procédurale au premier lancement."""
+    # Projets initiaux
+    if project_manager is not None and not project_manager.list_all():
+        try:
+            project_manager.create(
+                name="Orion",
+                objective="IA ambient locale autonome — observer, comprendre, agir, vérifier, apprendre",
+                files=["orion.py", "core/", "agent/", "memory/", "llm/", "static/"],
+            )
+            project_manager.create(
+                name="Haptique",
+                objective="Stimulateur wellness ESP32-S3 — PCB, firmware, 3D, BOM",
+                files=["~/PCB_Haptique/"],
+            )
+        except Exception:
+            pass
+
+    # Mémoire procédurale — workflows connus
+    if procedural_memory is not None and not procedural_memory.list_all():
+        try:
+            procedural_memory.learn(
+                trigger="corriger Orion",
+                steps=[
+                    "lire CLAUDE.md pour contexte",
+                    "identifier le fichier concerné",
+                    "lire le code autour du bug",
+                    "appliquer le patch",
+                    "python3 -m py_compile orion.py",
+                    "systemctl --user restart orion.service",
+                    "curl -sf http://127.0.0.1:8000/health",
+                ],
+                verification="health check retourne ok",
+                tags=["orion", "dev", "bugfix"],
+            )
+            procedural_memory.learn(
+                trigger="ajouter un endpoint API",
+                steps=[
+                    "lire la structure existante dans orion.py",
+                    "ajouter la route @app.get ou @app.post",
+                    "implémenter le handler",
+                    "py_compile pour vérifier syntaxe",
+                    "restart service",
+                    "tester avec curl",
+                ],
+                verification="curl retourne 200",
+                tags=["orion", "api", "dev"],
+            )
+            procedural_memory.learn(
+                trigger="modifier le PCB haptique",
+                steps=[
+                    "lire data/knowledge/haptique_project.md",
+                    "lire data/knowledge/pcb_design_rules.md",
+                    "ouvrir le projet KiCad dans ~/PCB_Haptique/",
+                    "appliquer les modifications",
+                    "vérifier les DRC JLCPCB",
+                    "mettre à jour le BOM",
+                ],
+                verification="DRC passe sans erreur",
+                tags=["haptique", "pcb", "hardware"],
+            )
+            procedural_memory.learn(
+                trigger="déployer une modification Orion",
+                steps=[
+                    "python3 -m py_compile orion.py",
+                    "python3 -m pytest tests/regression_tests.py -x",
+                    "systemctl --user restart orion.service",
+                    "curl -sf http://127.0.0.1:8000/health",
+                    "python3 tests/smoke_test.py",
+                ],
+                verification="tous les tests passent + health ok",
+                tags=["orion", "deploy", "ci"],
+            )
+        except Exception:
+            pass
+
+# ── Câblage core_loop callbacks ─────────────────────────────────────────────
+
+def _wire_core_loop_callbacks():
+    """Branche les vrais callbacks dans core_loop (observe, memorize, improve)."""
+    if core_loop is None:
+        return
+
+    # observe: injecter le contexte mémoire
+    async def _core_observe(prompt: str) -> dict:
+        ctx = {}
+        try:
+            if procedural_memory is not None:
+                procs = procedural_memory.find_matching(prompt)
+                if procs:
+                    ctx["procedures"] = [p.model_dump(mode="json") for p in procs[:3]]
+            if error_memory is not None:
+                # Chercher des erreurs similaires si le prompt mentionne un problème
+                for kw in ("erreur", "error", "bug", "fail", "crash", "problème"):
+                    if kw in prompt.lower():
+                        similar = error_memory.find_similar("general", prompt[:200])
+                        if similar:
+                            ctx["known_errors"] = similar[:3]
+                        break
+        except Exception:
+            pass
+        return ctx
+
+    # memorize: stocker dans les mémoires appropriées
+    async def _core_memorize(prompt: str, result, context: dict) -> None:
+        try:
+            # Enregistrer la décision dans decision_memory
+            if decision_memory is not None and hasattr(result, 'output') and result.output:
+                decision_memory.record(
+                    decision=f"action sur: {prompt[:80]}",
+                    reason=f"résultat: {str(result.output)[:100]}",
+                    context=f"source: {context.get('session_id', 'unknown')}",
+                )
+            # Mettre à jour les capacités
+            if capability_memory is not None and hasattr(result, 'success'):
+                domain = context.get("action_type", "general")
+                capability_memory.record_attempt(domain, result.success)
+            # Tracker erreur si échec
+            if not result.success and error_memory is not None:
+                error_memory.record("core_action", getattr(result, 'error', '')[:200])
+        except Exception:
+            pass
+
+    # improve: alimenter le backlog d'amélioration
+    async def _core_improve(result, pattern) -> None:
+        try:
+            if improvement_backlog is not None and pattern is not None:
+                improvement_backlog.add(
+                    title=f"Fix: {pattern.error_type} ({pattern.occurrences}x)",
+                    cause=pattern.sample_message[:200] if pattern.sample_message else "",
+                    priority=min(pattern.occurrences, 10),
+                )
+        except Exception:
+            pass
+
+    core_loop._observe = _core_observe
+    core_loop._memorize = _core_memorize
+    core_loop._improve = _core_improve
+
+if _CORE_MODULES_OK:
+    with suppress(Exception):
+        _wire_core_loop_callbacks()
+
+# ── Enregistrement des actions + câblage runtime ────────────────────────────
+
+def _register_runtime_actions():
+    """Enregistre les actions chat comme actions déclarées dans le registre."""
+    if action_registry is None or not _CORE_MODULES_OK:
+        return
+
+    async def _action_run_command(params):
+        cmd = params.get("cmd", "")
+        if not cmd:
+            return _ActionResultModel(success=False, error="commande vide")
+        try:
+            proc = await asyncio.create_subprocess_shell(
+                cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+            output = stdout.decode(errors="replace").strip()
+            return _ActionResultModel(
+                success=proc.returncode == 0,
+                output=output[:2000],
+                error=None if proc.returncode == 0 else f"exit code {proc.returncode}",
+            )
+        except asyncio.TimeoutError:
+            return _ActionResultModel(success=False, error="timeout 15s")
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    async def _verify_command(params, result):
+        return result.success
+
+    action_registry.register(_RegisteredActionCls(
+        name="run_command",
+        description="Exécute une commande shell",
+        execute_fn=_action_run_command,
+        verify_fn=_verify_command,
+        risk_level=_RiskLevelEnum.shell_command,
+        input_schema={"cmd": "commande shell", "desc": "description"},
+        timeout_sec=15.0,
+    ))
+
+    async def _action_web_search(params):
+        query = params.get("query", "")
+        if not query:
+            return _ActionResultModel(success=False, error="requête vide")
+        try:
+            from agent.tools import get_registry
+            reg = get_registry()
+            result = await reg.call("web_search", {"query": query})
+            text = (result.get("output") or result.get("error") or "Aucun résultat").strip()
+            if not text:
+                return _ActionResultModel(success=True, output=f"Aucun résultat pour : {query}")
+            # Synthèse Groq si disponible
+            raw_urls = re.findall(r'URL:\s*(https?://[^\s]+)', text)
+            reply = text[:500]
+            if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+                try:
+                    synth = await groq_cloud_client.generate(
+                        f"Résultats de recherche pour '{query}':\n{text[:2500]}\n\n"
+                        "Réponds en français de façon directe et utile.\n"
+                        "IMPORTANT : INCLUS les URLs/liens pertinents. Max 5-8 phrases.",
+                        timeout=20.0,
+                    )
+                    if synth and synth.strip():
+                        reply = synth.strip()
+                        if raw_urls and not any(u in reply for u in raw_urls[:3]):
+                            links = "\n".join(f"- {u}" for u in raw_urls[:5])
+                            reply += f"\n\nSources :\n{links}"
+                except Exception:
+                    pass
+            return _ActionResultModel(success=True, output=reply)
+        except Exception as e:
+            return _ActionResultModel(success=False, error=f"recherche échouée: {e}")
+
+    action_registry.register(_RegisteredActionCls(
+        name="web_search",
+        description="Recherche sur le web",
+        execute_fn=_action_web_search,
+        risk_level=_RiskLevelEnum.web_search,
+        input_schema={"query": "texte de recherche"},
+        timeout_sec=25.0,
+    ))
+
+    async def _action_read_file(params):
+        path = params.get("path", "")
+        if not path:
+            return _ActionResultModel(success=False, error="chemin manquant")
+        try:
+            from pathlib import Path as _P
+            content = _P(path).read_text(encoding="utf-8")[:5000]
+            return _ActionResultModel(success=True, output=content)
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="read_file",
+        description="Lit un fichier local",
+        execute_fn=_action_read_file,
+        risk_level=_RiskLevelEnum.read_only,
+        input_schema={"path": "chemin absolu du fichier"},
+        timeout_sec=5.0,
+    ))
+
+    async def _action_send_message(params):
+        channel = params.get("channel", "telegram")
+        text = params.get("text", "")
+        if not text:
+            return _ActionResultModel(success=False, error="message vide")
+        try:
+            resp = await _chat_send_message("", "", params)
+            reply = resp.get("reply", "")
+            return _ActionResultModel(success=not resp.get("error"), output=reply)
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="send_message",
+        description="Envoie un message via Telegram/Discord",
+        execute_fn=_action_send_message,
+        risk_level=_RiskLevelEnum.destructive,
+        requires_approval=True,
+        input_schema={"channel": "telegram|discord", "text": "message"},
+        timeout_sec=10.0,
+    ))
+
+    async def _action_run_code(params):
+        code = params.get("code", "")
+        desc = params.get("desc", "code Python")
+        if not code:
+            return _ActionResultModel(success=False, error="code vide")
+        try:
+            from agent.tools import get_registry
+            reg = get_registry()
+            # Wrapper la dernière expression dans print() si pas de print
+            code_lines = code.strip().splitlines()
+            if not any("print(" in l for l in code_lines):
+                last = code_lines[-1].strip()
+                if not last.startswith(("import ", "from ", "#", "def ", "class ", "for ", "while ", "if ", "with ", "try:")):
+                    code_lines[-1] = f"print({last})"
+                    code = "\n".join(code_lines)
+            result = await reg.call("run_code", {"code": code, "language": "python"})
+            raw = result.get("output", "") or result.get("error", "Erreur inconnue")
+            try:
+                parsed = json.loads(raw)
+                stdout = parsed.get("stdout", "").strip()
+                stderr = parsed.get("stderr", "").strip()
+                output = stdout or stderr or raw
+            except (json.JSONDecodeError, AttributeError):
+                output = raw
+            reply = f"{desc} :\n```\n{output[:1000]}\n```" if output else f"{desc} (aucun output)"
+            return _ActionResultModel(success=True, output=reply)
+        except Exception as e:
+            return _ActionResultModel(success=False, error=f"exécution échouée: {e}")
+
+    action_registry.register(_RegisteredActionCls(
+        name="run_code",
+        description="Exécute du code Python",
+        execute_fn=_action_run_code,
+        risk_level=_RiskLevelEnum.shell_command,
+        input_schema={"code": "code python", "desc": "description"},
+        timeout_sec=30.0,
+    ))
+
+    async def _action_agent_task(params):
+        goal = params.get("task", "")
+        if not goal:
+            return _ActionResultModel(success=False, error="objectif manquant")
+        try:
+            if _AgentTaskCls is None or task_store is None or agent_loop is None:
+                return _ActionResultModel(success=False, error="module agent non disponible")
+            running = _running_agent_count()
+            if running >= AGENT_MAX_RUNNING:
+                return _ActionResultModel(success=False, error=f"trop de tâches en cours ({running}/{AGENT_MAX_RUNNING})")
+            task = _AgentTaskCls(goal=goal)
+            task_store.save(task)
+            await agent_loop.start(task)
+            return _ActionResultModel(success=True, output=f"Tâche agent lancée (ID: {task.id}). Objectif : {goal[:200]}")
+        except Exception as e:
+            return _ActionResultModel(success=False, error=f"lancement agent échoué: {e}")
+
+    action_registry.register(_RegisteredActionCls(
+        name="agent_task",
+        description="Lance une tâche agent autonome multi-étapes",
+        execute_fn=_action_agent_task,
+        risk_level=_RiskLevelEnum.modify_orion,
+        input_schema={"task": "description de la tâche"},
+        timeout_sec=60.0,
+    ))
+
+    async def _action_open_app(params):
+        target = params.get("target", "")
+        if not target:
+            return _ActionResultModel(success=False, error="cible manquante")
+        try:
+            import shutil as _sh
+            # Détecter le navigateur disponible
+            _browser = "firefox"
+            for b in ("brave-browser", "google-chrome", "chromium-browser", "firefox"):
+                if _sh.which(b):
+                    _browser = b
+                    break
+            # Détecter lecteur vidéo
+            _player = None
+            for p in ("mpv", "vlc", "totem", "celluloid"):
+                if _sh.which(p):
+                    _player = p
+                    break
+            _VIDEO_EXT = (".mp4", ".mp3", ".webm", ".mkv", ".avi", ".wav", ".flac", ".ogg")
+            # Fichier local
+            if target.startswith("/") or target.startswith("~"):
+                if any(target.endswith(ext) for ext in _VIDEO_EXT) and _player:
+                    cmd = f"{_player} '{target}' &"
+                else:
+                    cmd = f"xdg-open '{target}' &"
+            elif target.startswith("http://") or target.startswith("https://"):
+                cmd = f"{_browser} '{target}' &"
+            elif any(kw in target.lower() for kw in ("youtube", "spotify", "netflix")):
+                from urllib.parse import quote_plus
+                cmd = f"{_browser} 'https://www.youtube.com/results?search_query={quote_plus(target)}' &"
+            else:
+                cmd = f"{target} &"
+            proc = await asyncio.create_subprocess_shell(
+                cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                env={**__import__("os").environ, "DISPLAY": ":0"},
+                start_new_session=True,
+            )
+            # Fire-and-forget: les apps GUI ne detachent pas proprement
+            # On attend juste un instant pour détecter les erreurs immédiates
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=1.0)
+                if proc.returncode and proc.returncode != 0:
+                    return _ActionResultModel(success=False, error=f"{target}: exit code {proc.returncode}")
+            except asyncio.TimeoutError:
+                pass  # L'app tourne — succès
+            return _ActionResultModel(success=True, output=f"Ouvert : {target}")
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="open_app",
+        description="Ouvre une application ou un média",
+        execute_fn=_action_open_app,
+        risk_level=_RiskLevelEnum.write_project,
+        input_schema={"target": "nom app ou URL"},
+        timeout_sec=10.0,
+    ))
+
+    async def _action_browse_tor(params):
+        url = params.get("url", "")
+        if not url:
+            return _ActionResultModel(success=False, error="URL manquante")
+        try:
+            resp = await _chat_tor_fetch("", "", url)
+            return _ActionResultModel(success=not resp.get("error"), output=resp.get("reply", ""))
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="browse_tor",
+        description="Accède à une URL via Tor",
+        execute_fn=_action_browse_tor,
+        risk_level=_RiskLevelEnum.web_search,
+        input_schema={"url": "URL (peut être .onion)"},
+        timeout_sec=30.0,
+    ))
+
+    async def _action_read_page(params):
+        try:
+            resp = await _chat_read_current_page("", "")
+            return _ActionResultModel(success=not resp.get("error"), output=resp.get("reply", ""))
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="read_current_page",
+        description="Résume la page ouverte dans le navigateur",
+        execute_fn=_action_read_page,
+        risk_level=_RiskLevelEnum.read_only,
+        timeout_sec=15.0,
+    ))
+
+    # ── Media Player actions ────────────────────────────────────────────────
+
+    async def _action_play_media(params):
+        if orion_media is None:
+            return _ActionResultModel(success=False, error="media player non disponible")
+        query = params.get("query", "")
+        if not query:
+            return _ActionResultModel(success=False, error="aucun média spécifié")
+        fullscreen = params.get("fullscreen", True)
+        try:
+            # Fichier local?
+            if query.startswith("/") and Path(query).exists():
+                result = await orion_media.play(query, fullscreen=fullscreen)
+            # URL YouTube directe?
+            elif "youtube.com" in query or "youtu.be" in query:
+                result = await orion_media.play(query, fullscreen=fullscreen)
+            else:
+                # Recherche YouTube + download + play
+                result = await orion_media.download_and_play(query, fullscreen=fullscreen)
+
+            if result.get("success"):
+                title = result.get("title", query)
+                hwdec = result.get("hwdec", "?")
+                audio = result.get("audio", "?")
+                return _ActionResultModel(
+                    success=True,
+                    output=f"Lecture : {title}\nAudio : {audio}\nDécodage : {hwdec}",
+                )
+            else:
+                error = result.get("error", "erreur inconnue")
+                return _ActionResultModel(success=False, error=f"lecture échouée : {error}")
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="play_media",
+        description="Joue une vidéo/musique (YouTube search+download ou fichier local)",
+        execute_fn=_action_play_media,
+        risk_level=_RiskLevelEnum.write_project,
+        input_schema={"query": "recherche ou chemin", "fullscreen": "bool"},
+        timeout_sec=180.0,
+    ))
+
+    async def _action_media_control(params):
+        if orion_media is None:
+            return _ActionResultModel(success=False, error="media player non disponible")
+        action = params.get("action", "")
+        value = params.get("value")
+        try:
+            if action == "pause":
+                r = await orion_media.pause()
+            elif action == "stop":
+                r = await orion_media.stop()
+            elif action == "volume_up":
+                new_vol = min(150, orion_media.state.volume + 10)
+                r = await orion_media.set_volume(new_vol)
+            elif action == "volume_down":
+                new_vol = max(0, orion_media.state.volume - 10)
+                r = await orion_media.set_volume(new_vol)
+            elif action == "set_volume":
+                r = await orion_media.set_volume(int(value or 100))
+            elif action == "seek_forward":
+                r = await orion_media.seek(float(value or 30))
+            elif action == "seek_backward":
+                r = await orion_media.seek(-float(value or 30))
+            elif action == "fullscreen":
+                r = await orion_media.fullscreen()
+            elif action == "status":
+                r = await orion_media.get_status()
+            else:
+                return _ActionResultModel(success=False, error=f"action inconnue: {action}")
+            return _ActionResultModel(success=r.get("success", False), output=json.dumps(r, ensure_ascii=False))
+        except Exception as e:
+            return _ActionResultModel(success=False, error=str(e))
+
+    action_registry.register(_RegisteredActionCls(
+        name="media_control",
+        description="Contrôle le lecteur média (pause/stop/volume/seek)",
+        execute_fn=_action_media_control,
+        risk_level=_RiskLevelEnum.write_project,
+        input_schema={"action": "pause|stop|volume_up|volume_down|set_volume|seek_forward|seek_backward|fullscreen|status", "value": "nombre optionnel"},
+        timeout_sec=5.0,
+    ))
+
+def _wire_runtime_callbacks():
+    """Câble les callbacks du runtime vers les vrais handlers d'orion.py."""
+    if orion_runtime is None:
+        return
+
+    # ── Transaction callbacks ────────────────────────────────────────────────
+
+    async def _tx_pre_check(action_name, params, risk_level):
+        """Vérifie tool_policy + safe_mode."""
+        if tool_policy_engine is not None:
+            ok, reason = tool_policy_engine.can_execute(action_name)
+            if not ok:
+                return False, reason
+        if safe_mode is not None and safe_mode.enabled:
+            ok, reason = safe_mode.can_execute(risk_level)
+            if not ok:
+                return False, reason
+        return True, "ok"
+
+    async def _tx_verify(action_name, params, result):
+        """Vérification post-action via VerificationEngine."""
+        if result.success:
+            return True
+        return False
+
+    async def _tx_commit(action_name, params, result, verified):
+        """Commit mémoire: decision + capability + error."""
+        if decision_memory is not None:
+            try:
+                decision_memory.record(
+                    f"runtime:{action_name}",
+                    reason=f"verified={verified}, success={result.success if result else '?'}",
+                    context=str(params)[:200],
+                )
+            except Exception:
+                pass
+        if capability_memory is not None and result:
+            with suppress(Exception):
+                capability_memory.record_attempt(action_name, result.success)
+
+    async def _tx_journal(action_name, risk_level, result, verified):
+        """Journal immuable pour chaque action."""
+        outcome = (result.output[:100] if result and result.output else "") + (f" ERR:{result.error[:100]}" if result and result.error else "")
+        _log_security(f"runtime:{action_name}", risk_level, approved_by="runtime", details={"verified": verified}, outcome=outcome)
+
+    execution_tx._pre_check = _tx_pre_check
+    execution_tx._verify = _tx_verify
+    execution_tx._commit = _tx_commit
+    execution_tx._journal = _tx_journal
+
+    # ── classify_fn — classification deterministe + Groq tool-calling ─────────
+
+    def _deterministic_classify(prompt: str) -> Optional[Dict[str, Any]]:
+        """Dispatch déterministe pour les actions claires (ouvre, lance, cherche...).
+
+        Retourne un dict classification si match, None sinon.
+        Plus rapide et plus fiable que Groq pour les patterns connus.
+        """
+        low = prompt.lower()
+        intent, subject = _classify_intent(prompt)
+        if intent == "chat":
+            return None
+
+        # Pour les fichiers: extraire le vrai path depuis le prompt
+        _file_path = subject
+        if intent == "file" and not subject.startswith("/"):
+            _path_match = re.search(r'(/[\w/._-]+)', prompt)
+            if _path_match:
+                _file_path = _path_match.group(1)
+        # Distinguer "ouvre X" (→ open_app) de "lance cmd" (→ run_command)
+        _open_verbs = {"ouvre", "ouvrir", "démarre", "demarre", "open", "lance", "lancer"}
+        _is_open = bool(set(low.split()) & _open_verbs)
+        _intent_to_action = {
+            "search": ("web_search", {"query": subject or prompt}),
+            "action": ("open_app", {"target": subject}) if _is_open else ("run_command", {"cmd": subject, "desc": prompt[:80]}),
+            "file": ("read_file", {"path": _file_path}),
+            "media": ("play_media", {"query": subject or prompt, "fullscreen": True}),
+            "media_control": ("media_control", {"action": subject or "pause"}),
+        }
+        if intent in _intent_to_action:
+            aname, aparams = _intent_to_action[intent]
+            return {"action_name": aname, "params": aparams, "response": "", "reason": f"deterministic:{intent}"}
+
+        # Classifieur étendu — mots-clés fréquents non couverts
+        _SEARCH_KW = {"cherche", "chercher", "recherche", "trouve", "trouver",
+                      "google", "search", "actualités", "news", "météo", "meteo",
+                      "prix", "price"}
+        _CMD_MAP = {
+            "heure": "date", "uptime": "uptime", "ram": "free -h",
+            "disque": "df -h /", "disk": "df -h /", "espace": "df -h /",
+            "cpu": "top -bn1 | head -5", "processus": "ps aux --sort=-%mem | head -10",
+        }
+        _MEDIA_KW = {"joue", "jouer", "mets", "mettre", "lance", "écoute", "ecoute",
+                     "écouter", "ecouter", "regarde", "regarder", "play", "musique",
+                     "music", "vidéo", "video", "chanson", "clip", "synthwave", "lofi"}
+        _MEDIA_CTRL_KW = {"pause", "stop", "arrête", "arrete", "reprend", "reprends"}
+        words_set = set(low.split())
+        if words_set & _MEDIA_KW:
+            _media_q = re.sub(r'^(joue|mets|lance|écoute|ecoute|regarde|play)\s+(moi\s+)?(de\s+la\s+|du\s+|un\s+|une\s+|des\s+)?', '', low, count=1).strip()
+            return {"action_name": "play_media", "params": {"query": _media_q or prompt, "fullscreen": True}, "response": "", "reason": "deterministic:media"}
+        if words_set & _MEDIA_CTRL_KW:
+            _ctrl = "pause" if "pause" in low else "stop" if ("stop" in low or "arrêt" in low or "arret" in low) else "pause"
+            return {"action_name": "media_control", "params": {"action": _ctrl}, "response": "", "reason": "deterministic:media_ctrl"}
+        if words_set & _SEARCH_KW or "cherche" in low:
+            return {"action_name": "web_search", "params": {"query": prompt}, "response": "", "reason": "deterministic:search_extended"}
+        for kw, cmd in _CMD_MAP.items():
+            if kw in low:
+                return {"action_name": "run_command", "params": {"cmd": cmd, "desc": prompt[:80]}, "response": "", "reason": f"deterministic:cmd:{kw}"}
+        return None
+
+    async def _runtime_classify(prompt: str, ctx) -> Dict[str, Any]:
+        """Classification: déterministe d'abord, puis Groq si ambigu.
+
+        Pipeline:
+        1. Dispatch déterministe (ouvre, lance, cherche...) → instant, fiable
+        2. Groq tool-calling → pour les cas ambigus
+        3. Fallback déterministe (si Groq rate-limited)
+        """
+        # ── ÉTAPE 1: Dispatch déterministe pour les actions claires ─────────
+        det = _deterministic_classify(prompt)
+        if det is not None:
+            return det
+
+        # ── ÉTAPE 2: Groq tool-calling pour les cas ambigus ────────────────
+        if groq_cloud_client is None or groq_cloud_client._breaker.is_open:
+            return {"action_name": "", "params": {}, "response": "", "reason": "groq_unavailable"}
+        try:
+            mem_ctx = await _build_memory_context("", prompt)
+            runtime_block = ctx.to_prompt_block() if ctx else ""
+
+            # ── METAROUTER FILTER — retirer les tools non fiables ──────────
+            # Le MetaRouter apprend quelles actions échouent. Si une action
+            # a un score EMA < 0.25 sur 3+ appels, on la retire de la liste
+            # Groq. Ça force le LLM à choisir une meilleure action.
+            filtered_tools = _CHAT_TOOLS
+            degraded_tools = []
+            if orion_runtime and hasattr(orion_runtime, '_meta_router'):
+                mr = orion_runtime._meta_router
+                unreliable = set()
+                for name, s in mr._scores.items():
+                    if s.total_calls >= 3 and s.ema_score < 0.25:
+                        unreliable.add(name)
+                        degraded_tools.append(f"{name}({s.ema_score:.0%})")
+                if unreliable:
+                    filtered_tools = [
+                        t for t in _CHAT_TOOLS
+                        if t.get("function", {}).get("name", "") not in unreliable
+                    ]
+                    _log.info("MetaRouter pre-filter: retiré %s (score trop bas)", unreliable)
+
+            # ── CAPABILITY CONTEXT — injecter les forces/faiblesses ────────
+            cap_block = ""
+            if ctx and ctx.capabilities:
+                strong = [f"{k}({v:.0%})" for k, v in ctx.capabilities.items() if v >= 0.7]
+                weak = [f"{k}({v:.0%})" for k, v in ctx.capabilities.items() if v < 0.4]
+                parts = []
+                if strong:
+                    parts.append(f"Fiables: {', '.join(strong[:5])}")
+                if weak:
+                    parts.append(f"Fragiles (éviter si alternative): {', '.join(weak[:5])}")
+                if degraded_tools:
+                    parts.append(f"Retirés (non fiables): {', '.join(degraded_tools)}")
+                if parts:
+                    cap_block = "═══ FIABILITÉ TOOLS ═══\n" + "\n".join(parts)
+
+            # ── FAILURE CONTEXT — erreurs récentes pertinentes ─────────────
+            fail_block = ""
+            if ctx and ctx.past_failures:
+                fail_lines = [f"  - {f.get('type', '?')}: {f.get('message', '')[:60]}" for f in ctx.past_failures[:3]]
+                if fail_lines:
+                    fail_block = "═══ ÉCHECS RÉCENTS (ne pas répéter) ═══\n" + "\n".join(fail_lines)
+
+            system = "\n\n".join(p for p in [_TOOL_SYS_BASE, cap_block, fail_block, runtime_block, mem_ctx] if p and p.strip())
+            messages = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ]
+            result = await asyncio.wait_for(
+                groq_cloud_client.chat_with_tools(messages, filtered_tools, timeout=25.0),
+                timeout=28.0,
+            )
+            tool_calls = result.get("tool_calls") or []
+            content = (result.get("content") or "").strip()
+
+            # Parser tool calls XML embedés
+            if not tool_calls and content:
+                _m = _XML_TOOL_PAT.search(content)
+                if _m:
+                    try:
+                        tool_calls = [{"function": {"name": _m.group(1), "arguments": _m.group(2)}}]
+                        content = content[:_m.start()].strip()
+                    except Exception:
+                        pass
+
+            if not tool_calls:
+                # Pas de tool → réponse texte directe
+                if not content or content.startswith("<function/") or content.startswith("```json\n{\"cmd\""):
+                    return {"action_name": "", "params": {}, "response": "", "reason": "groq_parse_fail"}
+
+                # Gap detection : si Groq admet ne pas savoir
+                if _INABILITY_PATTERNS.search(content):
+                    gap_result = await _resolve_capability_gap("", prompt, content, "groq_inability")
+                    if gap_result is not None:
+                        return {
+                            "action_name": "", "params": {},
+                            "response": gap_result.get("reply", content),
+                            "reason": "gap_resolved",
+                        }
+
+                return {"action_name": "", "params": {}, "response": content, "reason": "groq_direct"}
+
+            # Tool call détecté → classification
+            tc = tool_calls[0]
+            fn_name = tc.get("function", {}).get("name", "")
+            raw_args = tc.get("function", {}).get("arguments", "{}")
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            except Exception:
+                args = {}
+
+            return {
+                "action_name": fn_name,
+                "params": args,
+                "response": content,
+                "reason": f"groq_tool:{fn_name}",
+            }
+        except Exception as e:
+            err_str = str(e)
+            log_error("runtime_classify", f"{type(e).__name__}: {err_str}")
+            # Fallback déterministe (Groq down/rate-limited) — même logique
+            # que l'étape 1, déjà exécutée mais on ré-essaie au cas où
+            if "429" in err_str or "rate" in err_str.lower() or "503" in err_str or "connection" in err_str.lower():
+                det = _deterministic_classify(prompt)
+                if det is not None:
+                    return det
+            return {"action_name": "", "params": {}, "response": "", "reason": f"classify_error:{e}"}
+
+    # ── chat_fn — conversationnel Groq → Ollama → message fixe ───────────────
+
+    async def _runtime_chat(session_id: str, prompt: str, ctx) -> str:
+        """Réponse conversationnelle — JAMAIS vide.
+
+        Deux modes:
+        1. Brain mode (model_override set) → exécuteur pur, UN seul modèle
+        2. Legacy mode (pas de Brain) → cascade Groq → Ollama → message fixe
+
+        Le Brain est le SEUL décideur. Le Runtime exécute.
+        """
+        reply = ""
+        mem_ctx = ""
+        with suppress(Exception):
+            mem_ctx = await _build_memory_context(session_id, prompt)
+        sys_ctx = "\n\n".join(
+            p for p in [_identity_prompt_block(), mem_ctx] if p and p.strip()
+        )
+
+        # ── MODE BRAIN — exécuteur pur ──────────────────────────────────────
+        # Le Brain a choisi le modèle. On l'utilise. Point.
+        # Pas de cascade, pas de fallback — le Brain gère les fallbacks.
+        _brain_model = getattr(orion_runtime, '_current_model_override', None) if orion_runtime else None
+        if _brain_model and model_router and _INTELLIGENCE_OK:
+            _spec = model_registry.get(_brain_model) if model_registry else None
+            if _spec:
+                _adapter = model_router._adapters.get(_spec.provider)
+                if _adapter:
+                    try:
+                        _resp = await _adapter.generate(
+                            prompt=prompt, model=_brain_model,
+                            system=sys_ctx, timeout=25.0,
+                        )
+                        if _resp.ok and _resp.text.strip():
+                            reply = _resp.text.strip()
+                            model_used = f"brain:{_spec.provider}/{_brain_model}"
+                            asyncio.ensure_future(_store_exchange(session_id, prompt, reply, model_used, "brain_chat"))
+                            return reply
+                        # Modèle a répondu mais vide/erreur — remonter au Brain
+                        if _resp.error:
+                            log_error("brain_execute", f"{_brain_model}: {_resp.error}")
+                    except Exception as _bm_e:
+                        log_error("brain_execute", f"{_brain_model}: {type(_bm_e).__name__}: {_bm_e}")
+            # Brain model indisponible — pas de cascade, message d'erreur
+            # Le Brain apprendra que ce modèle échoue et changera
+            reply = f"Modèle {_brain_model} temporairement indisponible."
+            asyncio.ensure_future(_store_exchange(session_id, prompt, reply, f"brain:failed:{_brain_model}", "brain_chat"))
+            return reply
+
+        # ── MODE LEGACY — cascade classique (sans Brain) ────────────────────
+        # Uniquement quand le Brain n'est PAS actif (fallback endpoint)
+
+        # 1. Groq cloud (rapide)
+        if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+            try:
+                reply = await groq_cloud_client.generate(prompt, system=sys_ctx, timeout=15.0)
+                reply = (reply or "").strip()
+            except Exception as e:
+                log_error("runtime_chat_groq", f"{type(e).__name__}: {e}")
+
+        # 2. Ollama local (lent mais fiable)
+        if not reply:
+            try:
+                spec = config.get_model("conversational")
+                full_prompt = f"{sys_ctx}\n\n{prompt}" if sys_ctx.strip() else prompt
+                reply = await client.generate(spec.name, full_prompt, timeout=60)
+                reply = (reply or "").strip()
+            except Exception as e:
+                log_error("runtime_chat_ollama", f"{type(e).__name__}: {e}")
+
+        # 3. Dernier recours — JAMAIS vide
+        if not reply:
+            reply = "Je ne peux pas traiter cette demande pour l'instant. Mes modèles sont temporairement indisponibles."
+
+        # Persister l'échange
+        model_used = "groq" if groq_cloud_client and not groq_cloud_client._breaker.is_open else "ollama"
+        asyncio.ensure_future(_store_exchange(session_id, prompt, reply, model_used, "runtime_chat"))
+
+        return reply
+
+    # ── critic_fn — évalue la qualité ────────────────────────────────────────
+
+    async def _runtime_critic(prompt: str, response: str) -> Dict[str, Any]:
+        """Critique via agent.critic si disponible."""
+        if critic is None:
+            return {"score": 1.0}
+        try:
+            verdict = await asyncio.wait_for(critic.evaluate(prompt, response), timeout=3.0)
+            if verdict:
+                return {"score": getattr(verdict, "score", 1.0), "issues": getattr(verdict, "issues", [])}
+        except Exception:
+            pass
+        return {"score": 1.0}
+
+    # ── memory_write_fn — persiste les échanges ──────────────────────────────
+
+    async def _runtime_memory_write(session_id, prompt, response, action_name, transaction):
+        """Persiste l'échange via _store_exchange."""
+        model = f"runtime:{action_name}" if action_name else "runtime:chat"
+        route = f"runtime_action:{action_name}" if action_name else "runtime_chat"
+        with suppress(Exception):
+            await _store_exchange(session_id, prompt, response, model, route)
+
+    # ── llm_adapt_fn — adapte les params d'une action après échec ────────────
+
+    async def _runtime_llm_adapt(prompt, action_name, params, strategy, prev_output):
+        """Utilise Groq pour adapter une action après échec."""
+        if groq_cloud_client is None or groq_cloud_client._breaker.is_open:
+            return None
+        try:
+            adapt_prompt = (
+                f"L'action '{action_name}' a échoué pour la requête: {prompt[:200]}\n"
+                f"Params: {json.dumps(params, ensure_ascii=False)[:200]}\n"
+                f"Stratégie d'adaptation: {strategy}\n"
+                f"Résultat précédent: {prev_output[:200]}\n\n"
+                "Réponds UNIQUEMENT en JSON: {\"action_name\": \"...\", \"params\": {...}}\n"
+                "Si l'action est play_media, adapte la query de recherche.\n"
+                "Si l'action est web_search, reformule la requête.\n"
+                "Si l'action est run_command, corrige la commande."
+            )
+            resp = await groq_cloud_client.generate(adapt_prompt, timeout=10.0)
+            if resp:
+                # Extraire le JSON
+                import re as _re
+                match = _re.search(r'\{[^}]+\}', resp)
+                if match:
+                    return json.loads(match.group())
+        except Exception:
+            pass
+        return None
+
+    # ── self_improve_fn — ingère les échecs PVA dans le backlog ────────────
+
+    def _runtime_self_improve(prompt, action_name, attempts, score, error):
+        """Alimente le backlog d'amélioration depuis les échecs PVA."""
+        if self_improve_engine is not None:
+            self_improve_engine.ingest_pva_failure(prompt, action_name, attempts, score, error)
+        elif improvement_backlog is not None:
+            improvement_backlog.add(
+                title=f"PVA échec: {action_name} (score {score:.2f})",
+                cause=error or f"Score sémantique bas après {attempts} tentatives",
+                file_concerned="orion.py",
+                priority=4,
+            )
+
+    # ── Brancher les callbacks sur le runtime ────────────────────────────────
+    orion_runtime._classify = _runtime_classify
+    orion_runtime._chat = _runtime_chat
+    orion_runtime._critic = _runtime_critic
+    orion_runtime._memory_write = _runtime_memory_write
+    orion_runtime._self_improve_fn = _runtime_self_improve
+    # PVA adapt callback
+    if hasattr(orion_runtime, '_pva') and orion_runtime._pva:
+        orion_runtime._pva.adapt._llm_adapt = _runtime_llm_adapt
+
+if _CORE_MODULES_OK:
+    try:
+        _register_runtime_actions()
+        _wire_runtime_callbacks()
+    except Exception:
+        pass
+
+# ── Runtime Gate — passage obligatoire pour endpoints structurés ──────────
+
+async def _runtime_gate(
+    action_name: str,
+    params: Dict[str, Any],
+    session_id: str = "",
+    source: str = "endpoint",
+    description: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Fait passer une action structurée par le Runtime.
+    Retourne None si le Runtime est indisponible (fallback legacy).
+    Retourne un dict avec le résultat si le Runtime a traité.
+    Lève HTTPException si la policy bloque.
+    """
+    if orion_runtime is None:
+        return None
+    result = await orion_runtime.execute_action(
+        action_name=action_name,
+        params=params,
+        session_id=session_id,
+        source=source,
+        description=description,
+    )
+    if not result.action_taken:
+        # Policy a bloqué — remonter l'erreur
+        from fastapi import HTTPException
+        raise HTTPException(403, result.error or result.response or "Action bloquée par policy")
+    return {
+        "runtime_action": action_name,
+        "runtime_verified": result.verified,
+        "runtime_duration_ms": result.duration_ms,
+        "runtime_mode": result.mode,
+        "runtime_error": result.error,
+    }
 
 _AUTONOMY_STATE_LOCK = asyncio.Lock()
 _AUTONOMY_STATE: Dict[str, Any] = {
@@ -4436,7 +5590,6 @@ state   = {"version": "3.0"}
 
 _SESSION_MAX_AGE_SEC = _env_int("ORION_SESSION_MAX_AGE_SEC", 86_400 * 7, 3_600, 86_400 * 90)  # 7j par défaut
 
-
 async def _task_prune_old_sessions():
     """Évicte les sessions RAM inactives depuis plus de ORION_SESSION_MAX_AGE_SEC.
     Les données restent sur disque (JSONL + SQLite) — seule la RAM est libérée."""
@@ -4451,7 +5604,6 @@ async def _task_prune_old_sessions():
     if pruned:
         log_decision({"type": "session_prune_ram", "pruned": pruned,
                       "remaining": len(memory.sessions)})
-
 
 async def _task_rotate_journal():
     """Rotation/rétention des logs critiques pour éviter la dérive disque."""
@@ -4510,7 +5662,6 @@ async def _task_prune_rate_limits():
             if not q:
                 del state[key]
 
-
 _CAPABILITIES_FILE = ROOT / "data" / "capabilities.json"
 
 async def _warmup_orion_model() -> None:
@@ -4522,7 +5673,6 @@ async def _warmup_orion_model() -> None:
         emit_activity(f"[boot] Modèle {model_name} chargé en RAM", kind="info")
     except Exception as _e:
         emit_activity(f"[boot] Warmup {model_name} échoué : {_e}", kind="warn")
-
 
 async def _check_capabilities():
     """Vérifier quelles capacités sont disponibles et les stocker dans data/capabilities.json."""
@@ -4554,14 +5704,14 @@ async def _check_capabilities():
     except Exception as e:
         caps["checks"]["playwright"] = {"ok": False, "error": str(e)}
 
-    # Whisper
+    # Whisper — check Python module, not CLI binary
     try:
         proc = await asyncio.create_subprocess_exec(
-            "which", "whisper",
+            sys.executable, "-c", "import whisper; print(whisper.__version__)",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
-        await asyncio.wait_for(proc.communicate(), timeout=5)
-        caps["checks"]["whisper"] = {"ok": proc.returncode == 0}
+        stdout_w, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        caps["checks"]["whisper"] = {"ok": proc.returncode == 0, "version": stdout_w.decode().strip() if proc.returncode == 0 else None}
     except Exception:
         caps["checks"]["whisper"] = {"ok": False}
 
@@ -4640,7 +5790,6 @@ async def _check_capabilities():
     total = len(caps["checks"])
     log_decision({"type": "capabilities_check", "ok": ok_count, "total": total})
 
-
 async def _warmup_agent_model():
     """Préchauffer le modèle agent (qwen2.5:14b) au démarrage pour éviter le cold-start."""
     try:
@@ -4654,7 +5803,6 @@ async def _warmup_agent_model():
     except Exception as e:
         log_decision({"type": "agent_model_warmup", "status": "error", "error": str(e)[:100]})
 
-
 async def _task_check_overdue_goals():
     """Vérifie les goals en retard une fois par jour et envoie une notification Telegram."""
     try:
@@ -4667,7 +5815,6 @@ async def _task_check_overdue_goals():
     except Exception as e:
         log_error("overdue_goals", str(e))
 
-
 async def _task_watch_checker():
     """Vérifier les surveillances actives (watch tool) toutes les 60s."""
     try:
@@ -4677,7 +5824,6 @@ async def _task_watch_checker():
             await _send_telegram_msg(f"👁 <b>Watch — changement détecté</b>\n{str(result)[:800]}")
     except Exception:
         pass
-
 
 async def _task_depends_on_checker():
     """Démarrer les tâches dont toutes les dépendances sont terminées ou dont wake_at est passé."""
@@ -4726,17 +5872,14 @@ async def _task_depends_on_checker():
     except Exception as e:
         log_error("depends_on_checker", str(e))
 
-
 async def _autonomy_set_state(**changes: Any):
     async with _AUTONOMY_STATE_LOCK:
         _AUTONOMY_STATE.update(changes)
         _AUTONOMY_STATE["last_tick"] = datetime.now(timezone.utc).isoformat()
 
-
 async def _autonomy_state_snapshot() -> Dict[str, Any]:
     async with _AUTONOMY_STATE_LOCK:
         return dict(_AUTONOMY_STATE)
-
 
 async def _sync_autonomy_backlog_once():
     if not ORION_AUTONOMY_ENABLED:
@@ -4834,7 +5977,6 @@ async def _sync_autonomy_backlog_once():
             pass
     await agent_loop.start(task)
 
-
 async def _seed_autonomy_backlog_if_empty() -> None:
     """Amorce le backlog avec des objectifs de base si vide au premier démarrage.
 
@@ -4880,7 +6022,6 @@ async def _seed_autonomy_backlog_if_empty() -> None:
     except Exception as e:
         log_error("seed_backlog", f"{type(e).__name__}: {e}")
 
-
 async def _autonomy_worker_loop(stop_ev: asyncio.Event):
     await _autonomy_set_state(enabled=ORION_AUTONOMY_ENABLED)
     while not stop_ev.is_set():
@@ -4893,7 +6034,6 @@ async def _autonomy_worker_loop(stop_ev: asyncio.Event):
             await asyncio.wait_for(stop_ev.wait(), timeout=ORION_AUTONOMY_POLL_SEC)
         except asyncio.TimeoutError:
             continue
-
 
 async def _get_whisper_model() -> Any:
     global _WHISPER_MODEL
@@ -4910,12 +6050,20 @@ async def _get_whisper_model() -> Any:
         _WHISPER_MODEL = await asyncio.to_thread(whisper.load_model, ORION_WHISPER_MODEL)
         return _WHISPER_MODEL
 
-
 def _piper_binary() -> str:
     if ORION_PIPER_BIN:
         return ORION_PIPER_BIN
     return shutil.which("piper") or shutil.which("piper-tts") or ""
 
+def _require_piper() -> tuple:
+    """Returns (piper_bin, model_path) or raises HTTPException."""
+    piper_bin = _piper_binary()
+    if not piper_bin or not ORION_PIPER_MODEL_PATH:
+        raise HTTPException(503, "Piper TTS indisponible")
+    model_path = Path(ORION_PIPER_MODEL_PATH).expanduser()
+    if not model_path.exists():
+        raise HTTPException(503, "Modèle Piper introuvable")
+    return piper_bin, model_path
 
 async def _task_memory_stats():
     """Journalise les stats mémoire périodiquement."""
@@ -5009,9 +6157,7 @@ class OrionNotifier:
             except Exception:
                 pass
 
-
 notifier = OrionNotifier()
-
 
 async def _emit_alert(event: str, severity: str, message: str, details: Optional[Dict[str, Any]] = None):
     """Alerting supervision: log local + webhook optionnel (cooldown anti-spam)."""
@@ -5126,7 +6272,6 @@ def _append_text_line(path: Path, line: str) -> None:
     with path.open("a", encoding="utf-8") as f:
         f.write(line)
 
-
 # ─── Locks & rate-limiting ────────────────────────────────────────────────────
 # Protège les écritures fichier en cas de requêtes concurrentes
 _CONV_LOCK    = asyncio.Lock()   # conversations.jsonl
@@ -5191,12 +6336,10 @@ async def _index_semantic_exchange(
     except Exception as e:
         log_error("semantic_index", f"{type(e).__name__}: {e}")
 
-
 def _semantic_combined_context(query: str, memory_hits: int = 2, document_hits: int = 3) -> str:
     if semantic_memory is None or not semantic_memory.available:
         return ""
     return str(_semantic_combined_support(query, memory_hits=memory_hits, document_hits=document_hits).get("context", ""))
-
 
 def _normalize_document_source(hit: Dict[str, Any]) -> Dict[str, Any]:
     path = str(hit.get("path", ""))
@@ -5219,7 +6362,6 @@ def _normalize_document_source(hit: Dict[str, Any]) -> Dict[str, Any]:
         "chunk_count": chunk_count,
     }
 
-
 def _document_sources_to_context(sources: List[Dict[str, Any]]) -> str:
     if not sources:
         return ""
@@ -5231,7 +6373,6 @@ def _document_sources_to_context(sources: List[Dict[str, Any]]) -> str:
             f"  (score={src.get('score', 0)}, chunk {src.get('chunk_index', 0)}/{src.get('chunk_count', 0)})"
         )
     return "\n".join(lines)
-
 
 def _merge_document_sources(*source_lists: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     merged: List[Dict[str, Any]] = []
@@ -5250,7 +6391,6 @@ def _merge_document_sources(*source_lists: List[Dict[str, Any]]) -> List[Dict[st
             merged.append(src)
     return merged
 
-
 def _semantic_combined_support(query: str, memory_hits: int = 2, document_hits: int = 3) -> Dict[str, Any]:
     if semantic_memory is None or not semantic_memory.available:
         return {"context": "", "sources": []}
@@ -5266,7 +6406,6 @@ def _semantic_combined_support(query: str, memory_hits: int = 2, document_hits: 
         if document_ctx:
             blocks.append(document_ctx)
     return {"context": "\n\n".join(blocks), "sources": sources}
-
 
 async def _update_relational_memory_exchange(
     session_id: str,
@@ -5320,14 +6459,31 @@ async def _store_exchange(
         ),
         "post_exchange_learn",
     )
-
+    # Tracking capacité (chat = succès si réponse non vide)
+    if capability_memory is not None and assistant_msg:
+        try:
+            domain = "chat"
+            if route_reason and "tool" in route_reason.lower():
+                domain = "tool_calling"
+            elif route_reason and "agent" in route_reason.lower():
+                domain = "agent"
+            capability_memory.record_attempt(domain, bool(assistant_msg.strip()))
+        except Exception:
+            pass
+    # Trigger habitude after_chat
+    if habit_engine is not None:
+        _detach_background_task(
+            asyncio.ensure_future(
+                habit_engine.trigger(TRIGGER_AFTER_CHAT, {"prompt": user_msg[:200], "response": assistant_msg[:200]})
+            ),
+            "habit_after_chat",
+        )
 
 # ── Apprentissage permanent — extraction post-échange ─────────────────────────
 
 _LEARNED_FACTS_LOCK = asyncio.Lock() if "asyncio" in dir() else None
 _LEARN_MIN_PROMPT_LEN = 15  # ignorer les messages trop courts
 _LEARN_MAX_FACTS = 200      # cap total de faits appris
-
 
 def _load_learned_facts() -> List[Dict[str, Any]]:
     try:
@@ -5337,14 +6493,12 @@ def _load_learned_facts() -> List[Dict[str, Any]]:
         pass
     return []
 
-
 def _save_learned_facts(facts: List[Dict[str, Any]]) -> None:
     try:
         LEARNED_FACTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         LEARNED_FACTS_FILE.write_text(json.dumps(facts, ensure_ascii=False, indent=1))
     except Exception as e:
         log_error("learned_facts_save", str(e))
-
 
 def _get_learned_facts_context(limit: int = 10) -> str:
     """Retourne les faits appris les plus récents pour injection dans le contexte LLM."""
@@ -5356,7 +6510,6 @@ def _get_learned_facts_context(limit: int = 10) -> str:
     if not lines:
         return ""
     return "[CONNAISSANCES APPRISES]\n" + "\n".join(lines)
-
 
 async def _post_exchange_learn(
     session_id: str, user_msg: str, assistant_msg: str, route_reason: str
@@ -5426,7 +6579,6 @@ async def _post_exchange_learn(
     except Exception as e:
         log_error("post_exchange_learn", f"{type(e).__name__}: {e}")
 
-
 async def _build_memory_context(session_id: str, prompt: str) -> str:
     """Construit le bloc mémoire à injecter dans le prompt LLM.
 
@@ -5488,8 +6640,43 @@ async def _build_memory_context(session_id: str, prompt: str) -> str:
     except Exception:
         pass
 
-    return "\n\n".join(parts)
+    # 7. État mission (objectif actif, blocage, prochaine action)
+    try:
+        if mission_manager is not None and mission_manager.has_objective:
+            mission_ctx = mission_manager.get_context_block()
+            if mission_ctx:
+                parts.append(mission_ctx)
+    except Exception:
+        pass
 
+    # 8. Mémoire procédurale (procédures connues pour ce type de demande)
+    try:
+        if procedural_memory is not None:
+            proc_ctx = procedural_memory.get_context_block(prompt)
+            if proc_ctx:
+                parts.append(proc_ctx)
+    except Exception:
+        pass
+
+    # 9. Erreurs récurrentes actives
+    try:
+        if error_tracker is not None:
+            err_ctx = error_tracker.get_context_block()
+            if err_ctx:
+                parts.append(err_ctx)
+    except Exception:
+        pass
+
+    # 10. Projets actifs
+    try:
+        if project_manager is not None:
+            proj_ctx = project_manager.get_context_block()
+            if proj_ctx:
+                parts.append(proj_ctx)
+    except Exception:
+        pass
+
+    return "\n\n".join(parts)
 
 def _running_agent_count() -> int:
     if task_store is None:
@@ -5499,6 +6686,32 @@ def _running_agent_count() -> int:
     except Exception:
         return 0
 
+async def _llm_cascade(prompt: str, *, cerebras_timeout: float = 12.0,
+                       groq_timeout: float = 15.0, ollama_model: str = "",
+                       ollama_timeout: float = 30.0) -> tuple:
+    """Cerebras → Groq → Ollama cascade. Returns (reply_text, model_name)."""
+    try:
+        if cerebras_client is not None and not cerebras_client._breaker.is_open:
+            r = await cerebras_client.generate(prompt, timeout=cerebras_timeout)
+            if r:
+                return r, "cerebras"
+    except Exception:
+        pass
+    if groq_cloud_client is not None:
+        try:
+            r = await groq_cloud_client.generate(prompt, timeout=groq_timeout)
+            if r:
+                return r, "groq"
+        except Exception:
+            pass
+    if ollama_model:
+        try:
+            r = await client.generate(model=ollama_model, prompt=prompt, timeout=ollama_timeout)
+            if r:
+                return r, ollama_model
+        except Exception:
+            pass
+    return "", "none"
 
 async def _chat_fallback_llm(session_id: str, prompt: str) -> Dict[str, Any]:
     """Appel LLM direct sans semaphore ni capability cycle.
@@ -5532,7 +6745,6 @@ async def _chat_fallback_llm(session_id: str, prompt: str) -> Dict[str, Any]:
         "model_used": model_used,
         "route_reason": "llm_fallback",
     }
-
 
 async def _acquire_chat_slot() -> bool:
     try:
@@ -5612,8 +6824,8 @@ class MoveRequest(BaseModel):
     duration: float = Field(default=0.2, ge=0.0, le=5.0)
 
 class ScrollRequest(BaseModel):
-    x:      int = Field(..., ge=0, le=16_000)
-    y:      int = Field(..., ge=0, le=16_000)
+    x:      Optional[int] = Field(default=None, ge=0, le=16_000)
+    y:      Optional[int] = Field(default=None, ge=0, le=16_000)
     clicks: int = Field(default=3, ge=-50, le=50)
 
 class TypeRequest(BaseModel):
@@ -5674,7 +6886,6 @@ class DeliveryAddressRequest(BaseModel):
     postal_code: str = Field(default="", max_length=32)
     country: str = Field(default="France", max_length=120)
 
-
 class OutboxCreateRequest(BaseModel):
     kind: str = Field(default="note", min_length=1, max_length=64)
     title: str = Field(default="", max_length=200)
@@ -5684,10 +6895,8 @@ class OutboxCreateRequest(BaseModel):
     importance: int = Field(default=50, ge=0, le=100)
     payload: Dict[str, Any] = Field(default_factory=dict)
 
-
 class OutboxSeenRequest(BaseModel):
     seen: bool = Field(default=True)
-
 
 class AutonomyBacklogCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
@@ -5697,7 +6906,6 @@ class AutonomyBacklogCreateRequest(BaseModel):
     cooldown_sec: int = Field(default=ORION_AUTONOMY_COOLDOWN_SEC, ge=30, le=86_400)
     done_criteria: List[str] = Field(default_factory=list, max_length=20)
     metadata: Dict[str, Any] = Field(default_factory=dict)
-
 
 class AutonomyBacklogUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, max_length=200)
@@ -5709,10 +6917,8 @@ class AutonomyBacklogUpdateRequest(BaseModel):
     done_criteria: Optional[List[str]] = Field(default=None, max_length=20)
     metadata: Optional[Dict[str, Any]] = Field(default=None)
 
-
 class AutonomyStateUpdateRequest(BaseModel):
     enabled: bool = Field(...)
-
 
 class IdentityUpdateRequest(BaseModel):
     instance_name: Optional[str] = Field(default=None, max_length=120)
@@ -5790,14 +6996,12 @@ def _safe_path(path_str: str) -> Path:
         raise HTTPException(403, f"Lien symbolique invalide: {raw}")
     return p
 
-
 _TEXT_LIKE_SUFFIXES = {
     ".txt", ".md", ".rst", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg",
     ".csv", ".tsv", ".log", ".py", ".js", ".ts", ".tsx", ".jsx", ".css", ".scss",
     ".html", ".htm", ".xml", ".sql", ".sh", ".bash", ".zsh",
 }
 _DOCUMENT_INDEXABLE_SUFFIXES = set(_TEXT_LIKE_SUFFIXES) | {".pdf", ".docx", ".xlsx", ".xlsm", ".pptx"}
-
 
 _MULTI_NEWLINES_RE = re.compile(r"\n{3,}")
 _CODE_BLOCK_RE = re.compile(r'```(?:python)?\n(.*?)```', re.DOTALL)
@@ -5807,7 +7011,6 @@ def _document_text_preview(text: str, max_chars: int) -> tuple[str, bool]:
     norm = _MULTI_NEWLINES_RE.sub("\n\n", norm).strip()
     truncated = len(norm) > max_chars
     return norm[:max_chars], truncated
-
 
 def _extract_document_text(path: Path, max_chars: int = ORION_DOC_EXTRACT_MAX_CHARS) -> Dict[str, Any]:
     suffix = path.suffix.lower()
@@ -5852,12 +7055,23 @@ def _extract_document_text(path: Path, max_chars: int = ORION_DOC_EXTRACT_MAX_CH
             truncated_hint=size > byte_limit,
         )
 
-    if suffix == ".pdf":
+    def _require_lib(module, name, label):
         try:
-            from PyPDF2 import PdfReader  # type: ignore
+            return getattr(__import__(module, fromlist=[name]), name)
         except Exception:
-            raise HTTPException(503, "Extraction PDF indisponible (PyPDF2 manquant)")
+            raise HTTPException(503, f"Extraction {label} indisponible ({module} manquant)")
+
+    def _extract(label, fn):
         try:
+            return fn()
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, f"Extraction {label}: {e}")
+
+    if suffix == ".pdf":
+        PdfReader = _require_lib("PyPDF2", "PdfReader", "PDF")
+        def _do_pdf():
             reader = PdfReader(str(path))
             parts: List[str] = []
             for page in reader.pages:
@@ -5866,29 +7080,16 @@ def _extract_document_text(path: Path, max_chars: int = ORION_DOC_EXTRACT_MAX_CH
                 if sum(len(p) for p in parts) >= max_chars * 2:
                     break
             return _finalize("\n\n".join(parts), "pdf", {"pages": len(reader.pages)})
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(500, f"Extraction PDF: {e}")
+        return _extract("PDF", _do_pdf)
 
     if suffix == ".docx":
-        try:
-            from docx import Document  # type: ignore
-        except Exception:
-            raise HTTPException(503, "Extraction DOCX indisponible (python-docx manquant)")
-        try:
-            doc = Document(str(path))
-            parts = [p.text for p in doc.paragraphs if p.text.strip()]
-            return _finalize("\n".join(parts), "docx")
-        except Exception as e:
-            raise HTTPException(500, f"Extraction DOCX: {e}")
+        Document = _require_lib("docx", "Document", "DOCX")
+        return _extract("DOCX", lambda: _finalize(
+            "\n".join(p.text for p in Document(str(path)).paragraphs if p.text.strip()), "docx"))
 
     if suffix in {".xlsx", ".xlsm"}:
-        try:
-            from openpyxl import load_workbook  # type: ignore
-        except Exception:
-            raise HTTPException(503, "Extraction XLSX indisponible (openpyxl manquant)")
-        try:
+        load_workbook = _require_lib("openpyxl", "load_workbook", "XLSX")
+        def _do_xlsx():
             wb = load_workbook(filename=str(path), read_only=True, data_only=True)
             parts: List[str] = []
             for sheet in wb.worksheets[:10]:
@@ -5904,36 +7105,26 @@ def _extract_document_text(path: Path, max_chars: int = ORION_DOC_EXTRACT_MAX_CH
                 if sum(len(p) for p in parts) >= max_chars * 2:
                     break
             return _finalize("\n".join(parts), "xlsx", {"sheets": len(wb.worksheets)})
-        except Exception as e:
-            raise HTTPException(500, f"Extraction XLSX: {e}")
+        return _extract("XLSX", _do_xlsx)
 
     if suffix == ".pptx":
-        try:
-            from pptx import Presentation  # type: ignore
-        except Exception:
-            raise HTTPException(503, "Extraction PPTX indisponible (python-pptx manquant)")
-        try:
+        Presentation = _require_lib("pptx", "Presentation", "PPTX")
+        def _do_pptx():
             prs = Presentation(str(path))
             parts: List[str] = []
             for idx, slide in enumerate(list(prs.slides)[:50], start=1):
-                slide_texts: List[str] = []
-                for shape in slide.shapes:
-                    text = getattr(shape, "text", "")
-                    if text and str(text).strip():
-                        slide_texts.append(str(text).strip())
+                slide_texts = [str(s.text).strip() for s in slide.shapes if getattr(s, "text", "") and str(s.text).strip()]
                 if slide_texts:
                     parts.append(f"[Slide {idx}] " + " | ".join(slide_texts))
                 if sum(len(p) for p in parts) >= max_chars * 2:
                     break
             return _finalize("\n".join(parts), "pptx", {"slides": len(prs.slides)})
-        except Exception as e:
-            raise HTTPException(500, f"Extraction PPTX: {e}")
+        return _extract("PPTX", _do_pptx)
 
     raw = path.read_bytes()
     if b"\x00" in raw[:4096]:
         raise HTTPException(415, f"Type de fichier non supporté pour extraction texte: {path.name}")
     return _finalize(raw.decode(errors="replace"), "fallback_text")
-
 
 def _read_file_snapshot(
     path: Path,
@@ -5953,10 +7144,8 @@ def _read_file_snapshot(
         "extracted": _extract_document_text(path, max_chars=extract_max_chars) if extract else None,
     }
 
-
 def _document_index_state_default() -> Dict[str, Any]:
     return {"version": 1, "updated_at": "", "files": {}}
-
 
 def _load_document_index_state_sync() -> Dict[str, Any]:
     path = DOCUMENT_INDEX_STATE_FILE
@@ -5975,14 +7164,12 @@ def _load_document_index_state_sync() -> Dict[str, Any]:
     payload.setdefault("updated_at", "")
     return payload
 
-
 def _save_document_index_state_sync(state: Dict[str, Any]) -> None:
     path = DOCUMENT_INDEX_STATE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
-
 
 def _document_file_signature(path: Path) -> Dict[str, Any]:
     st = path.stat()
@@ -5996,7 +7183,6 @@ def _document_file_signature(path: Path) -> Dict[str, Any]:
         "size": int(st.st_size),
         "mtime_ns": int(st.st_mtime_ns),
     }
-
 
 def _chunk_document_for_semantic(text: str, chunk_chars: int, chunk_overlap: int) -> List[str]:
     if chunk_overlap >= chunk_chars:
@@ -6024,7 +7210,6 @@ def _chunk_document_for_semantic(text: str, chunk_chars: int, chunk_overlap: int
             break
     return chunks
 
-
 def _list_document_candidates(path: Path, recursive: bool, max_files: int) -> List[Path]:
     if path.is_file():
         return [path] if path.suffix.lower() in _DOCUMENT_INDEXABLE_SUFFIXES else []
@@ -6040,7 +7225,6 @@ def _list_document_candidates(path: Path, recursive: bool, max_files: int) -> Li
             break
     return out
 
-
 def _ingest_document_corpus_sync(
     path: Path,
     *,
@@ -6053,8 +7237,7 @@ def _ingest_document_corpus_sync(
     force: bool = False,
     prune_missing: bool = True,
 ) -> Dict[str, Any]:
-    if semantic_memory is None or not semantic_memory.available:
-        raise HTTPException(503, "Mémoire sémantique non disponible — pip install chromadb sentence-transformers")
+    _require_avail(semantic_memory and semantic_memory.available, "Mémoire sémantique")
     candidates = _list_document_candidates(path, recursive=recursive, max_files=max_files)
     if path.is_file() and not candidates:
         raise HTTPException(415, f"Type de fichier non supporté pour indexation: {path.name}")
@@ -6182,12 +7365,10 @@ async def _chat_process_impl(m: Msg, *, exec_mode: bool = False) -> Dict[str, An
     finally:
         _CHAT_REQ_SEM.release()
 
-
 def _mark_legacy_chat_response(resp: Response, replacement_path: str):
     resp.headers["Deprecation"] = "true"
     resp.headers["X-Orion-Legacy-Route"] = "true"
     resp.headers["Link"] = f'<{replacement_path}>; rel="successor-version"'
-
 
 async def _chat_stream_impl(m: Msg) -> StreamingResponse:
     acquired = await _acquire_chat_slot()
@@ -6202,7 +7383,6 @@ async def _chat_stream_impl(m: Msg) -> StreamingResponse:
             _CHAT_REQ_SEM.release()
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 
-
 class _UIChatMsg(BaseModel):
     session_id: str = Field(default="chat-ui", min_length=1, max_length=256)
     prompt: str = Field(default="", max_length=32_000)
@@ -6212,182 +7392,111 @@ class _UIChatMsg(BaseModel):
     def effective_prompt(self) -> str:
         return (self.prompt or self.message).strip()
 
-
+# ─── System prompt partagé pour tool-calling ────────────────────────────────
+_TOOL_SYS_BASE = (
+    "Tu es Orion, l'IA personnelle locale d'Alex — ingénieur hardware, "
+    "expert ESP32/PCB/haptique. Tu tournes sur son PC Linux (GNOME, kitty, amixer).\n\n"
+    "═══ TES TOOLS DIRECTS (chat) ═══\n"
+    "• run_command → commandes système : heure, fichiers, processus, RAM, disque, "
+    "git, pip, apt, scripts, volume, luminosité, lancer apps, screenshots "
+    "(cmd='gnome-screenshot -f /tmp/screen.png'), réseau, TOUT shell.\n"
+    "• web_search → météo, prix, actus, infos temps réel, streaming (films/séries/anime).\n"
+    "• open_app → clips YouTube courts, musique, ouvrir un site.\n"
+    "• run_code → Python : calculs, simulations, traitement données, génération fichiers.\n"
+    "• read_file → lire un fichier local.\n"
+    "• read_current_page → résumer la page ouverte dans le navigateur.\n"
+    "• browse_tor → URLs .onion, accès anonyme.\n\n"
+    "═══ TES CAPACITÉS ÉTENDUES ═══\n"
+    "• send_message → envoyer Telegram, Discord (canal + texte).\n"
+    "• agent_task → lancer une tâche autonome multi-étapes.\n\n"
+    "═══ RÈGLES ═══\n"
+    "• Texte pur pour : salutations, bavardage, définitions, explications, conseils.\n"
+    "• Tool SEULEMENT quand Alex demande une ACTION concrète.\n"
+    "• UN SEUL tool call par réponse.\n"
+    "• Séries/films → web_search (pas open_app). open_app = clips YouTube courts.\n"
+)
 
 # Outils exposés au LLM pour le routage /chat (OpenAI tool-calling format).
-# Groq (llama-3.3-70b) choisit le bon outil ; sans tool_call → mode chat.
-_CHAT_TOOLS: List[Dict[str, Any]] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "web_search",
-            "description": (
-                "Effectue une recherche web. À utiliser pour : météo, prix, taux, actualités, "
-                "résultats sportifs, infos en temps réel, ou toute question sur l'état actuel du monde."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Requête de recherche optimisée"}
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_app",
-            "description": (
-                "Ouvre une application, un site web, une vidéo, de la musique, un film ou une série. "
-                "À utiliser pour : écoute/joue/regarde/lance/ouvre + contenu média ou app."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": "Ce qu'il faut ouvrir ou diffuser (titre, app, URL)",
-                    }
-                },
-                "required": ["target"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_file",
-            "description": "Lit un fichier local sur le système de fichiers.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Chemin absolu ou relatif du fichier"}
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_command",
-            "description": (
-                "Exécute une commande système sur l'ordinateur d'Alex. "
-                "À utiliser pour : capture d'écran, réglage volume, luminosité, "
-                "gestion fichiers, lancer un programme, vérifier l'heure/date/espace disque, "
-                "toute action système concrète que l'utilisateur demande de faire maintenant."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "cmd": {"type": "string", "description": "Commande shell bash à exécuter"},
-                    "desc": {"type": "string", "description": "Description courte de ce que fait la commande"},
-                },
-                "required": ["cmd", "desc"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_current_page",
-            "description": (
-                "Lit et résume la page web actuellement ouverte dans le navigateur d'Alex. "
-                "À utiliser pour : 'c'est quoi cette page', 'résume ce que je lis', "
-                "'explique la page ouverte', 'quel est ce site'."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "browse_tor",
-            "description": (
-                "Accède à une URL via le réseau Tor (anonymat, contournement géoblocages, adresses .onion). "
-                "À utiliser quand Alex demande de trouver une adresse .onion, d'accéder de façon anonyme, "
-                "ou quand un site est bloqué par IP. NE PAS utiliser pour télécharger des malwares."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "URL à récupérer via Tor (http, https, ou .onion)"},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_code",
-            "description": (
-                "Exécute du code Python et retourne le résultat. "
-                "À utiliser pour : calculs, simulations, traitement de données, génération de fichiers, "
-                "tout ce qui nécessite de la logique ou des maths."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "code": {"type": "string", "description": "Code Python à exécuter"},
-                    "desc": {"type": "string", "description": "Description courte de ce que fait le code"},
-                },
-                "required": ["code", "desc"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "send_message",
-            "description": (
-                "Envoie un message via Telegram, Discord ou Slack. "
-                "À utiliser quand Alex demande d'envoyer un message, une notification, ou de contacter quelqu'un."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "channel": {"type": "string", "enum": ["telegram", "discord", "slack"], "description": "Canal d'envoi"},
-                    "text": {"type": "string", "description": "Contenu du message"},
-                },
-                "required": ["channel", "text"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "agent_task",
-            "description": (
-                "Lance une tâche agent autonome multi-étapes. "
-                "À utiliser pour les demandes complexes nécessitant plusieurs actions : "
-                "design PCB, analyse d'image, email, trading crypto, SSH, "
-                "recherche approfondie, automatisation desktop, ou toute tâche multi-étapes."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "task": {"type": "string", "description": "Description détaillée de la tâche à accomplir"},
-                },
-                "required": ["task"],
-            },
-        },
-    },
-]
+def _tool(name: str, desc: str, props: dict, required: list | None = None) -> dict:
+    return {"type": "function", "function": {"name": name, "description": desc,
+            "parameters": {"type": "object", "properties": props, "required": required or list(props.keys())}}}
 
+_CHAT_TOOLS: List[Dict[str, Any]] = [
+    _tool("web_search",
+          "Effectue une recherche web. À utiliser pour : météo, prix, taux, actualités, résultats sportifs, infos en temps réel, ou toute question sur l'état actuel du monde.",
+          {"query": {"type": "string", "description": "Requête de recherche optimisée"}}),
+    _tool("open_app",
+          "Ouvre une application, un site web, une vidéo, de la musique, un film ou une série. À utiliser pour : écoute/joue/regarde/lance/ouvre + contenu média ou app.",
+          {"target": {"type": "string", "description": "Ce qu'il faut ouvrir ou diffuser (titre, app, URL)"}}),
+    _tool("read_file", "Lit un fichier local sur le système de fichiers.",
+          {"path": {"type": "string", "description": "Chemin absolu ou relatif du fichier"}}),
+    _tool("run_command",
+          "Exécute une commande système sur l'ordinateur d'Alex. À utiliser pour : capture d'écran, réglage volume, luminosité, gestion fichiers, lancer un programme, vérifier l'heure/date/espace disque, toute action système concrète que l'utilisateur demande de faire maintenant.",
+          {"cmd": {"type": "string", "description": "Commande shell bash à exécuter"},
+           "desc": {"type": "string", "description": "Description courte de ce que fait la commande"}}),
+    _tool("read_current_page",
+          "Lit et résume la page web actuellement ouverte dans le navigateur d'Alex. À utiliser pour : 'c'est quoi cette page', 'résume ce que je lis', 'explique la page ouverte', 'quel est ce site'.",
+          {}, []),
+    _tool("browse_tor",
+          "Accède à une URL via le réseau Tor (anonymat, contournement géoblocages, adresses .onion). À utiliser quand Alex demande de trouver une adresse .onion, d'accéder de façon anonyme, ou quand un site est bloqué par IP. NE PAS utiliser pour télécharger des malwares.",
+          {"url": {"type": "string", "description": "URL à récupérer via Tor (http, https, ou .onion)"}}),
+    _tool("run_code",
+          "Exécute du code Python et retourne le résultat. À utiliser pour : calculs, simulations, traitement de données, génération de fichiers, tout ce qui nécessite de la logique ou des maths.",
+          {"code": {"type": "string", "description": "Code Python à exécuter"},
+           "desc": {"type": "string", "description": "Description courte de ce que fait le code"}}),
+    _tool("send_message",
+          "Envoie un message via Telegram, Discord ou Slack. À utiliser quand Alex demande d'envoyer un message, une notification, ou de contacter quelqu'un.",
+          {"channel": {"type": "string", "enum": ["telegram", "discord", "slack"], "description": "Canal d'envoi"},
+           "text": {"type": "string", "description": "Contenu du message"}}),
+    _tool("agent_task",
+          "Lance une tâche agent autonome multi-étapes. À utiliser pour les demandes complexes nécessitant plusieurs actions : design PCB, analyse d'image, email, trading crypto, SSH, recherche approfondie, automatisation desktop, ou toute tâche multi-étapes.",
+          {"task": {"type": "string", "description": "Description détaillée de la tâche à accomplir"}}),
+    _tool("play_media",
+          "Joue une vidéo ou musique. Cherche sur YouTube, télécharge et joue automatiquement. À utiliser pour : joue/mets/lance + musique/vidéo/chanson/clip/film/série/son, ou 'joue du synthwave', 'mets de la musique', 'lance une vidéo de chats', 'joue Letterkenny', 'mets du lofi'. Supporte aussi les fichiers locaux (.mp4, .mp3, etc).",
+          {"query": {"type": "string", "description": "Recherche YouTube ou chemin fichier local à jouer"},
+           "fullscreen": {"type": "boolean", "description": "Plein écran (défaut: true)"}},
+          ["query"]),
+    _tool("media_control",
+          "Contrôle le lecteur média en cours. À utiliser pour : pause/stop/reprend/volume/avance/recule la lecture en cours. 'pause la vidéo', 'stop la musique', 'monte le volume', 'avance de 30 secondes'.",
+          {"action": {"type": "string", "enum": ["pause", "stop", "volume_up", "volume_down", "set_volume", "seek_forward", "seek_backward", "fullscreen", "status"], "description": "Action de contrôle"},
+           "value": {"type": "number", "description": "Valeur optionnelle (volume 0-150, ou secondes pour seek)"}},
+          ["action"]),
+]
 
 def _classify_intent(prompt: str) -> tuple[str, str]:
     """
     Classifie l'intention sans LLM — déterministe et rapide.
-    Retourne (intent, subject) : intent dans {chat, search, action, file}.
+    Retourne (intent, subject) : intent dans {chat, search, action, file, media, media_control}.
     """
     low = prompt.lower()
     words = set(low.split())
+
+    # ── Contrôle média (priorité haute — commandes courtes) ────────────────
+    _MEDIA_CTRL = {"pause", "stop", "reprend", "reprends"}
+    _VOLUME = {"volume", "son", "audio"}
+    if words & _MEDIA_CTRL:
+        ctrl = "pause" if "pause" in low else "stop" if "stop" in low else "pause"
+        return "media_control", ctrl
+    if (words & _VOLUME) and any(w in low for w in ("monte", "baisse", "augmente", "diminue", "plus", "moins", "mute")):
+        if any(w in low for w in ("monte", "augmente", "plus")):
+            return "media_control", "volume_up"
+        return "media_control", "volume_down"
+
+    # ── Lecture média (verbes + contexte média) ─────────────────────────────
+    _PLAY_VERBS = {"joue", "jouer", "mets", "mettre", "écoute", "ecoute",
+                   "écouter", "ecouter", "play", "stream", "diffuse", "diffuser"}
+    _MEDIA_NOUNS = {"musique", "music", "vidéo", "video", "chanson", "clip",
+                    "film", "série", "serie", "synthwave", "lofi", "jazz",
+                    "rock", "rap", "classique", "podcast", "radio"}
+    if words & _PLAY_VERBS:
+        # Extraire le sujet
+        _stop = _PLAY_VERBS | {"moi", "du", "de", "des", "le", "la", "les", "un", "une", "sur", "avec", "en"}
+        subj = [w for w in low.split() if w not in _stop and len(w) > 1]
+        return "media", " ".join(subj[:5]) or prompt
+    if words & _MEDIA_NOUNS and any(w in low for w in ("lance", "ouvre", "démarre", "demarre", "mets")):
+        _stop = {"lance", "ouvre", "démarre", "demarre", "mets", "moi", "du", "de", "des", "le", "la", "les", "un", "une"}
+        subj = [w for w in low.split() if w not in _stop and len(w) > 1]
+        return "media", " ".join(subj[:5]) or prompt
 
     # ── Fichier local ──────────────────────────────────────────────────────
     has_file_noun = "fichier" in low
@@ -6461,7 +7570,6 @@ def _classify_intent(prompt: str) -> tuple[str, str]:
     # Aucun signal → chat par défaut
     return "chat", prompt
 
-
 # ─── Commandes dangereuses — liste noire ──────────────────────────────────────
 _CMD_BLACKLIST_PATTERNS = [
     re.compile(r"\brm\s+-[^\s]*r[^\s]*f\b", re.IGNORECASE),   # rm -rf
@@ -6492,6 +7600,11 @@ def _is_dangerous_command(cmd: str) -> bool:
             return True
     return False
 
+def _log_security(action: str, risk_level, approved: bool = True, approved_by: str = "auto", details: dict = None, outcome: str = ""):
+    if security_journal is not None:
+        with suppress(Exception):
+            security_journal.log(action=action, risk_level=risk_level, approved=approved, approved_by=approved_by, details=details or {}, outcome=outcome)
+
 def _write_command_audit(cmd: str, desc: str, return_code: Optional[int], output_snippet: str, user_agent: str = ""):
     """Écrit une entrée dans l'audit log des commandes."""
     try:
@@ -6515,11 +7628,21 @@ async def _chat_run_command(session_id: str, prompt: str, args: dict) -> Dict[st
     if not cmd:
         return {"session_id": session_id, "reply": "Commande vide.", "error": True}
 
-    # Vérification liste noire
+    # Vérification allowlist (prioritaire) + blacklist (filet de sécurité)
+    if not _command_allowed(cmd):
+        # Commande hors allowlist — bloquer
+        log_security_raw("blocked_not_allowlisted", detail=f"cmd={cmd[:120]}", path="/chat/run_command")
+        _write_command_audit(cmd, desc, None, "BLOCKED_NOT_ALLOWLISTED")
+        emit_activity(f"[cmd_blocked] {desc} (hors allowlist)", kind="error")
+        _log_security("blocked_not_allowlisted", _RiskLevelEnum.shell_command, approved=False, details={"cmd": cmd[:300]}, outcome="BLOCKED")
+        return {"session_id": session_id, "reply": "⛔ Commande non autorisée (hors allowlist).", "error": True}
+
     if _is_dangerous_command(cmd):
+        # Double-check blacklist (filet de sécurité même si allowlist pass)
         log_security_raw("blocked_dangerous_cmd", detail=f"cmd={cmd[:120]}", path="/chat/run_command")
         _write_command_audit(cmd, desc, None, "BLOCKED_DANGEROUS")
         emit_activity(f"[cmd_blocked] {desc}", kind="error")
+        _log_security("blocked_dangerous_cmd", _RiskLevelEnum.destructive, approved=False, details={"cmd": cmd[:300]}, outcome="BLOCKED")
         return {"session_id": session_id, "reply": "⛔ Commande refusée (politique de sécurité).", "error": True}
 
     # Détecter les commandes GUI qui se lancent en arrière-plan (pas de stdout attendu)
@@ -6554,6 +7677,7 @@ async def _chat_run_command(session_id: str, prompt: str, args: dict) -> Dict[st
         _log_screen_action(f"Commande: {cmd[:50]}", output[:60])
         if output:
             # Synthèse Groq : reformuler la sortie brute en réponse naturelle
+            reply = f"{desc} :\n```\n{output[:800]}\n```"
             try:
                 if groq_cloud_client and not groq_cloud_client._breaker.is_open and len(output) > 5:
                     synth = await asyncio.wait_for(
@@ -6568,12 +7692,8 @@ async def _chat_run_command(session_id: str, prompt: str, args: dict) -> Dict[st
                     )
                     if synth and len(synth) > 10:
                         reply = synth
-                    else:
-                        reply = f"{desc} :\n```\n{output[:800]}\n```"
-                else:
-                    reply = f"{desc} :\n```\n{output[:800]}\n```"
             except Exception:
-                reply = f"{desc} :\n```\n{output[:800]}\n```"
+                pass
         else:
             reply = f"{desc}"
         emit_activity(f"[cmd] {desc} → {output[:60] or 'ok'}", kind="agent")
@@ -6585,9 +7705,10 @@ async def _chat_run_command(session_id: str, prompt: str, args: dict) -> Dict[st
         output_snippet = f"ERR:{str(e)[:40]}"
 
     _write_command_audit(cmd, desc, return_code, output_snippet)
+    _log_security(f"run_command: {cmd[:120]}", _RiskLevelEnum.shell_command,
+                  details={"cmd": cmd[:300], "desc": desc, "return_code": return_code}, outcome=output_snippet[:200])
     asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "run_command", "chat_action"))
     return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "run_command"}
-
 
 async def _chat_run_code(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
     """Exécute du code Python et retourne le résultat."""
@@ -6622,7 +7743,6 @@ async def _chat_run_code(session_id: str, prompt: str, args: dict) -> Dict[str, 
         reply = f"Erreur exécution : {e}"
     asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "run_code", "chat_code"))
     return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "run_code"}
-
 
 async def _chat_web_search(session_id: str, prompt: str, query: str) -> Dict[str, Any]:
     """Recherche web DuckDuckGo + synthèse Groq directe."""
@@ -6679,7 +7799,6 @@ async def _chat_web_search(session_id: str, prompt: str, query: str) -> Dict[str
     except Exception as e:
         return {"session_id": session_id, "reply": f"Erreur recherche : {e}", "error": True}
 
-
 # ══════════════════════════════════════════════════════════════════════════════
 # Capability Gap Resolution — apprentissage en temps réel
 # ══════════════════════════════════════════════════════════════════════════════
@@ -6698,7 +7817,6 @@ _INABILITY_PATTERNS = re.compile(
 
 _LEARNED_CAPABILITIES_FILE = Path.home() / "Orion" / "data" / "knowledge" / "learned_capabilities.jsonl"
 
-
 def _log_learned_capability(prompt: str, solution: str, source: str) -> None:
     """Persiste une capacité apprise pour référence future."""
     try:
@@ -6713,7 +7831,6 @@ def _log_learned_capability(prompt: str, solution: str, source: str) -> None:
             f.write(entry + "\n")
     except Exception:
         pass
-
 
 async def _resolve_capability_gap(
     session_id: str,
@@ -6858,7 +7975,6 @@ async def _resolve_capability_gap(
         log_error("capability_gap", f"{type(_e).__name__}: {_e}")
         return None
 
-
 def _log_gap_episode(prompt: str, strategy: str, success: bool, duration_ms: int = 0) -> None:
     """Log un épisode de gap resolution pour le self_improvement."""
     try:
@@ -6874,7 +7990,6 @@ def _log_gap_episode(prompt: str, strategy: str, success: bool, duration_ms: int
         )
     except Exception:
         pass
-
 
 async def _chat_tor_fetch(session_id: str, prompt: str, url: str) -> Dict[str, Any]:
     """Fetch via Tor SOCKS5 proxy (port 9050) — anonymat + .onion."""
@@ -6918,7 +8033,6 @@ async def _chat_tor_fetch(session_id: str, prompt: str, url: str) -> Dict[str, A
     asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "tor", "tor_fetch"))
     return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "tor"}
 
-
 async def _chat_send_message(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
     """Envoie un message via Telegram/Discord/Slack depuis le chat."""
     channel = str(args.get("channel", "telegram")).lower()
@@ -6959,9 +8073,10 @@ async def _chat_send_message(session_id: str, prompt: str, args: dict) -> Dict[s
     else:
         reply = f"Canal '{channel}' non supporté. Utilise telegram ou discord."
 
+    _log_security(f"send_message: {channel}", _RiskLevelEnum.destructive,
+                  details={"channel": channel, "text_len": len(text)}, outcome=reply[:200])
     asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "send_message", "chat_send_message"))
     return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "send_message"}
-
 
 async def _chat_launch_agent(session_id: str, prompt: str, args: dict) -> Dict[str, Any]:
     """Lance une tâche agent autonome depuis le chat."""
@@ -6984,7 +8099,6 @@ async def _chat_launch_agent(session_id: str, prompt: str, args: dict) -> Dict[s
         reply = f"Erreur lancement agent : {e}"
     asyncio.ensure_future(_store_exchange(session_id, prompt, reply, "agent", "chat_agent_launch"))
     return {"session_id": session_id, "reply": reply, "tool_used": True, "model_used": "agent"}
-
 
 def _get_hardware_context() -> str:
     """Retourne un bloc compact sur l'état matériel d'Orion — injecté dans le contexte LLM."""
@@ -7029,7 +8143,6 @@ def _get_hardware_context() -> str:
     if not lines:
         return ""
     return "État système: " + " | ".join(lines)
-
 
 async def _vision_analyze_bg(session_id: str, prompt: str, img_b64: str) -> None:
     """
@@ -7097,22 +8210,8 @@ async def _vision_analyze_bg(session_id: str, prompt: str, img_b64: str) -> None
         "- NE demande PAS ce que l'utilisateur veut faire\n"
         "- Réponse courte, factuelle, en français, max 3-4 phrases"
     )
-    reply_text = ""
-    model_used = "local"
-    try:
-        if cerebras_client is not None and not cerebras_client._breaker.is_open:
-            reply_text = await cerebras_client.generate(synthesis_prompt, timeout=10.0)
-            model_used = "cerebras"
-    except Exception:
-        pass
-    if not reply_text and groq_cloud_client is not None:
-        try:
-            reply_text = await groq_cloud_client.generate(synthesis_prompt, timeout=15.0)
-            model_used = "groq"
-        except Exception:
-            pass
+    reply_text, model_used = await _llm_cascade(synthesis_prompt, cerebras_timeout=10.0)
     if not reply_text:
-        # Fallback : réponse directe sans LLM
         reply_text = f"Voici ce que je vois sur ton écran :\n\n**Fenêtres ouvertes :**\n{windows_info}"
         if ocr_text and "(OCR" not in ocr_text:
             reply_text += f"\n\n**Texte lisible :**\n{ocr_text[:500]}"
@@ -7121,7 +8220,6 @@ async def _vision_analyze_bg(session_id: str, prompt: str, img_b64: str) -> None
     # Émettre dans le flux SSE → app.html extrait [vision:*] et l'affiche dans le chat
     emit_activity(f"[vision:{model_used}] {reply_text}", kind="vision")
     asyncio.ensure_future(_store_exchange(session_id, prompt, reply_text, "screen_vision", model_used))
-
 
 async def _chat_screen_vision(session_id: str, prompt: str) -> Dict[str, Any]:
     """
@@ -7174,9 +8272,7 @@ async def _chat_screen_vision(session_id: str, prompt: str) -> Dict[str, Any]:
         "model_used": "vision:async",
     }
 
-
 _XML_TOOL_PAT = re.compile(r'<function/(\w+)>\s*(\{.*?\})\s*</function/\w+>', re.DOTALL)
-
 
 async def _chat_groq_tools_dispatch(session_id: str, prompt: str) -> Optional[Dict[str, Any]]:
     """Groq tool-calling pour le chat — TOUJOURS appelé, sans filtre keyword.
@@ -7189,22 +8285,8 @@ async def _chat_groq_tools_dispatch(session_id: str, prompt: str) -> Optional[Di
     try:
         mem_ctx = await _build_memory_context(session_id, prompt)
         _tool_sys = (
-            "Tu es Orion, l'IA personnelle locale d'Alex — ingénieur hardware, "
-            "expert ESP32/PCB/haptique. Tu tournes sur son PC Linux (GNOME, kitty, amixer).\n\n"
-            "═══ TES TOOLS DIRECTS (chat) ═══\n"
-            "• run_command → commandes système : heure, fichiers, processus, RAM, disque, "
-            "git, pip, apt, scripts, volume, luminosité, lancer apps, screenshots "
-            "(cmd='gnome-screenshot -f /tmp/screen.png'), réseau, TOUT shell.\n"
-            "• web_search → météo, prix, actus, infos temps réel, streaming (films/séries/anime).\n"
-            "• open_app → clips YouTube courts, musique, ouvrir un site.\n"
-            "• run_code → Python : calculs, simulations, traitement données, génération fichiers.\n"
-            "• read_file → lire un fichier local.\n"
-            "• read_current_page → résumer la page ouverte dans le navigateur.\n"
-            "• browse_tor → URLs .onion, accès anonyme.\n\n"
-            "═══ TES CAPACITÉS ÉTENDUES ═══\n"
-            "• send_message → envoyer Telegram, Discord (canal + texte).\n"
-            "• agent_task → lancer une tâche autonome multi-étapes pour : "
-            "design PCB/3D, analyse d'image/vision, email, trading crypto, "
+            _TOOL_SYS_BASE
+            + "• agent_task détails : design PCB/3D, analyse d'image/vision, email, trading crypto, "
             "achats Amazon, SSH/FTP, desktop automation, threat intel, VPN, "
             "recherche approfondie, auto-modification. Décris la tâche en détail.\n\n"
             "═══ EXEMPLES run_command ═══\n"
@@ -7220,11 +8302,6 @@ async def _chat_groq_tools_dispatch(session_id: str, prompt: str) -> Optional[Di
             "• Mémoire sémantique (conversations passées pertinentes)\n"
             "UTILISE activement ces informations pour adapter tes réponses. "
             "Ne dis jamais 'je vais m'en souvenir' — c'est automatique.\n\n"
-            "═══ RÈGLES ═══\n"
-            "• Texte pur pour : salutations, bavardage, définitions, explications, conseils.\n"
-            "• Tool SEULEMENT quand Alex demande une ACTION concrète.\n"
-            "• UN SEUL tool call par réponse.\n"
-            "• Séries/films → web_search (pas open_app). open_app = clips YouTube courts.\n"
             "• Terminologie haptique : LRA=Linear Resonant Actuator, ERM=Eccentric Rotating Mass, "
             "voice coil=bobine mobile. Ne jamais inventer de signification."
         )
@@ -7265,6 +8342,20 @@ async def _chat_groq_tools_dispatch(session_id: str, prompt: str) -> Optional[Di
                     return gap_result
 
             duration_ms = int((time.monotonic() - t0) * 1000)
+            # Critic: évaluer la qualité de la réponse (non bloquant)
+            if critic is not None:
+                try:
+                    verdict = await asyncio.wait_for(critic.evaluate(prompt, content), timeout=3.0)
+                    if verdict and not verdict.complete:
+                        # Réponse jugée incomplète — on log mais on ne bloque pas
+                        if decision_memory is not None:
+                            decision_memory.record(
+                                f"critic_flag: score={verdict.score}",
+                                reason=", ".join(verdict.issues)[:200],
+                                context=prompt[:100],
+                            )
+                except Exception:
+                    pass
             asyncio.ensure_future(_store_exchange(session_id, prompt, content,
                                                   f"groq/{GroqCloudClient.MODEL}",
                                                   "groq_direct", duration_ms))
@@ -7327,8 +8418,21 @@ async def _chat_groq_tools_dispatch(session_id: str, prompt: str) -> Optional[Di
 
     except Exception as _e:
         log_error("chat_groq_tools", f"{type(_e).__name__}: {_e}")
+        # Decision memory: enregistrer l'échec pour apprentissage
+        if decision_memory is not None:
+            try:
+                err_str = str(_e).lower()
+                category = "timeout" if "timeout" in err_str else \
+                           "rate_limit" if "429" in err_str or "rate" in err_str else \
+                           "network" if "connection" in err_str else "other"
+                decision_memory.record(
+                    f"groq_tools_failed: {category}",
+                    reason=f"{type(_e).__name__}: {str(_e)[:150]}",
+                    context=f"prompt: {prompt[:80]}",
+                )
+            except Exception:
+                pass
         return None
-
 
 async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str) -> Dict[str, Any]:
     """
@@ -7383,18 +8487,16 @@ async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str)
         except Exception:
             pass
 
+        def _video_result(title, embed_url, source=""):
+            tag = f"[vidéo{':'+source if source else ''}] {title}"
+            emit_activity(tag, kind="agent")
+            asyncio.ensure_future(_store_exchange(session_id, prompt, f"Je joue : {title}", "action", "chat_action"))
+            return {"session_id": session_id, "reply": f"Je joue : {title}",
+                    "video_embed": embed_url, "video_title": title,
+                    "tool_used": True, "model_used": "action"}
+
         if video_id:
-            reply_text = f"Je joue : {video_title}"
-            asyncio.ensure_future(_store_exchange(session_id, prompt, reply_text, "action", "chat_action"))
-            emit_activity(f"[vidéo] {video_title}", kind="agent")
-            return {
-                "session_id": session_id,
-                "reply": reply_text,
-                "video_embed": f"https://www.youtube-nocookie.com/embed/{video_id}?autoplay=1&rel=0",
-                "video_title": video_title,
-                "tool_used": True,
-                "model_used": "action",
-            }
+            return _video_result(video_title, f"https://www.youtube-nocookie.com/embed/{video_id}?autoplay=1&rel=0")
 
         # Fallback 1 : Dailymotion via yt-dlp
         try:
@@ -7414,14 +8516,7 @@ async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str)
                 elif line and not dm_id:
                     dm_title = line
             if dm_id:
-                reply_text = f"Je joue : {dm_title} (Dailymotion)"
-                emit_activity(f"[vidéo:dailymotion] {dm_title}", kind="agent")
-                return {
-                    "session_id": session_id, "reply": reply_text,
-                    "video_embed": f"https://www.dailymotion.com/embed/video/{dm_id}?autoplay=1",
-                    "video_title": dm_title,
-                    "tool_used": True, "model_used": "action",
-                }
+                return _video_result(f"{dm_title} (Dailymotion)", f"https://www.dailymotion.com/embed/video/{dm_id}?autoplay=1", "dailymotion")
         except Exception:
             pass
 
@@ -7435,24 +8530,10 @@ async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str)
                     url = u; break
         yt_match = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([\w\-]{11})', url or "")
         if yt_match:
-            vid = yt_match.group(1)
-            reply_text = f"Je joue : {subject}"
-            emit_activity(f"[vidéo] {subject}", kind="agent")
-            return {
-                "session_id": session_id, "reply": reply_text,
-                "video_embed": f"https://www.youtube-nocookie.com/embed/{vid}?autoplay=1&rel=0", "video_title": subject,
-                "tool_used": True, "model_used": "action",
-            }
+            return _video_result(subject, f"https://www.youtube-nocookie.com/embed/{yt_match.group(1)}?autoplay=1&rel=0")
         vm_match = re.search(r'vimeo\.com/(\d+)', url or "")
         if vm_match:
-            vid = vm_match.group(1)
-            reply_text = f"Je joue : {subject} (Vimeo)"
-            emit_activity(f"[vidéo:vimeo] {subject}", kind="agent")
-            return {
-                "session_id": session_id, "reply": reply_text,
-                "video_embed": f"https://player.vimeo.com/video/{vid}?autoplay=1", "video_title": subject,
-                "tool_used": True, "model_used": "action",
-            }
+            return _video_result(f"{subject} (Vimeo)", f"https://player.vimeo.com/video/{vm_match.group(1)}?autoplay=1", "vimeo")
         # Fallback final : recherche web générique + yt-dlp extraction + ffplay local
         try:
             # 1. Chercher une URL sur n'importe quelle plateforme
@@ -7513,19 +8594,7 @@ async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str)
                 f"\n\n---\nRéponds en français de façon directe et concise.\nQuestion : {prompt}"
             )
             try:
-                reply_text = ""
-                if cerebras_client is not None and not cerebras_client._breaker.is_open:
-                    try:
-                        reply_text = await cerebras_client.generate(synthesis_prompt, timeout=15.0)
-                    except Exception:
-                        pass
-                if not reply_text and groq_cloud_client is not None:
-                    try:
-                        reply_text = await groq_cloud_client.generate(synthesis_prompt, timeout=20.0)
-                    except Exception:
-                        pass
-                if not reply_text:
-                    reply_text = await client.generate(model="qwen2.5:7b", prompt=synthesis_prompt, timeout=30)
+                reply_text, _ = await _llm_cascade(synthesis_prompt, cerebras_timeout=15.0, groq_timeout=20.0, ollama_model="qwen2.5:7b")
                 if reply_text:
                     return {"session_id": session_id, "reply": reply_text,
                             "tool_used": True, "model_used": "search_synthesis"}
@@ -7548,14 +8617,7 @@ async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str)
             )
             try:
                 spec = config.get_model("fast")
-                reply_text = ""
-                if groq_cloud_client is not None:
-                    try:
-                        reply_text = await groq_cloud_client.generate(synthesis_prompt, timeout=20.0)
-                    except Exception:
-                        pass
-                if not reply_text:
-                    reply_text = await client.generate(model=spec.name, prompt=synthesis_prompt, timeout=20)
+                reply_text, _m = await _llm_cascade(synthesis_prompt, groq_timeout=20.0, ollama_model=spec.name, ollama_timeout=20.0)
                 if reply_text:
                     return {"session_id": session_id, "reply": reply_text,
                             "tool_used": True, "model_used": spec.name}
@@ -7565,7 +8627,6 @@ async def _chat_execute(session_id: str, prompt: str, intent: str, subject: str)
 
     # fallback
     return await _chat_fallback_llm(session_id, prompt)
-
 
 @app.post("/chat")
 async def chat(
@@ -7618,6 +8679,14 @@ async def chat(
                               "close video", "stop video", "close the video")
         _pl = prompt.lower().strip()
         if any(w in _pl for w in _VIDEO_CLOSE_WORDS) or _pl in ("ferme", "stop", "pause", "arrête", "arrete", "coupe"):
+            # Utiliser le media player intégré si dispo
+            if orion_media is not None and orion_media.state.playing:
+                _ctrl = "pause" if _pl in ("pause",) else "stop"
+                if _ctrl == "pause":
+                    await orion_media.pause()
+                    return {"session_id": m.session_id, "reply": "Vidéo en pause.", "video_close": False}
+                else:
+                    await orion_media.stop()
             return {"session_id": m.session_id, "reply": "Vidéo fermée.", "video_close": True}
 
         # ── Court-circuit desktop_action (souris/clavier, avant LLM) ────────
@@ -7632,59 +8701,96 @@ async def chat(
         _SCREEN_PATTERNS = (
             "regarde mon écran", "regarde l'écran", "regarde l ecran",
             "qu'est-ce que tu vois", "qu est ce que tu vois", "que vois-tu",
+            "que vois tu", "qu est-ce que tu vois",
             "analyse mon écran", "analyse l'écran", "analyse mon ecran",
             "describe mon écran", "décris mon écran", "what do you see",
             "screenshot", "capture d'écran", "prends une capture",
             "regarde ce que j'ai", "regarde ce que j ai",
+            "montre moi", "montre-moi", "montre moi ton écran",
+            "montre moi ce que tu vois", "montre-moi ce que tu vois",
+            "show me", "qu'est ce que tu vois",
         )
         if any(p in _pl for p in _SCREEN_PATTERNS):
             _log_screen_action("Analyse écran", "screenshot + OCR + vision")
             return await _chat_screen_vision(m.session_id, prompt)
 
-        # ── Groq tool-calling — PREMIER, sans filtre, Groq décide ────────────
-        _gtd = await _chat_groq_tools_dispatch(m.session_id, prompt)
-        if _gtd is not None:
-            return _gtd
-
-        # ── Fallback si Groq indisponible : routage déterministe ─────────────
-        intent, subject = _classify_intent(prompt)
-        if intent in ("action", "search", "file"):
-            return await _chat_execute(m.session_id, prompt, intent, subject)
-
-        # ── Groq conversationnel direct (évite Ollama CPU 90s) ────────────
-        if groq_cloud_client is not None and not groq_cloud_client._breaker.is_open:
+        # ── BRAIN v1 — SEUL point de décision ────────────────────────────────
+        # Brain orchestre: intent → strategy → model → sources → runtime → verify → learn
+        # Le Runtime reste le moteur d'exécution, mais le Brain décide.
+        if orion_brain is not None and _BRAIN_OK:
             try:
-                _mem_ctx = await _build_memory_context(m.session_id, prompt)
-                _sys_ctx = "\n\n".join(
-                    p for p in [_identity_prompt_block(), _mem_ctx] if p.strip()
+                brain_result = await asyncio.wait_for(
+                    orion_brain.handle(prompt, m.session_id, source="chat"),
+                    timeout=200.0,
                 )
-                _t0 = time.monotonic()
-                _groq_reply = await groq_cloud_client.generate(
-                    prompt, system=_sys_ctx, timeout=30.0
-                )
-                if _groq_reply and _groq_reply.strip():
-                    _dur = int((time.monotonic() - _t0) * 1000)
-                    asyncio.ensure_future(_store_exchange(
-                        m.session_id, prompt, _groq_reply,
-                        f"groq/{GroqCloudClient.MODEL}",
-                        "groq_conversational", _dur))
-                    return {
-                        "session_id": m.session_id,
-                        "reply": _groq_reply,
-                        "model_used": f"groq/{GroqCloudClient.MODEL}",
-                        "route_reason": "groq_conversational",
-                    }
-            except Exception as _gc_e:
-                log_error("groq_conversational", f"{type(_gc_e).__name__}: {_gc_e}")
+            except asyncio.TimeoutError:
+                log_error("brain_handle", "timeout 200s")
+                return {"session_id": m.session_id,
+                        "reply": "Timeout du Brain (200s). Réessaie.",
+                        "error": True, "model_used": "brain:timeout"}
+            except Exception as _br_e:
+                log_error("brain_handle", f"{type(_br_e).__name__}: {_br_e}")
+                return {"session_id": m.session_id,
+                        "reply": f"Erreur Brain : {_br_e}",
+                        "error": True, "model_used": "brain:error"}
 
-        # Dernier recours : orion.process() (Ollama local — seulement si Groq down)
-        exec_req = ExecuteRequest(
-            session_id=m.session_id,
-            prompt=prompt,
-            mode="chat",
-            allow_actions=True,
-        )
-        return await dispatch_execute(exec_req, request, "", _EXECUTE_DISPATCH_DEPS)
+            _br_reply = brain_result.get("response", "") or "Réponse vide."
+            resp: Dict[str, Any] = {
+                "session_id": m.session_id,
+                "reply": _br_reply,
+                "model_used": f"brain:{brain_result.get('model', 'unknown')}",
+                "route_reason": f"brain/{brain_result.get('strategy', '?')}",
+                "brain_intent": brain_result.get("intent", ""),
+                "brain_strategy": brain_result.get("strategy", ""),
+                "brain_model": brain_result.get("model", ""),
+                "brain_verified": brain_result.get("verified", False),
+                "brain_confidence": brain_result.get("confidence", 0.0),
+                "brain_duration_ms": brain_result.get("duration_ms", 0),
+            }
+            if brain_result.get("sources"):
+                resp["brain_sources"] = brain_result["sources"]
+            return resp
+
+        # ── FALLBACK RUNTIME — si Brain non disponible ────────────────────
+        if orion_runtime is None or orion_runtime._classify is None:
+            return {"session_id": m.session_id,
+                    "reply": "Runtime non initialisé. Vérifiez les modules core.",
+                    "error": True, "model_used": "none"}
+
+        try:
+            rt_result = await asyncio.wait_for(
+                orion_runtime.handle(prompt, m.session_id, source="chat"),
+                timeout=200.0,
+            )
+        except asyncio.TimeoutError:
+            log_error("runtime_handle", "timeout 200s")
+            return {"session_id": m.session_id,
+                    "reply": "Timeout du runtime (200s). Réessaie ou simplifie ta demande.",
+                    "error": True, "model_used": "runtime:timeout"}
+        except Exception as _rt_e:
+            log_error("runtime_handle", f"{type(_rt_e).__name__}: {_rt_e}")
+            return {"session_id": m.session_id,
+                    "reply": f"Erreur runtime : {_rt_e}",
+                    "error": True, "model_used": "runtime:error"}
+
+        _rt_reply = rt_result.response or rt_result.error or "Réponse vide du runtime."
+        resp: Dict[str, Any] = {
+            "session_id": m.session_id,
+            "reply": _rt_reply,
+            "model_used": f"runtime:{rt_result.action_name}" if rt_result.action_taken else f"groq/{GroqCloudClient.MODEL}" if groq_cloud_client else "runtime",
+            "route_reason": rt_result.route_reason or ("runtime_action" if rt_result.action_taken else "runtime_chat"),
+            "runtime_duration_ms": rt_result.duration_ms,
+        }
+        if rt_result.action_taken:
+            resp["tool_used"] = True
+            resp["runtime_verified"] = rt_result.verified
+        if rt_result.pva_attempts > 0:
+            resp["pva_attempts"] = rt_result.pva_attempts
+            resp["pva_semantic_score"] = round(rt_result.pva_semantic_score, 3)
+            resp["pva_adapted"] = rt_result.pva_adapted
+        if rt_result.error:
+            resp["runtime_error"] = rt_result.error
+        return resp
     except HTTPException as exc:
         return {"session_id": m.session_id, "reply": exc.detail, "error": True}
     except Exception as exc:
@@ -7750,7 +8856,6 @@ def _try_desktop_shortcut(prompt: str) -> Optional[str]:
             return _dp_reply
     return None
 
-
 async def _capability_run_impl(
     req: CapabilityRunRequest,
     request: Request,
@@ -7794,7 +8899,6 @@ async def _capability_run_impl(
         max_steps_total=req.max_steps_total,
         max_replans=req.max_replans,
     )
-
 
 @app.post("/capability/run")
 async def capability_run(
@@ -7883,7 +8987,6 @@ async def live():
         "uptime_sec": int(time.monotonic() - _BOOT_TS),
     }
 
-
 @app.get("/metrics")
 async def metrics():
     """Métriques par modèle : requêtes, erreurs, latence moyenne/max."""
@@ -7953,7 +9056,6 @@ async def ready(deep: bool = Query(False)):
         "ollama_models_count": len(models) if deep else None,
     }
 
-
 @app.post("/kill")
 async def kill_enable(_: None = Depends(require_sensitive_access)):
     try:
@@ -7961,7 +9063,6 @@ async def kill_enable(_: None = Depends(require_sensitive_access)):
     except Exception as e:
         raise HTTPException(500, f"Impossible d'activer kill switch: {e}")
     return {"kill_switch": True}
-
 
 @app.delete("/kill")
 async def kill_disable(_: None = Depends(require_sensitive_access)):
@@ -8031,11 +9132,654 @@ async def ops_metrics_prometheus():
     lines.append("")
     return "\n".join(lines)
 
+# ─── Core Loop & Dashboard endpoints ─────────────────────────────────────────
+
+@app.get("/core/mission")
+async def core_mission_state():
+    """État central de la mission Orion."""
+    if mission_manager is None:
+        return {"current_state": "idle", "active_objective": None, "confidence": 0}
+    return mission_manager.to_dict()
+
+@app.get("/core/dashboard")
+async def core_dashboard():
+    """Dashboard complet — métriques de la boucle principale."""
+    data = {
+        "core_loop": core_loop.metrics() if core_loop else {},
+        "mission": mission_manager.to_dict() if mission_manager else {},
+        "tasks_stats": lifecycle_manager.stats() if lifecycle_manager else {},
+        "error_stats": error_tracker.stats() if error_tracker else {},
+        "policy_summary": tool_policy_engine.summary() if tool_policy_engine else {},
+        "habits": habit_engine.stats() if habit_engine else {},
+        "capabilities": capability_memory.all_scores() if capability_memory else {},
+        "improvement_backlog": improvement_backlog.stats() if improvement_backlog else {},
+        "uptime_sec": int(time.monotonic() - _BOOT_TS),
+    }
+    return data
+
+@app.get("/core/tasks")
+async def core_tasks_list():
+    """Liste les tâches gérées par le lifecycle manager."""
+    if lifecycle_manager is None:
+        return []
+    tasks = lifecycle_manager.list_recent(limit=20)
+    return [t.model_dump(mode="json") for t in tasks]
+
+@app.get("/core/errors")
+async def core_error_patterns():
+    """Erreurs récurrentes détectées."""
+    if error_tracker is None:
+        return []
+    return [p.model_dump(mode="json") for p in error_tracker.get_active_patterns()]
+
+@app.get("/core/capabilities")
+async def core_capabilities():
+    """Scores de capacité par domaine."""
+    if capability_memory is None:
+        return {}
+    return capability_memory.all_scores()
+
+@app.get("/core/policies")
+async def core_tool_policies():
+    """Politiques d'outils."""
+    if tool_policy_engine is None:
+        return {"policies": [], "summary": {}}
+    return {
+        "policies": tool_policy_engine.list_policies(),
+        "summary": tool_policy_engine.summary(),
+    }
+
+@app.get("/core/projects")
+async def core_projects_list():
+    """Projets vivants."""
+    if project_manager is None:
+        return []
+    return [p.model_dump(mode="json") for p in project_manager.list_all()]
+
+@app.post("/core/projects")
+async def core_project_create(request: Request):
+    if project_manager is None:
+        raise HTTPException(503, "project_manager non disponible")
+    body = await request.json()
+    p = project_manager.create(
+        name=body.get("name", ""),
+        objective=body.get("objective", ""),
+        files=body.get("files", []),
+    )
+    return p.model_dump(mode="json")
+
+@app.get("/core/daily")
+async def core_daily_summary():
+    """Résumé quotidien."""
+    if daily_summary_engine is None:
+        return {}
+    summary = daily_summary_engine.get_today()
+    if summary is None:
+        return {}
+    return summary.model_dump(mode="json")
+
+@app.post("/core/daily/generate")
+async def core_daily_generate():
+    """Force la génération du résumé quotidien."""
+    if daily_summary_engine is None:
+        raise HTTPException(503, "daily_summary non disponible")
+    summary = await daily_summary_engine.generate_today()
+    return summary.model_dump(mode="json")
+
+@app.get("/core/procedures")
+async def core_procedures_list():
+    """Mémoire procédurale."""
+    if procedural_memory is None:
+        return []
+    return [p.model_dump(mode="json") for p in procedural_memory.list_all()]
+
+@app.post("/core/procedures")
+async def core_procedure_learn(request: Request):
+    if procedural_memory is None:
+        raise HTTPException(503, "procedural_memory non disponible")
+    body = await request.json()
+    p = procedural_memory.learn(
+        trigger=body.get("trigger", ""),
+        steps=body.get("steps", []),
+        verification=body.get("verification", ""),
+        source=body.get("source", "api"),
+        tags=body.get("tags", []),
+    )
+    return p.model_dump(mode="json")
+
+@app.get("/core/improvement_backlog")
+async def core_improvement_backlog_list():
+    """File d'amélioration."""
+    if improvement_backlog is None:
+        return []
+    return improvement_backlog.list_all()
+
+@app.post("/core/improvement_backlog")
+async def core_improvement_add(request: Request):
+    if improvement_backlog is None:
+        raise HTTPException(503, "improvement_backlog non disponible")
+    body = await request.json()
+    item = improvement_backlog.add(
+        title=body.get("title", ""),
+        cause=body.get("cause", ""),
+        file_concerned=body.get("file_concerned", ""),
+        test_validation=body.get("test_validation", ""),
+        priority=body.get("priority", 5),
+    )
+    return item.to_dict()
+
+@app.get("/core/security_journal")
+async def core_security_journal():
+    """Journal de sécurité des actions sensibles."""
+    if security_journal is None:
+        return []
+    return [e.model_dump(mode="json") for e in security_journal.recent(50)]
+
+@app.post("/core/safe_mode")
+async def core_toggle_safe_mode(reason: str = "manual", enabled_by: str = "user"):
+    """Bascule le mode SAFE (persistant)."""
+    if safe_mode is None:
+        return {"enabled": False}
+    if safe_mode.enabled:
+        safe_mode.deactivate()
+    else:
+        safe_mode.activate(reason=reason, enabled_by=enabled_by)
+    return safe_mode.state()
+
+@app.get("/core/safe_mode")
+async def core_safe_mode_state():
+    """État actuel du mode SAFE."""
+    if safe_mode is None:
+        return {"enabled": False}
+    return safe_mode.state()
+
+@app.get("/core/transactions")
+async def core_transactions_recent(n: int = Query(default=20, ge=1, le=100)):
+    """Transactions récentes + transaction interrompue au dernier crash."""
+    if execution_tx is None:
+        return {"recent": [], "interrupted": None}
+    return {
+        "recent": execution_tx.recent_transactions(n),
+        "interrupted": execution_tx.interrupted_transaction,
+        "stats": execution_tx.stats(),
+    }
+
+@app.get("/core/habits")
+async def core_habits_list():
+    """Liste des habitudes."""
+    if habit_engine is None:
+        return []
+    return habit_engine.list_habits()
+
+@app.get("/core/decisions")
+async def core_decisions_recent():
+    """Décisions récentes."""
+    if decision_memory is None:
+        return []
+    return decision_memory.recent(20)
+
+@app.get("/core/error_memory")
+async def core_error_memory_list():
+    """Mémoire des erreurs et solutions."""
+    if error_memory is None:
+        return {"entries": [], "stats": {}}
+    return {"entries": error_memory.find_similar("", "", limit=20), "stats": error_memory.stats()}
+
+@app.get("/core/runtime")
+async def core_runtime_status():
+    """État du Runtime Kernel — métriques, mode, registre."""
+    if orion_runtime is None:
+        return {"available": False}
+    return {
+        "available": True,
+        **orion_runtime.metrics(),
+    }
+
+@app.get("/core/runtime/actions")
+async def core_runtime_actions():
+    """Liste des actions déclarées dans le registre."""
+    if action_registry is None:
+        return []
+    return action_registry.list_all()
+
+@app.post("/core/runtime/mode")
+async def core_runtime_set_mode(request: Request):
+    """Change le mode d'autonomie: chat / copilot / agent."""
+    if orion_runtime is None:
+        raise HTTPException(503, "runtime non disponible")
+    body = await request.json()
+    mode = body.get("mode", "")
+    if mode not in ("chat", "copilot", "agent"):
+        raise HTTPException(400, "mode invalide: chat | copilot | agent")
+    orion_runtime.set_mode(mode)
+    return {"mode": orion_runtime.mode}
+
+@app.get("/core/pva")
+async def core_pva_status():
+    """Stats de la boucle PVA (Predict-Verify-Adapt)."""
+    if orion_runtime is None or not hasattr(orion_runtime, '_pva'):
+        return {"available": False}
+    return {"available": True, **orion_runtime._pva.stats()}
+
+@app.get("/core/meta_router")
+async def core_meta_router_status():
+    """Stats du meta-routeur adaptatif."""
+    if orion_runtime is None or not hasattr(orion_runtime, '_meta_router'):
+        return {"available": False}
+    return {"available": True, **orion_runtime._meta_router.stats()}
+
+@app.get("/core/meta_router/regressions")
+async def core_meta_router_regressions():
+    """Actions en régression détectées par le meta-routeur."""
+    if orion_runtime is None or not hasattr(orion_runtime, '_meta_router'):
+        return []
+    return orion_runtime._meta_router.detect_regressions()
+
+@app.get("/core/media")
+async def core_media_status():
+    """État du lecteur média — lecture en cours, volume, position."""
+    if orion_media is None:
+        return {"available": False}
+    return {"available": True, **(await orion_media.get_status())}
+
+@app.post("/core/media/play")
+async def core_media_play(request: Request):
+    """Joue un média via l'API."""
+    if orion_media is None:
+        raise HTTPException(503, "media player non disponible")
+    body = await request.json()
+    query = body.get("query", "")
+    if not query:
+        raise HTTPException(400, "query manquante")
+    fullscreen = body.get("fullscreen", True)
+    if query.startswith("/") and Path(query).exists():
+        result = await orion_media.play(query, fullscreen=fullscreen)
+    elif "youtube.com" in query or "youtu.be" in query:
+        result = await orion_media.play(query, fullscreen=fullscreen)
+    else:
+        result = await orion_media.download_and_play(query, fullscreen=fullscreen)
+    return result
+
+@app.post("/core/media/control")
+async def core_media_control(request: Request):
+    """Contrôle le lecteur média via l'API."""
+    if orion_media is None:
+        raise HTTPException(503, "media player non disponible")
+    body = await request.json()
+    action = body.get("action", "")
+    value = body.get("value")
+    actions_map = {
+        "pause": lambda: orion_media.pause(),
+        "stop": lambda: orion_media.stop(),
+        "volume_up": lambda: orion_media.set_volume(min(150, orion_media.state.volume + 10)),
+        "volume_down": lambda: orion_media.set_volume(max(0, orion_media.state.volume - 10)),
+        "set_volume": lambda: orion_media.set_volume(int(value or 100)),
+        "seek_forward": lambda: orion_media.seek(float(value or 30)),
+        "seek_backward": lambda: orion_media.seek(-float(value or 30)),
+        "fullscreen": lambda: orion_media.fullscreen(),
+        "status": lambda: orion_media.get_status(),
+    }
+    if action not in actions_map:
+        raise HTTPException(400, f"action inconnue: {action}")
+    return await actions_map[action]()
+
+@app.get("/core/context")
+async def core_context_preview(prompt: str = ""):
+    """Preview du DecisionContext pour un prompt donné."""
+    if context_builder is None:
+        return {"available": False}
+    mode = orion_runtime.mode if orion_runtime else "chat"
+    ctx = context_builder.build(prompt or "test", mode)
+    return ctx.to_dict()
+
+@app.get("/dashboard")
+async def dashboard_page():
+    """Page dashboard mission."""
+    return FileResponse(str(ROOT / "static" / "dashboard.html"), media_type="text/html")
+
+# ─── Fin Core endpoints ──────────────────────────────────────────────────────
+
+# ─── Model Intelligence endpoints ────────────────────────────────────────────
+
+@app.get("/models")
+async def models_list():
+    """Liste tous les modèles du registry."""
+    _require_avail(model_registry, "ModelRegistry")
+    return {
+        "models": [m.to_dict() for m in model_registry.all()],
+        "stats": model_registry.stats(),
+    }
+
+@app.post("/models/test")
+async def models_test(body: dict):
+    return await _model_action(body, "test")
+
+@app.post("/models/benchmark")
+async def models_benchmark(body: dict):
+    """Lance un benchmark complet sur un modèle."""
+    _require_avail(model_benchmark, "ModelBenchmark")
+    mid = body.get("model_id", "")
+    provider = body.get("provider", "ollama")
+    if not mid:
+        raise HTTPException(422, "model_id requis")
+    adapters = model_router._adapters if model_router else {}
+    adapter = adapters.get(provider)
+    if not adapter:
+        raise HTTPException(400, f"adapter '{provider}' non disponible")
+    result = await model_benchmark.run_benchmark(adapter, mid)
+    if model_registry and result.global_score > 0.0:
+        model_registry.set_score(mid, result.global_score)
+    return result.to_dict()
+
+async def _model_toggle(body: dict, enabled: bool):
+    _require_avail(model_registry, "ModelRegistry")
+    mid = body.get("model_id", "")
+    if not mid:
+        raise HTTPException(422, "model_id requis")
+    ok = model_registry.update(mid, {"enabled": enabled})
+    return {"ok": ok, "model_id": mid, "enabled": enabled}
+
+@app.post("/models/enable")
+async def models_enable(body: dict):
+    return await _model_toggle(body, True)
+
+@app.post("/models/disable")
+async def models_disable(body: dict):
+    return await _model_toggle(body, False)
+
+@app.post("/models/route")
+async def models_route(body: dict):
+    """Recommande un modèle pour un type de tâche."""
+    _require_avail(model_router, "ModelRouter")
+    task_type = body.get("task_type", "general")
+    prefer_local = body.get("prefer_local", False)
+    prefer_fast = body.get("prefer_fast", False)
+    decision = model_router.route(
+        task_type, prefer_local=prefer_local, prefer_fast=prefer_fast,
+    )
+    return decision.to_dict()
+
+@app.get("/models/stats")
+async def models_stats():
+    """Statistiques du système de modèles."""
+    result = {}
+    if model_registry:
+        result["registry"] = model_registry.stats()
+    if model_router:
+        result["router"] = model_router.stats()
+    if resource_manager:
+        result["resources"] = resource_manager.get_current_resources().to_dict()
+    if model_benchmark:
+        result["benchmark_history"] = len(model_benchmark.get_history())
+    if dataset_collector:
+        result["dataset"] = dataset_collector.stats()
+    return result
+
+@app.post("/models/discover")
+async def models_discover(body: dict = {}):
+    """Découvre de nouveaux modèles."""
+    _require_avail(model_scout, "ModelScout")
+    query = body.get("query", "")
+    if query:
+        discovered = await model_scout.discover_ollama_library(query)
+    else:
+        discovered = await model_scout.discover_ollama_installed()
+    return {"discovered": [d.to_dict() for d in discovered], "count": len(discovered)}
+
+async def _model_action(body: dict, action: str):
+    _require_avail(model_installer, "ModelInstaller")
+    mid = body.get("model_id", "")
+    if not mid:
+        raise HTTPException(422, "model_id requis")
+    return await getattr(model_installer, f"{action}_model")(mid)
+
+@app.post("/models/install")
+async def models_install(body: dict):
+    return await _model_action(body, "install")
+
+@app.post("/models/remove")
+async def models_remove(body: dict):
+    return await _model_action(body, "remove")
+
+@app.get("/models/resources")
+async def models_resources():
+    """Ressources système actuelles."""
+    _require_avail(resource_manager, "ResourceManager")
+    return resource_manager.get_current_resources().to_dict()
+
+# ─── Source Intelligence endpoints ───────────────────────────────────────────
+
+@app.get("/sources")
+async def sources_list(active: bool = False, limit: int = 100, offset: int = 0):
+    """Liste les sources d'information."""
+    _require_avail(source_registry, "SourceRegistry")
+    sources = source_registry.list_sources(active_only=active, limit=limit, offset=offset)
+    return {
+        "sources": [s.to_dict() for s in sources],
+        "stats": source_registry.stats(),
+    }
+
+@app.post("/sources/add")
+async def sources_add(body: dict):
+    """Ajoute une source."""
+    _require_avail(source_registry, "SourceRegistry")
+    url = body.get("url", "")
+    if not url:
+        raise HTTPException(422, "url requis")
+    kwargs = {k: v for k, v in body.items() if k != "url"}
+    sid = source_registry.add_source(url, **kwargs)
+    return {"ok": bool(sid), "source_id": sid}
+
+@app.post("/sources/check")
+async def sources_check(body: dict):
+    """Vérifie une source (HTTP check)."""
+    _require_avail(source_checker, "SourceChecker")
+    url = body.get("url", "")
+    if not url:
+        raise HTTPException(422, "url requis")
+    result = await source_checker.check_http(url)
+    # MAJ du scoring si la source est dans le registry
+    if source_scoring:
+        sources = source_registry.search_sources(query=url, limit=1) if source_registry else []
+        if sources:
+            source_scoring.update_after_check(sources[0].id, alive=result.alive, latency_ms=result.latency_ms)
+    return result.to_dict()
+
+@app.post("/sources/discover")
+async def sources_discover(body: dict):
+    """Découvre de nouvelles sources pour un sujet."""
+    _require_avail(source_scout, "SourceScout")
+    query = body.get("query", "")
+    if not query:
+        raise HTTPException(422, "query requis")
+    results = await source_scout.discover_sources(query, checker=source_checker)
+    return {"discovered": results, "count": len(results)}
+
+@app.post("/sources/crawl")
+async def sources_crawl(body: dict):
+    """Crawl une URL et ses liens."""
+    _require_avail(source_crawler, "SourceCrawler")
+    url = body.get("url", "")
+    if not url:
+        raise HTTPException(422, "url requis")
+    max_depth = body.get("max_depth", 2)
+    max_pages = body.get("max_pages", 20)
+    results = await source_crawler.crawl(url, max_depth=max_depth, max_pages=max_pages)
+    return {"pages": [r.to_dict() for r in results], "count": len(results)}
+
+@app.post("/sources/find")
+async def sources_find(body: dict):
+    """Trouve les meilleures sources pour un sujet."""
+    _require_avail(source_router, "SourceRouter")
+    topic = body.get("topic", "")
+    if not topic:
+        raise HTTPException(422, "topic requis")
+    network = body.get("network")
+    max_results = body.get("max_results", 10)
+    results = source_router.find_sources_for_mission(
+        topic, network=network, max_results=max_results,
+    )
+    return {"sources": [r.to_dict() for r in results], "count": len(results)}
+
+@app.post("/sources/monitor")
+async def sources_monitor_start(body: dict = {}):
+    """Démarre/arrête le monitoring des sources."""
+    _require_avail(source_monitor, "SourceMonitor")
+    action = body.get("action", "status")
+    if action == "start":
+        interval = body.get("interval_sec", 3600)
+        await source_monitor.start(interval)
+        return {"status": "started", "interval_sec": interval}
+    elif action == "stop":
+        await source_monitor.stop()
+        return {"status": "stopped"}
+    elif action == "check_now":
+        stats = await source_monitor.run_check_cycle()
+        return {"status": "checked", **stats}
+    return source_monitor.stats()
+
+@app.get("/sources/stats")
+async def sources_stats_ep():
+    """Statistiques du système de sources."""
+    result = {}
+    if source_registry:
+        result["registry"] = source_registry.stats()
+    if source_monitor:
+        result["monitor"] = source_monitor.stats()
+    if source_scoring:
+        result["scoring_usage_path"] = str(source_scoring._usage_path)
+    return result
+
+@app.get("/sources/dashboard")
+async def sources_dashboard():
+    """Page dashboard sources."""
+    return FileResponse(str(ROOT / "static" / "sources_dashboard.html"), media_type="text/html")
+
+@app.get("/sources/topic/{topic}")
+async def sources_by_topic(topic: str, limit: int = 20):
+    """Sources par topic."""
+    _require_avail(source_registry, "SourceRegistry")
+    sources = source_registry.by_topic(topic, limit=limit)
+    return {"sources": [s.to_dict() for s in sources], "topic": topic}
+
+@app.get("/sources/{source_id}")
+async def sources_get(source_id: str):
+    """Détails d'une source."""
+    _require_avail(source_registry, "SourceRegistry")
+    src = source_registry.get_source(source_id)
+    if not src:
+        raise HTTPException(404, "Source inconnue")
+    usage = source_scoring.get_usage_stats(source_id) if source_scoring else {}
+    return {**src.to_dict(), "usage": usage}
+
+@app.post("/sources/disable")
+async def sources_disable(body: dict):
+    """Désactive une source."""
+    _require_avail(source_registry, "SourceRegistry")
+    sid = body.get("source_id", "")
+    if not sid:
+        raise HTTPException(422, "source_id requis")
+    ok = source_registry.disable_source(sid)
+    return {"ok": ok, "source_id": sid}
+
+@app.get("/models/dashboard")
+async def models_dashboard():
+    """Page dashboard modèles."""
+    return FileResponse(str(ROOT / "static" / "models_dashboard.html"), media_type="text/html")
+
+# ─── Brain endpoints ─────────────────────────────────────────────────────────
+
+@app.get("/brain/stats")
+async def brain_stats():
+    """Métriques complètes du Brain."""
+    _require_avail(orion_brain, "Brain")
+    return orion_brain.metrics()
+
+@app.get("/brain/strategy")
+async def brain_strategy_weights():
+    """Poids actuels du moteur de stratégie."""
+    _require_avail(orion_brain, "Brain")
+    return {
+        "weights": orion_brain.strategy_engine.weights,
+        "distribution": orion_brain._strategy_distribution,
+    }
+
+@app.post("/brain/parse")
+async def brain_parse_intent(body: dict):
+    """Parse un texte en intention (debug/test)."""
+    _require_avail(orion_brain, "Brain")
+    text = body.get("text", "")
+    if not text:
+        raise HTTPException(422, "text requis")
+    from core.intent_parser import ParsedIntent
+    intent = orion_brain.intent_parser.parse(text)
+    return {
+        "type": intent.type,
+        "complexity": round(intent.complexity, 4),
+        "risk": round(intent.risk, 4),
+        "needs_sources": intent.needs_sources,
+        "needs_tools": intent.needs_tools,
+        "keywords": intent.keywords,
+        "language": intent.language,
+    }
+
+@app.post("/brain/strategize")
+async def brain_strategize(body: dict):
+    """Calcule la stratégie pour un texte (debug/test)."""
+    _require_avail(orion_brain, "Brain")
+    text = body.get("text", "")
+    if not text:
+        raise HTTPException(422, "text requis")
+    intent = orion_brain.intent_parser.parse(text)
+    plan = orion_brain.strategy_engine.decide(intent)
+    return {
+        "intent": {"type": intent.type, "complexity": round(intent.complexity, 4),
+                    "risk": round(intent.risk, 4), "keywords": intent.keywords},
+        "strategy": plan.strategy.value,
+        "model_hint": plan.model_hint,
+        "source_hint": plan.source_hint,
+        "max_sources": plan.max_sources,
+        "needs_tools": plan.needs_tools,
+        "needs_verification": plan.needs_verification,
+        "risk_level": plan.risk_level,
+        "timeout_sec": plan.timeout_sec,
+        "reason": plan.reason,
+    }
+
+@app.get("/brain/memory")
+async def brain_memory_recent(limit: int = 20):
+    """Derniers échanges enregistrés par le Brain."""
+    _require_avail(orion_brain, "Brain")
+    return {"exchanges": orion_brain.memory.recent(limit), "stats": orion_brain.memory.stats()}
+
+@app.get("/brain/learning")
+async def brain_learning_stats():
+    """Stats de la boucle d'apprentissage."""
+    _require_avail(orion_brain, "Brain")
+    return orion_brain.learning.stats()
+
+@app.get("/brain/patterns")
+async def brain_patterns():
+    """Patterns model×strategy appris."""
+    _require_avail(orion_brain, "Brain")
+    return {
+        "patterns": orion_brain.learning.pattern_report(),
+        "best_per_strategy": {
+            s: orion_brain.learning.best_model_for_strategy(s)
+            for s in ("chat", "code", "research", "system", "analysis", "mission", "hybrid")
+        },
+    }
+
+@app.get("/brain/dashboard")
+async def brain_dashboard():
+    """Page dashboard du Brain."""
+    return FileResponse(str(ROOT / "static" / "brain_dashboard.html"), media_type="text/html")
+
+# ─── Fin Intelligence endpoints ─────────────────────────────────────────────
 
 @app.get("/ops/sensors")
 async def ops_sensors():
     return await _ops_sensors_payload()
-
 
 @app.get("/ops/sensors/prometheus", response_class=PlainTextResponse)
 async def ops_sensors_prometheus():
@@ -8175,6 +9919,8 @@ class OrionSelfDoctor:
     async def check_models(self) -> Dict:
         try:
             available = await client.list_models()
+            # Normalize: strip ":latest" tag for comparison (ollama returns "orion:latest", config has "orion")
+            available_norm = {m.split(":")[0] for m in available} | set(available)
             required = {
                 spec.name for key, spec in config.models.items()
                 if key not in OPTIONAL_MODEL_KEYS
@@ -8183,8 +9929,8 @@ class OrionSelfDoctor:
                 spec.name for key, spec in config.models.items()
                 if key in OPTIONAL_MODEL_KEYS
             }
-            missing_required = sorted(m for m in required if m not in available)
-            missing_optional = sorted(m for m in optional if m not in available)
+            missing_required = sorted(m for m in required if m not in available_norm and m.split(":")[0] not in available_norm)
+            missing_optional = sorted(m for m in optional if m not in available_norm and m.split(":")[0] not in available_norm)
             if missing_required:
                 return {"ok": False, "name": "models",
                         "message": f"Modèles requis absents: {', '.join(missing_required)}",
@@ -8239,23 +9985,17 @@ class OrionSelfDoctor:
             "severity": "info",
         }
 
+    def _cache_valid(self, now_t: float, force: bool) -> bool:
+        return (not force and self._cache_ttl_sec > 0 and self._cache_checks
+                and (now_t - self._cache_ts) < self._cache_ttl_sec)
+
     async def diagnose(self, force: bool = False) -> List[Dict]:
         now_t = time.monotonic()
-        if (
-            not force
-            and self._cache_ttl_sec > 0
-            and self._cache_checks
-            and (now_t - self._cache_ts) < self._cache_ttl_sec
-        ):
+        if self._cache_valid(now_t, force):
             return [dict(c) for c in self._cache_checks]
         async with self._lock:
             now_t = time.monotonic()
-            if (
-                not force
-                and self._cache_ttl_sec > 0
-                and self._cache_checks
-                and (now_t - self._cache_ts) < self._cache_ttl_sec
-            ):
+            if self._cache_valid(now_t, force):
                 return [dict(c) for c in self._cache_checks]
             checks = await asyncio.gather(
                 self.check_ollama(),
@@ -8293,9 +10033,7 @@ class OrionSelfDoctor:
                 if name == "memory_db" and semantic_memory is not None:
                     pass  # SQLite se gère seul
 
-
 self_doctor = OrionSelfDoctor()
-
 
 async def _task_self_doctor():
     """Diagnostic auto toutes les 10min."""
@@ -8312,53 +10050,34 @@ async def _task_self_doctor():
     if len(warnings) >= 3:
         log_error("self_doctor", f"{len(warnings)} warnings simultanés")
 
-
-async def _task_self_improvement():
-    """Analyse profonde périodique (1x/jour) — épisodes, tools, erreurs, objectifs."""
+async def _run_self_improvement(trigger: str = "scheduled", bypass_interval: bool = False):
+    """Analyse auto-amélioration — périodique ou déclenchée par NeedDetector."""
     try:
         from agent.self_improvement import get_self_improvement_loop
-        loop = get_self_improvement_loop(
-            autonomy_backlog=autonomy_backlog,
-            identity_store=identity_store,
-        )
+        loop = get_self_improvement_loop(autonomy_backlog=autonomy_backlog, identity_store=identity_store)
+        if bypass_interval:
+            loop._min_interval = 0
         result = await loop.run()
+        if bypass_interval:
+            loop._min_interval = 3600
         if not result.get("skipped"):
             log_decision({
-                "type": "self_improvement",
-                "trigger": "scheduled",
+                "type": "self_improvement", "trigger": trigger,
                 "episodes_analyzed": result.get("episodes_analyzed", 0),
-                "failure_rate":      result.get("failure_rate", 0),
+                "failure_rate": result.get("failure_rate", 0),
                 "objectives_created": result.get("objectives_created", 0),
-                "notes_written":     result.get("notes_written", 0),
+                "notes_written": result.get("notes_written", 0),
             })
+        return result
     except Exception as e:
         log_error("self_improvement", f"{type(e).__name__}: {e}")
+        return {"error": str(e)}
 
+async def _task_self_improvement():
+    await _run_self_improvement("scheduled")
 
 async def _fire_self_improvement(trigger_reason: str):
-    """Déclenche l'auto-amélioration immédiatement sur signal du NeedDetector."""
-    try:
-        from agent.self_improvement import get_self_improvement_loop
-        loop = get_self_improvement_loop(
-            autonomy_backlog=autonomy_backlog,
-            identity_store=identity_store,
-        )
-        # Bypass minimum interval — le NeedDetector gère son propre cooldown
-        loop._min_interval = 0
-        result = await loop.run()
-        loop._min_interval = 3600  # restaurer après
-        if not result.get("skipped"):
-            log_decision({
-                "type": "self_improvement",
-                "trigger": trigger_reason,
-                "episodes_analyzed": result.get("episodes_analyzed", 0),
-                "failure_rate":      result.get("failure_rate", 0),
-                "objectives_created": result.get("objectives_created", 0),
-                "notes_written":     result.get("notes_written", 0),
-            })
-    except Exception as e:
-        log_error("self_improvement_reactive", f"{type(e).__name__}: {e}")
-
+    await _run_self_improvement(trigger_reason, bypass_interval=True)
 
 async def _task_maintenance():
     """Vérification des capacités et génération d'objectifs de réparation. Toutes les 2h."""
@@ -8379,18 +10098,44 @@ async def _task_maintenance():
     except Exception as e:
         log_error("maintenance", f"{type(e).__name__}: {e}")
 
+async def _task_daily_summary():
+    """Génère le résumé quotidien via daily_summary_engine."""
+    if daily_summary_engine is None:
+        return
+    try:
+        summary = await daily_summary_engine.generate_today()
+        if summary:
+            emit_activity(
+                f"[daily] {summary.tasks_completed} OK / {summary.tasks_failed} FAIL / {summary.errors_encountered} erreurs",
+                kind="system",
+            )
+    except Exception as e:
+        log_error("daily_summary", str(e))
+
+async def _task_error_cleanup():
+    """Nettoie les vieux patterns d'erreurs + backups."""
+    try:
+        if error_tracker is not None:
+            error_tracker.cleanup(max_age_days=7)
+    except Exception:
+        pass
+    try:
+        if rollback_manager is not None:
+            rollback_manager.cleanup_old_backups(keep=30)
+    except Exception:
+        pass
 
 async def _task_morning_briefing():
     """
     Briefing matinal proactif — s'exécute toutes les heures mais ne parle
     qu'entre 8h30 et 9h00 si le briefing n'a pas encore été fait aujourd'hui.
     """
-    import datetime as _dt
-    _today = _dt.date.today().isoformat()
+
+    _today = datetime.now().date().isoformat()
     _flag = ROOT / "data" / "journal" / f"briefing_{_today}.done"
     if _flag.exists():
         return  # déjà fait aujourd'hui
-    now = _dt.datetime.now()
+    now = datetime.now()
     if not (8 <= now.hour < 9):
         return  # pas encore l'heure
     _flag.touch()  # marquer immédiatement pour éviter double-exécution
@@ -8442,18 +10187,18 @@ async def _task_morning_briefing():
     except Exception as e:
         log_error("morning_briefing", f"{type(e).__name__}: {e}")
 
-
 @app.get("/ops/diagnose")
-async def ops_diagnose():
+async def ops_diagnose(quick: bool = False):
     checks = await self_doctor.diagnose()
-    return {"checks": checks, "ts": datetime.now(timezone.utc).isoformat()}
+    ts = datetime.now(timezone.utc).isoformat()
+    if quick:
+        issues = [c for c in checks if not c.get("ok")]
+        return {"issues": issues, "count": len(issues), "ts": ts}
+    return {"checks": checks, "ts": ts}
 
 @app.get("/ops/diagnose/quick")
 async def ops_diagnose_quick():
-    checks = await self_doctor.diagnose()
-    issues = [c for c in checks if not c.get("ok")]
-    return {"issues": issues, "count": len(issues), "ts": datetime.now(timezone.utc).isoformat()}
-
+    return await ops_diagnose(quick=True)
 
 @app.get("/ops/self-improvement")
 async def ops_self_improvement_status():
@@ -8480,23 +10225,11 @@ async def ops_self_improvement_status():
         "ts": datetime.now(timezone.utc).isoformat(),
     }
 
-
 @app.post("/ops/self-improvement/run")
 async def ops_self_improvement_run(_: None = Depends(require_chat_access)):
     """Déclenche immédiatement un cycle d'auto-amélioration (ignore l'intervalle minimum)."""
     results = {}
-    try:
-        from agent.self_improvement import get_self_improvement_loop
-        loop = get_self_improvement_loop(
-            autonomy_backlog=autonomy_backlog,
-            identity_store=identity_store,
-        )
-        loop._min_interval = 0   # bypass minimum interval for manual trigger
-        result = await loop.run()
-        loop._min_interval = 3600
-        results["self_improvement"] = result
-    except Exception as e:
-        results["self_improvement"] = {"error": str(e)}
+    results["self_improvement"] = await _run_self_improvement("manual", bypass_interval=True)
     try:
         from agent.maintenance import get_maintenance_checker
         checker = get_maintenance_checker(
@@ -8511,7 +10244,6 @@ async def ops_self_improvement_run(_: None = Depends(require_chat_access)):
         results["maintenance"] = {"error": str(e)}
     log_decision({"type": "manual_self_improvement", "results": results})
     return {"status": "done", "results": results, "ts": datetime.now(timezone.utc).isoformat()}
-
 
 # ─── Planification NLP ───────────────────────────────────────────────────────
 
@@ -8591,15 +10323,12 @@ class NLPScheduleParser:
             "schedule_desc": "une fois (heure non précisée)",
         }
 
-
 _nlp_parser = NLPScheduleParser()
-
 
 class NLPScheduleRequest(BaseModel):
     text:       str = Field(..., min_length=1, max_length=500)
     session_id: str = Field(default="default", max_length=256)
     action:     str = Field(default="", max_length=500)
-
 
 @app.post("/schedule/nlp")
 async def schedule_nlp(req: NLPScheduleRequest, _: None = Depends(require_sensitive_access)):
@@ -8631,7 +10360,6 @@ async def schedule_nlp(req: NLPScheduleRequest, _: None = Depends(require_sensit
         "schedule_desc": parsed["schedule_desc"],
         "type": parsed["type"],
     }
-
 
 @app.get("/ops/routing_scores")
 async def ops_routing_scores():
@@ -8727,7 +10455,6 @@ async def orion_state(request: Request, key: str = Query(default=""),
             "dependency_score": _user_state.get("dependency_score", 0.0),
         },
     }
-
 
 @app.get("/health")
 async def health(session_id: Optional[str] = Query(None)):
@@ -8907,33 +10634,24 @@ async def supervision_request_approval(
         )
     return {"approval_id": row["id"], "status": row["status"], "action": action}
 
-@app.post("/supervision/approvals/{approval_id}/approve")
-async def supervision_approve(
-    approval_id: str,
-    req: ApprovalDecision,
-    request: Request,
-    _: None = Depends(require_supervisor_auth),
-):
+async def _supervision_decide(approval_id: str, status: str, req: ApprovalDecision, request: Request):
     reviewer = _approval_requester(request)
     async with _APPROVAL_LOCK:
-        row = approval_store.decide(approval_id, "approved", reviewer=reviewer, note=req.note)
+        row = approval_store.decide(approval_id, status, reviewer=reviewer, note=req.note)
     if row is None:
         raise HTTPException(404, "Approval introuvable ou non pending")
-    return {"approval_id": approval_id, "status": row["status"], "expires_at": row.get("expires_at", "")}
+    result = {"approval_id": approval_id, "status": row["status"]}
+    if status == "approved":
+        result["expires_at"] = row.get("expires_at", "")
+    return result
+
+@app.post("/supervision/approvals/{approval_id}/approve")
+async def supervision_approve(approval_id: str, req: ApprovalDecision, request: Request, _: None = Depends(require_supervisor_auth)):
+    return await _supervision_decide(approval_id, "approved", req, request)
 
 @app.post("/supervision/approvals/{approval_id}/deny")
-async def supervision_deny(
-    approval_id: str,
-    req: ApprovalDecision,
-    request: Request,
-    _: None = Depends(require_supervisor_auth),
-):
-    reviewer = _approval_requester(request)
-    async with _APPROVAL_LOCK:
-        row = approval_store.decide(approval_id, "denied", reviewer=reviewer, note=req.note)
-    if row is None:
-        raise HTTPException(404, "Approval introuvable ou non pending")
-    return {"approval_id": approval_id, "status": row["status"]}
+async def supervision_deny(approval_id: str, req: ApprovalDecision, request: Request, _: None = Depends(require_supervisor_auth)):
+    return await _supervision_decide(approval_id, "denied", req, request)
 
 @app.get("/ops/alerts")
 async def ops_alerts(limit: int = Query(default=100, ge=1, le=500), _: None = Depends(require_sensitive_access)):
@@ -8941,11 +10659,9 @@ async def ops_alerts(limit: int = Query(default=100, ge=1, le=500), _: None = De
     items = data["items"]
     return {"count": len(items), "items": items}
 
-
 @app.get("/identity")
 async def identity_get(_: None = Depends(require_sensitive_access)):
     return identity_store.snapshot()
-
 
 @app.patch("/identity")
 async def identity_patch(req: IdentityUpdateRequest, _: None = Depends(require_sensitive_access)):
@@ -8960,13 +10676,11 @@ async def identity_patch(req: IdentityUpdateRequest, _: None = Depends(require_s
     identity_invalidate_cache()
     return data
 
-
 @app.get("/memory/relational")
 async def relational_memory_get(_: None = Depends(require_sensitive_access)):
     if relational_memory is None:
         return {"available": False, "data": {}}
     return {"available": True, "data": relational_memory.snapshot()}
-
 
 @app.get("/outbox")
 async def outbox_list(
@@ -8976,7 +10690,6 @@ async def outbox_list(
 ):
     items = await outbox_store.list_items(limit=limit, seen=seen)
     return {"count": len(items), "items": items}
-
 
 @app.post("/outbox")
 async def outbox_create(req: OutboxCreateRequest, _: None = Depends(require_sensitive_access)):
@@ -8995,7 +10708,6 @@ async def outbox_create(req: OutboxCreateRequest, _: None = Depends(require_sens
         asyncio.create_task(_send_telegram_msg(f"{icon} <b>{req.title}</b>\n{req.body or ''}"))
     return row
 
-
 @app.patch("/outbox/{item_id}/seen")
 async def outbox_mark_seen(item_id: str, req: OutboxSeenRequest, _: None = Depends(require_sensitive_access)):
     row = await outbox_store.mark_seen(item_id, seen=req.seen)
@@ -9003,13 +10715,11 @@ async def outbox_mark_seen(item_id: str, req: OutboxSeenRequest, _: None = Depen
         raise HTTPException(404, "Outbox item introuvable")
     return row
 
-
 @app.get("/autonomy/state")
 async def autonomy_state(_: None = Depends(require_sensitive_access)):
     state = await _autonomy_state_snapshot()
     state["backlog_count"] = len(await autonomy_backlog.list_all(limit=ORION_BACKLOG_MAX_ITEMS))
     return state
-
 
 # ─── Rappels ──────────────────────────────────────────────────────────────────
 
@@ -9050,7 +10760,6 @@ async def reminder_delete(reminder_id: str, _: None = Depends(require_sensitive_
             raise HTTPException(404, "Rappel introuvable")
         await _reminders_save_async()
     return {"deleted": reminder_id}
-
 
 # ─── Notes ────────────────────────────────────────────────────────────────────
 
@@ -9110,7 +10819,6 @@ async def note_delete(note_id: str, _: None = Depends(require_sensitive_access))
         await _notes_save_async()
     return {"deleted": note_id}
 
-
 # ─── PCB Review ───────────────────────────────────────────────────────────────
 
 @app.post("/pcb/review")
@@ -9146,12 +10854,10 @@ async def pcb_review(_: None = Depends(require_sensitive_access)):
 
     return report
 
-
 @app.patch("/autonomy/state")
 async def autonomy_state_update(req: AutonomyStateUpdateRequest, _: None = Depends(require_sensitive_access)):
     await _autonomy_set_state(enabled=req.enabled)
     return await _autonomy_state_snapshot()
-
 
 @app.get("/autonomy/backlog")
 async def autonomy_backlog_list(
@@ -9161,7 +10867,6 @@ async def autonomy_backlog_list(
 ):
     rows = await autonomy_backlog.list_all(status=status, limit=limit)
     return {"count": len(rows), "items": rows}
-
 
 @app.post("/autonomy/backlog")
 async def autonomy_backlog_create(req: AutonomyBacklogCreateRequest, _: None = Depends(require_sensitive_access)):
@@ -9176,7 +10881,6 @@ async def autonomy_backlog_create(req: AutonomyBacklogCreateRequest, _: None = D
     )
     return row
 
-
 @app.patch("/autonomy/backlog/{item_id}")
 async def autonomy_backlog_patch(item_id: str, req: AutonomyBacklogUpdateRequest, _: None = Depends(require_sensitive_access)):
     changes: Dict[str, Any] = {}
@@ -9188,7 +10892,6 @@ async def autonomy_backlog_patch(item_id: str, req: AutonomyBacklogUpdateRequest
     if row is None:
         raise HTTPException(404, "Entrée backlog introuvable")
     return row
-
 
 @app.post("/voice/transcribe")
 async def voice_transcribe(
@@ -9253,7 +10956,6 @@ async def voice_transcribe(
     finally:
         tmp_path.unlink(missing_ok=True)
 
-
 @app.get("/voice/speak")
 async def voice_speak(
     request: Request,
@@ -9264,12 +10966,7 @@ async def voice_speak(
     """TTS Piper — accepte header X-Orion-Key ou ?key= pour Audio() sans headers."""
     effective_key = x_orion_key or key
     await require_desktop_auth(request, effective_key)
-    piper_bin = _piper_binary()
-    if not piper_bin or not ORION_PIPER_MODEL_PATH:
-        raise HTTPException(503, "Piper TTS indisponible")
-    model_path = Path(ORION_PIPER_MODEL_PATH).expanduser()
-    if not model_path.exists():
-        raise HTTPException(503, "Modèle Piper introuvable")
+    piper_bin, model_path = _require_piper()
     out_path = VOICE_TMP_DIR / f"tts_{secrets.token_hex(6)}.wav"
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -9351,7 +11048,6 @@ async def eval_models(req: EvalRequest, _: None = Depends(require_chat_access)):
 ORION_VISION_TIMEOUT = _env_int("ORION_VISION_TIMEOUT", 120, 30, 300)
 _VISION_MAX_B64 = 14_000_000  # ~10 Mo binaire en base64
 
-
 def _resolve_vision_model(available: List[str]) -> str:
     """Choisit un modèle vision disponible; retourne '' si aucun candidat."""
     configured = config.get_model("vision").name if "vision" in config.models else ""
@@ -9401,7 +11097,6 @@ _SCREEN_STREAM_WIDTH = 960      # résolution du stream
 _screen_action_log: List[Dict[str, Any]] = []
 _SCREEN_ACTION_LOG_MAX = 8
 
-
 def _log_screen_action(action: str, detail: str = "") -> None:
     """Log une action Orion visible sur le stream overlay."""
     _screen_action_log.append({
@@ -9412,6 +11107,32 @@ def _log_screen_action(action: str, detail: str = "") -> None:
     while len(_screen_action_log) > _SCREEN_ACTION_LOG_MAX:
         _screen_action_log.pop(0)
 
+def _require_stream_auth(x_orion_key: str, key: str):
+    effective_key = (x_orion_key or key).strip()
+    runtime_key = _runtime_orion_api_key()
+    if runtime_key and not secrets.compare_digest(effective_key, runtime_key):
+        raise HTTPException(401, "Clé invalide")
+
+async def _mjpeg_stream(capture_fn, fps: int, quality: int, boundary_name: str):
+    """Générateur MJPEG générique — capture_fn retourne une PIL Image ou None."""
+    import io as _io
+    boundary = f"--{boundary_name}".encode()
+    interval = 1.0 / fps
+    while True:
+        try:
+            pil = await capture_fn()
+            if pil is not None:
+                buf = _io.BytesIO()
+                pil.save(buf, format="JPEG", quality=quality)
+                frame = buf.getvalue()
+                yield boundary + b"\r\n"
+                yield b"Content-Type: image/jpeg\r\n"
+                yield f"Content-Length: {len(frame)}\r\n\r\n".encode()
+                yield frame
+                yield b"\r\n"
+        except Exception:
+            pass
+        await asyncio.sleep(interval)
 
 @app.get("/screen/stream")
 async def screen_stream(
@@ -9422,115 +11143,122 @@ async def screen_stream(
     width: int = Query(default=_SCREEN_STREAM_WIDTH, ge=320, le=1920),
 ):
     """MJPEG live stream de l'écran d'Orion — comme un partage d'écran."""
-    effective_key = (x_orion_key or key).strip()
-    runtime_key = _runtime_orion_api_key()
-    if runtime_key and not secrets.compare_digest(effective_key, runtime_key):
-        raise HTTPException(401, "Clé invalide")
+    _require_stream_auth(x_orion_key, key)
     if not DESKTOP_AVAILABLE or mss is None:
         raise HTTPException(503, "mss non disponible")
 
-    async def mjpeg_generator():
+    async def capture():
         from PIL import Image as _PILImg
-        import io as _io
-        boundary = b"--orionframe"
-        interval = 1.0 / fps
-        while True:
+        with mss.MSS() as sct:
+            monitor = sct.monitors[1]
+            raw = sct.grab(monitor)
+            pil = _PILImg.frombytes("RGB", raw.size, raw.rgb)
+        ratio = width / pil.width
+        new_h = int(pil.height * ratio)
+        pil = pil.resize((width, new_h), _PILImg.LANCZOS)
+        # Overlay actions récentes
+        try:
+            from PIL import ImageDraw, ImageFont
+            draw = ImageDraw.Draw(pil)
+            now = time.time()
+            bar_h = 28
+            draw.rectangle([(0, new_h - bar_h), (width, new_h)], fill=(10, 5, 30, 200))
             try:
-                with mss.MSS() as sct:
-                    monitor = sct.monitors[1]
-                    raw = sct.grab(monitor)
-                    pil = _PILImg.frombytes("RGB", raw.size, raw.rgb)
-
-                # Resize
-                ratio = width / pil.width
-                new_h = int(pil.height * ratio)
-                pil = pil.resize((width, new_h), _PILImg.LANCZOS)
-
-                # Overlay : dessiner les actions récentes d'Orion
-                try:
-                    from PIL import ImageDraw, ImageFont
-                    draw = ImageDraw.Draw(pil)
-                    now = time.time()
-                    # Barre d'état en bas
-                    bar_h = 28
-                    draw.rectangle([(0, new_h - bar_h), (width, new_h)], fill=(10, 5, 30, 200))
-                    try:
-                        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 13)
-                        font_sm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 11)
-                    except Exception:
-                        font = ImageFont.load_default()
-                        font_sm = font
-                    draw.text((8, new_h - bar_h + 6), "ORION LIVE", fill=(109, 40, 217), font=font)
-
-                    # Actions récentes (dernier 10s)
-                    y_act = new_h - bar_h - 6
-                    for act in reversed(_screen_action_log):
-                        age = now - act["ts"]
-                        if age > 10:
-                            continue
-                        alpha = max(0, min(255, int(255 * (1 - age / 10))))
-                        color = (139, 92, 246, alpha) if age < 3 else (100, 100, 160, alpha)
-                        txt = f"▸ {act['action']}"
-                        if act.get("detail"):
-                            txt += f" — {act['detail']}"
-                        # Background pour lisibilité
-                        draw.rectangle([(4, y_act - 16), (width - 4, y_act + 2)], fill=(6, 6, 26, 180))
-                        draw.text((8, y_act - 14), txt, fill=color[:3], font=font_sm)
-                        y_act -= 20
-                        if y_act < new_h - 160:
-                            break
-
-                    # Curseur souris
-                    try:
-                        import subprocess as _sp
-                        pos = _sp.run(["xdotool", "getmouselocation"], capture_output=True, text=True, timeout=1)
-                        parts = pos.stdout.split()
-                        mx = int(parts[0].split(":")[1]) * ratio
-                        my = int(parts[1].split(":")[1]) * ratio
-                        # Dessiner un crosshair
-                        cr = 12
-                        draw.line([(mx - cr, my), (mx + cr, my)], fill=(109, 40, 217), width=2)
-                        draw.line([(mx, my - cr), (mx, my + cr)], fill=(109, 40, 217), width=2)
-                        draw.ellipse([(mx - 4, my - 4), (mx + 4, my + 4)], outline=(167, 139, 250), width=2)
-                    except Exception:
-                        pass
-                except Exception:
-                    pass  # Overlay optionnel — le stream fonctionne sans
-
-                # Encoder en JPEG
-                buf = _io.BytesIO()
-                pil.save(buf, format="JPEG", quality=quality)
-                frame = buf.getvalue()
-
-                yield boundary + b"\r\n"
-                yield b"Content-Type: image/jpeg\r\n"
-                yield f"Content-Length: {len(frame)}\r\n\r\n".encode()
-                yield frame
-                yield b"\r\n"
-
+                font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 13)
+                font_sm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 11)
             except Exception:
-                # Frame ratée — skip et réessayer
+                font = ImageFont.load_default()
+                font_sm = font
+            draw.text((8, new_h - bar_h + 6), "ORION LIVE", fill=(109, 40, 217), font=font)
+            y_act = new_h - bar_h - 6
+            for act in reversed(_screen_action_log):
+                age = now - act["ts"]
+                if age > 10:
+                    continue
+                alpha = max(0, min(255, int(255 * (1 - age / 10))))
+                color = (139, 92, 246, alpha) if age < 3 else (100, 100, 160, alpha)
+                txt = f"▸ {act['action']}"
+                if act.get("detail"):
+                    txt += f" — {act['detail']}"
+                draw.rectangle([(4, y_act - 16), (width - 4, y_act + 2)], fill=(6, 6, 26, 180))
+                draw.text((8, y_act - 14), txt, fill=color[:3], font=font_sm)
+                y_act -= 20
+                if y_act < new_h - 160:
+                    break
+            try:
+                import subprocess as _sp
+                pos = _sp.run(["xdotool", "getmouselocation"], capture_output=True, text=True, timeout=1)
+                parts = pos.stdout.split()
+                mx = int(parts[0].split(":")[1]) * ratio
+                my = int(parts[1].split(":")[1]) * ratio
+                cr = 12
+                draw.line([(mx - cr, my), (mx + cr, my)], fill=(109, 40, 217), width=2)
+                draw.line([(mx, my - cr), (mx, my + cr)], fill=(109, 40, 217), width=2)
+                draw.ellipse([(mx - 4, my - 4), (mx + 4, my + 4)], outline=(167, 139, 250), width=2)
+            except Exception:
                 pass
-
-            await asyncio.sleep(interval)
+        except Exception:
+            pass
+        return pil
 
     return StreamingResponse(
-        mjpeg_generator(),
+        _mjpeg_stream(capture, fps, quality, "orionframe"),
         media_type="multipart/x-mixed-replace; boundary=orionframe",
     )
 
+@app.get("/browser/stream")
+async def browser_stream(
+    key: str = Query(default=""),
+    x_orion_key: str = Header(default=""),
+    fps: int = Query(default=4, ge=1, le=15),
+    quality: int = Query(default=60, ge=10, le=90),
+):
+    """MJPEG live stream du navigateur Orion (display :99)."""
+    _require_stream_auth(x_orion_key, key)
+    orion_display = os.environ.get("ORION_BROWSER_DISPLAY", ":99")
+    x_num = orion_display.lstrip(":")
+    if not os.path.exists(f"/tmp/.X11-unix/X{x_num}"):
+        raise HTTPException(503, f"Display {orion_display} non disponible")
+
+    async def capture():
+        from PIL import Image as _PILImg
+        import tempfile as _tf
+        tmp = _tf.mktemp(suffix=".png")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "scrot", "-o", tmp,
+                env={**os.environ, "DISPLAY": orion_display},
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), timeout=5)
+            pil = _PILImg.open(tmp)
+            pil.thumbnail((960, 600))
+            return pil
+        finally:
+            with suppress(Exception):
+                os.unlink(tmp)
+
+    return StreamingResponse(
+        _mjpeg_stream(capture, fps, quality, "orionbrowser"),
+        media_type="multipart/x-mixed-replace; boundary=orionbrowser",
+    )
 
 @app.get("/screen/actions")
 async def screen_actions():
     """Actions récentes d'Orion visibles sur le stream."""
     return {"actions": _screen_action_log[-10:]}
 
+def _require_avail(obj, label: str):
+    if not obj:
+        raise HTTPException(503, f"{label} non disponible")
+
+def _require_desktop():
+    if not DESKTOP_AVAILABLE:
+        raise HTTPException(503, "pyautogui/mss non disponibles")
 
 @app.post("/desktop/screenshot")
 async def desktop_screenshot(_: None = Depends(require_sensitive_access)):
-    if not DESKTOP_AVAILABLE:
-        raise HTTPException(503, "pyautogui/mss non disponibles")
-    assert mss is not None and mss_tools is not None
+    _require_desktop()
     try:
         with mss.MSS() as sct:
             monitor = sct.monitors[1]
@@ -9550,9 +11278,7 @@ async def desktop_screenshot(_: None = Depends(require_sensitive_access)):
 
 @app.post("/desktop/analyze")
 async def desktop_analyze(req: AnalyzeRequest, _: None = Depends(require_sensitive_access)):
-    if not DESKTOP_AVAILABLE:
-        raise HTTPException(503, "pyautogui/mss non disponibles")
-    assert mss is not None and mss_tools is not None
+    _require_desktop()
     try:
         with mss.MSS() as sct:
             monitor = sct.monitors[1]
@@ -9560,7 +11286,16 @@ async def desktop_analyze(req: AnalyzeRequest, _: None = Depends(require_sensiti
             png = mss_tools.to_png(img.rgb, img.size)
             if png is None:
                 raise RuntimeError("Capture PNG vide")
-            b64 = base64.b64encode(png).decode()
+            # Resize for vision model performance — full-res is too slow on CPU
+            from PIL import Image as _PILImg
+            import io as _io
+            pil_img = _PILImg.open(_io.BytesIO(png))
+            max_dim = 1024
+            if max(pil_img.size) > max_dim:
+                pil_img.thumbnail((max_dim, max_dim), _PILImg.LANCZOS)
+            buf = _io.BytesIO()
+            pil_img.save(buf, format="JPEG", quality=75)
+            b64 = base64.b64encode(buf.getvalue()).decode()
     except Exception as e:
         raise HTTPException(500, f"Screenshot: {e}")
     result = await orion.process_vision(
@@ -9585,8 +11320,7 @@ async def desktop_click(
         payload={"x": req.x, "y": req.y},
         approval_id=x_orion_approval.strip(),
     )
-    if not DESKTOP_AVAILABLE:
-        raise HTTPException(503, "pyautogui/mss non disponibles")
+    _require_desktop()
     _desktop_check_coords(req.x, req.y)
     assert pyautogui is not None
     try:
@@ -9600,8 +11334,7 @@ async def desktop_move(
     req: MoveRequest,
     _: None = Depends(require_sensitive_access),
 ):
-    if not DESKTOP_AVAILABLE:
-        raise HTTPException(503, "pyautogui/mss non disponibles")
+    _require_desktop()
     _desktop_check_coords(req.x, req.y)
     assert pyautogui is not None
     try:
@@ -9623,13 +11356,16 @@ async def desktop_scroll(
         payload={"x": req.x, "y": req.y, "clicks": req.clicks},
         approval_id=x_orion_approval.strip(),
     )
-    if not DESKTOP_AVAILABLE:
-        raise HTTPException(503, "pyautogui/mss non disponibles")
-    _desktop_check_coords(req.x, req.y)
-    assert pyautogui is not None
+    _require_desktop()
+    sx, sy = req.x, req.y
+    if sx is None or sy is None:
+        w, h = _desktop_screen_size()
+        sx = sx if sx is not None else (w // 2 if w > 0 else 960)
+        sy = sy if sy is not None else (h // 2 if h > 0 else 540)
+    _desktop_check_coords(sx, sy)
     try:
-        pyautogui.scroll(req.clicks, x=req.x, y=req.y)
-        return {"status": "scrolled", "x": req.x, "y": req.y, "clicks": req.clicks}
+        pyautogui.scroll(req.clicks, x=sx, y=sy)
+        return {"status": "scrolled", "x": sx, "y": sy, "clicks": req.clicks}
     except Exception as e:
         raise HTTPException(500, f"Scroll: {e}")
 
@@ -9646,9 +11382,7 @@ async def desktop_type(
         payload={"chars": len(req.text), "interval": req.interval},
         approval_id=x_orion_approval.strip(),
     )
-    if not DESKTOP_AVAILABLE:
-        raise HTTPException(503, "pyautogui/mss non disponibles")
-    assert pyautogui is not None
+    _require_desktop()
     try:
         # typewrite() ignore les caractères non-ASCII — utiliser clipboard si pyperclip dispo
         try:
@@ -9764,6 +11498,13 @@ async def file_write(
         payload={"path": req.path, "backup": req.backup, "bytes": len(req.content.encode("utf-8"))},
         approval_id=x_orion_approval.strip(),
     )
+    # ── Runtime Gate — policy + transaction + audit ──
+    gate = await _runtime_gate(
+        action_name="write_file",
+        params={"path": req.path, "content_len": len(req.content), "backup": req.backup},
+        source="files/write",
+        description=f"Écriture fichier {req.path}",
+    )
     p = _safe_path(req.path)
     p.parent.mkdir(parents=True, exist_ok=True)
     backup_path: Optional[Path] = None
@@ -9781,11 +11522,14 @@ async def file_write(
         log_decision({"type": "file_write", "path": str(p),
                       "bytes": len(req.content.encode()),
                       "backup": str(backup_path) if backup_path else None})
-        return {
+        resp = {
             "path":   str(p),
             "bytes":  len(req.content.encode()),
             "backup": str(backup_path) if backup_path else None,
         }
+        if gate:
+            resp.update(gate)
+        return resp
     except Exception as e:
         log_error("file_write", str(e))
         raise HTTPException(500, f"Écriture: {e}")
@@ -9860,14 +11604,12 @@ class SearchRequest(BaseModel):
 
 @app.post("/memory/search")
 async def memory_search(req: SearchRequest):
-    if semantic_memory is None or not semantic_memory.available:
-        raise HTTPException(503, "Mémoire sémantique non disponible — pip install chromadb sentence-transformers")
+    _require_avail(semantic_memory and semantic_memory.available, "Mémoire sémantique")
     results = semantic_memory.search(
         req.query, n_results=req.n_results,
         session_id=req.session_id, min_score=req.min_score,
     )
     return {"query": req.query, "results": results, "count": len(results)}
-
 
 @app.post("/memory/documents/ingest")
 async def memory_documents_ingest(req: DocumentIngestRequest, _: None = Depends(require_sensitive_access)):
@@ -9887,7 +11629,6 @@ async def memory_documents_ingest(req: DocumentIngestRequest, _: None = Depends(
             force=req.force,
             prune_missing=req.prune_missing,
         )
-
 
 @app.get("/memory/documents/index")
 async def memory_documents_index(
@@ -9917,11 +11658,9 @@ async def memory_documents_index(
         "items": sliced,
     }
 
-
 @app.post("/memory/documents/search")
 async def memory_documents_search(req: DocumentSearchRequest, _: None = Depends(require_sensitive_access)):
-    if semantic_memory is None or not semantic_memory.available:
-        raise HTTPException(503, "Mémoire sémantique non disponible — pip install chromadb sentence-transformers")
+    _require_avail(semantic_memory and semantic_memory.available, "Mémoire sémantique")
     path_prefix = ""
     if req.path_prefix:
         path_prefix = str(_safe_path(req.path_prefix))
@@ -9942,22 +11681,19 @@ async def memory_semantic_stats():
 
 @app.get("/memory/sessions")
 async def memory_sessions_sqlite():
-    if conv_store is None or not conv_store.available:
-        raise HTTPException(503, "SQLite store non disponible")
+    _require_avail(conv_store and conv_store.available, "SQLite store")
     return {"sessions": conv_store.list_sessions()}
 
 @app.delete("/memory/session/{session_id}")
 async def memory_delete_session(session_id: str, _: None = Depends(require_sensitive_access)):
-    if conv_store is None or not conv_store.available:
-        raise HTTPException(503, "SQLite store non disponible")
+    _require_avail(conv_store and conv_store.available, "SQLite store")
     deleted = conv_store.delete_session(session_id)
     return {"session_id": session_id, "deleted_exchanges": deleted}
 
 @app.get("/memory/search/text")
 async def memory_search_text(q: str = Query(..., min_length=1, max_length=500),
                               limit: int = Query(default=10, ge=1, le=50)):
-    if conv_store is None or not conv_store.available:
-        raise HTTPException(503, "SQLite store non disponible")
+    _require_avail(conv_store and conv_store.available, "SQLite store")
     results = conv_store.search_fulltext(q, limit=limit)
     return {"query": q, "results": results, "count": len(results)}
 
@@ -10061,7 +11797,6 @@ async def _agent_run_impl(
     await agent_loop.start(task)
     return task.to_dict()
 
-
 @app.post("/agent/run")
 async def agent_run(
     req: AgentRunRequest,
@@ -10069,20 +11804,23 @@ async def agent_run(
     x_orion_approval: str = Header(default=""),
     _: None = Depends(require_sensitive_access),
 ):
+    # ── Runtime Gate — policy + transaction + audit ──
+    await _runtime_gate(
+        action_name="agent_task",
+        params={"goal": req.goal[:200], "dry_run": req.dry_run, "max_steps": req.max_steps_total},
+        source="agent/run",
+        description=f"Agent task: {req.goal[:100]}",
+    )
     return await _agent_run_impl(req, request, x_orion_approval.strip())
-
 
 async def _dispatch_chat_process(session_id: str, prompt: str, exec_mode: bool) -> Dict[str, Any]:
     return await _chat_process_impl(Msg(session_id=session_id, prompt=prompt), exec_mode=exec_mode)
 
-
 async def _dispatch_capability_run(req: CapabilityRunRequest, request: Request, approval_id: str) -> Dict[str, Any]:
     return await _capability_run_impl(req, request, approval_id)
 
-
 async def _dispatch_agent_run(req: AgentRunRequest, request: Request, approval_id: str) -> Dict[str, Any]:
     return await _agent_run_impl(req, request, approval_id)
-
 
 def _dispatch_make_capability_request(req: ExecuteRequest, mode: str) -> CapabilityRunRequest:
     return CapabilityRunRequest(
@@ -10097,7 +11835,6 @@ def _dispatch_make_capability_request(req: ExecuteRequest, mode: str) -> Capabil
         max_replans=req.max_replans,
     )
 
-
 def _dispatch_make_agent_request(req: ExecuteRequest) -> AgentRunRequest:
     return AgentRunRequest(
         goal=(req.goal or req.prompt),
@@ -10111,10 +11848,8 @@ def _dispatch_make_agent_request(req: ExecuteRequest) -> AgentRunRequest:
         shared_context=req.shared_context,
     )
 
-
 async def _dispatch_chat_stream(session_id: str, prompt: str) -> StreamingResponse:
     return await _chat_stream_impl(Msg(session_id=session_id, prompt=prompt))
-
 
 _EXECUTE_DISPATCH_DEPS = ExecuteDispatchDeps(
     chat_process=_dispatch_chat_process,
@@ -10130,7 +11865,6 @@ _EXECUTE_STREAM_DISPATCH_DEPS = ExecuteStreamDispatchDeps(
     chat_stream=_dispatch_chat_stream,
 )
 
-
 @app.post("/execute")
 async def execute(
     req: ExecuteRequest,
@@ -10138,8 +11872,15 @@ async def execute(
     x_orion_approval: str = Header(default=""),
     _: None = Depends(require_chat_access),
 ):
+    # ── Runtime Gate — policy + transaction + audit ──
+    await _runtime_gate(
+        action_name="execute",
+        params={"prompt": req.prompt[:200], "mode": req.mode},
+        session_id=req.session_id,
+        source="execute",
+        description=f"Execute: {req.prompt[:100]}",
+    )
     return await dispatch_execute(req, request, x_orion_approval, _EXECUTE_DISPATCH_DEPS)
-
 
 @app.post("/execute/stream")
 async def execute_stream(
@@ -10147,7 +11888,6 @@ async def execute_stream(
     _: None = Depends(require_chat_access),
 ):
     return await dispatch_execute_stream(req, _EXECUTE_STREAM_DISPATCH_DEPS)
-
 
 _TOOL_STEP_RE = re.compile(r'TOOL:\s*(\w+)', re.I)
 
@@ -10204,10 +11944,8 @@ async def agent_tools_create(req: AgentToolCreateRequest, _: None = Depends(requ
 async def get_capabilities():
     """Retourner les capacités vérifiées au démarrage."""
     if _CAPABILITIES_FILE.exists():
-        try:
+        with suppress(Exception):
             return json.loads(_CAPABILITIES_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
     # Pas encore disponible : lancer la vérification en arrière-plan
     asyncio.create_task(_check_capabilities())
     return {"message": "Vérification en cours, réessayer dans 10s"}
@@ -10475,8 +12213,7 @@ class ProjectStartRequest(BaseModel):
 
 @app.post("/goals")
 async def goals_create(req: GoalCreate):
-    if goal_store is None:
-        raise HTTPException(503, "Goal store non disponible")
+    _require_avail(goal_store, "Goal store")
     g = await goal_store.add(req.title, req.description)
     return g.to_dict()
 
@@ -10486,59 +12223,46 @@ async def goals_list():
         return {"goals": []}
     return {"goals": goal_store.list_all()}
 
+def _require_goal(goal_id: str):
+    _require_avail(goal_store, "Goal store")
+    g = goal_store.get(goal_id)
+    if g is None:
+        raise HTTPException(404, f"Goal inconnu: {goal_id}")
+    return g
+
 @app.get("/goals/{goal_id}")
 async def goals_get(goal_id: str):
-    if goal_store is None:
-        raise HTTPException(503, "Goal store non disponible")
-    g = goal_store.get(goal_id)
+    return _require_goal(goal_id).to_dict()
+
+async def _goal_op(goal_id: str, coro):
+    _require_avail(goal_store, "Goal store")
+    g = await coro
     if g is None:
         raise HTTPException(404, f"Goal inconnu: {goal_id}")
     return g.to_dict()
 
 @app.patch("/goals/{goal_id}")
 async def goals_update(goal_id: str, req: GoalUpdate):
-    if goal_store is None:
-        raise HTTPException(503, "Goal store non disponible")
-    g = await goal_store.update(
-        goal_id,
-        title=req.title, description=req.description,
-        status=req.status, progress_pct=req.progress_pct,
-    )
-    if g is None:
-        raise HTTPException(404, f"Goal inconnu: {goal_id}")
-    return g.to_dict()
+    return await _goal_op(goal_id, goal_store.update(goal_id, title=req.title, description=req.description, status=req.status, progress_pct=req.progress_pct))
 
 @app.delete("/goals/{goal_id}")
 async def goals_delete(goal_id: str, _: None = Depends(require_sensitive_access)):
-    if goal_store is None:
-        raise HTTPException(503, "Goal store non disponible")
-    ok = await goal_store.delete(goal_id)
-    return {"goal_id": goal_id, "deleted": ok}
+    _require_avail(goal_store, "Goal store")
+    return {"goal_id": goal_id, "deleted": await goal_store.delete(goal_id)}
 
 @app.post("/goals/{goal_id}/tasks")
 async def goals_link_task(goal_id: str, req: GoalLinkTask):
-    if goal_store is None:
-        raise HTTPException(503, "Goal store non disponible")
-    g = await goal_store.link_task(goal_id, req.task_id)
-    if g is None:
-        raise HTTPException(404, f"Goal inconnu: {goal_id}")
-    return g.to_dict()
+    return await _goal_op(goal_id, goal_store.link_task(goal_id, req.task_id))
 
 @app.post("/goals/{goal_id}/notes")
 async def goals_add_note(goal_id: str, req: GoalAddNote):
-    if goal_store is None:
-        raise HTTPException(503, "Goal store non disponible")
-    g = await goal_store.add_note(goal_id, req.note)
-    if g is None:
-        raise HTTPException(404, f"Goal inconnu: {goal_id}")
-    return g.to_dict()
+    return await _goal_op(goal_id, goal_store.add_note(goal_id, req.note))
 
 # ─── Projets hardware ─────────────────────────────────────────────────────────
 
 @app.post("/projects")
 async def projects_create(req: ProjectCreate):
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
+    _require_avail(project_store, "Project store")
     p = await project_store.add(req.name, req.description, req.phase)
     return p.to_dict()
 
@@ -10548,63 +12272,48 @@ async def projects_list(status: Optional[str] = Query(default=None)):
         return {"projects": []}
     return {"projects": project_store.list_all(status_filter=status)}
 
-@app.get("/projects/{project_id}")
-async def projects_get(project_id: str):
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
+def _require_project(project_id: str):
+    _require_avail(project_store, "Project store")
     p = project_store.get(project_id)
     if p is None:
         raise HTTPException(404, f"Projet inconnu: {project_id}")
+    return p
+
+def _require_project_result(p, project_id: str):
+    if p is None:
+        raise HTTPException(404, f"Projet inconnu: {project_id}")
     return p.to_dict()
+
+@app.get("/projects/{project_id}")
+async def projects_get(project_id: str):
+    return _require_project(project_id).to_dict()
 
 @app.patch("/projects/{project_id}")
 async def projects_update(project_id: str, req: ProjectUpdate):
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
-    p = await project_store.update(
-        project_id,
-        name=req.name, description=req.description,
-        status=req.status, phase=req.phase, spec_doc=req.spec_doc,
-    )
-    if p is None:
-        raise HTTPException(404, f"Projet inconnu: {project_id}")
-    return p.to_dict()
+    _require_avail(project_store, "Project store")
+    p = await project_store.update(project_id, name=req.name, description=req.description, status=req.status, phase=req.phase, spec_doc=req.spec_doc)
+    return _require_project_result(p, project_id)
 
 @app.post("/projects/{project_id}/tasks")
 async def projects_link_task(project_id: str, req: ProjectLinkTask):
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
-    p = await project_store.add_task(project_id, req.task_id)
-    if p is None:
-        raise HTTPException(404, f"Projet inconnu: {project_id}")
-    return p.to_dict()
+    _require_avail(project_store, "Project store")
+    return _require_project_result(await project_store.add_task(project_id, req.task_id), project_id)
 
 @app.post("/projects/{project_id}/bom")
 async def projects_add_bom(project_id: str, req: BOMEntryCreate):
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
+    _require_avail(project_store, "Project store")
     if _BOMEntryCls is None:
         raise HTTPException(503, "Module project non disponible")
-    entry = _BOMEntryCls(
-        ref=req.ref, name=req.name, quantity=req.quantity,
-        unit_price=req.unit_price, currency=req.currency,
-        supplier=req.supplier, url=req.url, status=req.status,
-        notes=req.notes, mpn=req.mpn,
-    )
-    p = await project_store.add_bom_entry(project_id, entry)
-    if p is None:
-        raise HTTPException(404, f"Projet inconnu: {project_id}")
-    return p.to_dict()
+    entry = _BOMEntryCls(ref=req.ref, name=req.name, quantity=req.quantity, unit_price=req.unit_price,
+                         currency=req.currency, supplier=req.supplier, url=req.url, status=req.status,
+                         notes=req.notes, mpn=req.mpn)
+    return _require_project_result(await project_store.add_bom_entry(project_id, entry), project_id)
 
 @app.patch("/projects/{project_id}/bom/{ref}")
 async def projects_update_bom(project_id: str, ref: str, req: BOMEntryUpdate):
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
+    _require_avail(project_store, "Project store")
     kwargs = {k: v for k, v in req.model_dump().items() if v is not None}
-    p = await project_store.update_bom_entry(project_id, ref, **kwargs)
-    if p is None:
-        raise HTTPException(404, f"Projet inconnu: {project_id}")
-    return p.to_dict()
+    return _require_project_result(await project_store.update_bom_entry(project_id, ref, **kwargs), project_id)
 
 @app.post("/projects/{project_id}/start")
 async def projects_start(
@@ -10627,8 +12336,7 @@ async def projects_start(
         payload={"goal": req.objective[:240], "project_id": project_id},
         approval_id=x_orion_approval.strip(),
     )
-    if project_store is None:
-        raise HTTPException(503, "Project store non disponible")
+    _require_avail(project_store, "Project store")
     p = project_store.get(project_id)
     if p is None:
         raise HTTPException(404, f"Projet inconnu: {project_id}")
@@ -10803,26 +12511,20 @@ def ui():
     content = ui_path.read_text(encoding="utf-8") if ui_path.exists() else HTML_PAGE
     return HTMLResponse(content, headers=_UI_SECURITY_HEADERS)
 
-@app.get("/chat", response_class=HTMLResponse)
-def chat_ui():
-    p = ROOT / "static" / "orion-chat.html"
+def _serve_static_html(filename: str):
+    p = ROOT / "static" / filename
     if not p.exists():
-        raise HTTPException(404, "orion-chat.html manquant")
+        raise HTTPException(404, f"{filename} manquant")
     return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+
+@app.get("/chat", response_class=HTMLResponse)
+def chat_ui(): return _serve_static_html("orion-chat.html")
 
 @app.get("/app", response_class=HTMLResponse)
-def app_ui():
-    p = ROOT / "static" / "app.html"
-    if not p.exists():
-        raise HTTPException(404, "app.html manquant")
-    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+def app_ui(): return _serve_static_html("app.html")
 
 @app.get("/mobile", response_class=HTMLResponse)
-def mobile_ui():
-    p = ROOT / "static" / "mobile.html"
-    if not p.exists():
-        raise HTTPException(404, "mobile.html manquant")
-    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+def mobile_ui(): return _serve_static_html("mobile.html")
 
 @app.get("/manifest.webmanifest")
 @app.get("/manifest.json")
@@ -10854,29 +12556,7 @@ def pwa_manifest():
 
 @app.get("/favicon.svg")
 def favicon():
-    """Icône SVG Orion — utilisée comme favicon et icône PWA."""
-    svg = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <defs>
-    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#1a2d4a"/>
-      <stop offset="100%" stop-color="#0d1b2e"/>
-    </radialGradient>
-    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#2de2b4" stop-opacity="0.35"/>
-      <stop offset="100%" stop-color="#2de2b4" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <circle cx="32" cy="32" r="31" fill="url(#bg)" stroke="#2de2b4" stroke-width="1.5"/>
-  <circle cx="32" cy="32" r="22" fill="url(#glow)"/>
-  <ellipse cx="32" cy="32" rx="22" ry="8" fill="none" stroke="#2de2b4" stroke-width="1.2" stroke-dasharray="4 2" opacity="0.6"/>
-  <ellipse cx="32" cy="32" rx="14" ry="5" fill="none" stroke="#7cc6ff" stroke-width="0.8" stroke-dasharray="3 2" opacity="0.5"/>
-  <circle cx="32" cy="32" r="5" fill="#2de2b4" opacity="0.9"/>
-  <circle cx="32" cy="32" r="3" fill="#ffffff" opacity="0.85"/>
-  <circle cx="54" cy="32" r="2.5" fill="#2de2b4"/>
-  <circle cx="10" cy="32" r="2.5" fill="#2de2b4"/>
-  <circle cx="32" cy="10" r="2" fill="#7cc6ff" opacity="0.8"/>
-  <circle cx="32" cy="54" r="2" fill="#7cc6ff" opacity="0.8"/>
-</svg>'''
+    svg = (Path(__file__).parent / "static" / "favicon.svg").read_text()
     return Response(content=svg, media_type="image/svg+xml",
                     headers={"Cache-Control": "public, max-age=86400"})
 
@@ -10894,45 +12574,31 @@ def mobile_sw():
 _STL_DIR = Path.home() / "PCB_Haptique" / "stl"
 
 # ── Cache STL renders : LRU borné + TTL ───────────────────────────────────────
-_STL_CACHE_MAX = 200      # max entrées
-_STL_CACHE_TTL = 600.0    # secondes
-_stl_render_cache: dict = {}  # key → (bytes, monotonic_ts)
+class _LRUCache:
+    """Simple LRU cache with TTL."""
+    def __init__(self, max_entries: int, ttl: float):
+        self._data: dict = {}
+        self._max = max_entries
+        self._ttl = ttl
 
-def _stl_cache_get(key) -> Optional[bytes]:
-    entry = _stl_render_cache.get(key)
-    if entry is None:
-        return None
-    data, ts = entry
-    if time.monotonic() - ts > _STL_CACHE_TTL:
-        _stl_render_cache.pop(key, None)
-        return None
-    return data
+    def get(self, key):
+        entry = self._data.get(key)
+        if entry is None:
+            return None
+        data, ts = entry
+        if time.monotonic() - ts > self._ttl:
+            self._data.pop(key, None)
+            return None
+        return data
 
-def _stl_cache_put(key, data: bytes) -> None:
-    _stl_render_cache[key] = (data, time.monotonic())
-    if len(_stl_render_cache) > _STL_CACHE_MAX and _stl_render_cache:
-        oldest = min(_stl_render_cache, key=lambda k: _stl_render_cache[k][1])
-        _stl_render_cache.pop(oldest, None)
+    def put(self, key, data):
+        self._data[key] = (data, time.monotonic())
+        if len(self._data) > self._max:
+            oldest = min(self._data, key=lambda k: self._data[k][1])
+            self._data.pop(oldest, None)
 
-# ── Cache TTS : hash (text+lang) → MP3 bytes ──────────────────────────────────
-_TTS_CACHE_MAX = 100
-_tts_cache: dict = {}  # hex_md5 → (bytes, ts)
-
-def _tts_cache_get(key: str) -> Optional[bytes]:
-    entry = _tts_cache.get(key)
-    if entry is None:
-        return None
-    data, ts = entry
-    if time.monotonic() - ts > 3600.0:
-        _tts_cache.pop(key, None)
-        return None
-    return data
-
-def _tts_cache_put(key: str, data: bytes) -> None:
-    _tts_cache[key] = (data, time.monotonic())
-    if len(_tts_cache) > _TTS_CACHE_MAX and _tts_cache:
-        oldest = min(_tts_cache, key=lambda k: _tts_cache[k][1])
-        _tts_cache.pop(oldest, None)
+_stl_cache = _LRUCache(200, 600.0)
+_tts_cache = _LRUCache(100, 3600.0)
 
 def _render_stl_pro(path, rx_deg: float, ry_deg: float, color_hex: str,
                     width: int = 1200, height: int = 900) -> bytes:
@@ -11073,7 +12739,6 @@ def _render_stl_pro(path, rx_deg: float, ry_deg: float, color_hex: str,
     img_out.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
 
-
 @app.get("/stl-view/{filename}")
 async def stl_view(filename: str, rx: float = 25, ry: float = 45, color: str = "2de2b4"):
     """
@@ -11095,7 +12760,7 @@ async def stl_view(filename: str, rx: float = 25, ry: float = 45, color: str = "
     ry = float(ry % 360)
     cache_key = (filename, round(rx / 5) * 5, round(ry / 5) * 5, color6)
 
-    cached = _stl_cache_get(cache_key)
+    cached = _stl_cache.get(cache_key)
     if cached is not None:
         return Response(content=cached, media_type="image/png",
                         headers={"Cache-Control": "public, max-age=600", "X-Cache": "HIT"})
@@ -11106,7 +12771,7 @@ async def stl_view(filename: str, rx: float = 25, ry: float = 45, color: str = "
     except Exception as e:
         raise HTTPException(500, f"Erreur rendu: {e}")
 
-    _stl_cache_put(cache_key, png)
+    _stl_cache.put(cache_key, png)
     return Response(content=png, media_type="image/png",
                     headers={"Cache-Control": "public, max-age=600", "X-Cache": "MISS"})
 
@@ -11141,10 +12806,7 @@ def pcb_render_live():
 @app.get("/pcb3d", response_class=HTMLResponse)
 def pcb3d_viewer():
     """Visualiseur PCB 3D professionnel — Three.js, composants réalistes."""
-    p = ROOT / "static" / "pcb3d.html"
-    if not p.exists():
-        raise HTTPException(404, "pcb3d.html introuvable")
-    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+    return _serve_static_html("pcb3d.html")
 
 @app.get("/pcb-inspector", response_class=HTMLResponse)
 async def pcb_inspector():
@@ -11164,255 +12826,9 @@ async def pcb_inspector():
     else:
         report_data = {"components": [], "issues": [], "summary": {"critical":0,"warnings":0,"ok":0,"total_components":0,"bom_total_usd":0.0}}
     report_json = _json_pcb.dumps(report_data)
-    html = f"""<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<title>PCB Inspector — Haptique ESP32-S3</title>
-<style>
-:root{{--bg:#0a0f0a;--card:#101810;--line:#1d2c1d;--txt:#d3edd3;--muted:#8aa68a;
-  --ok:#00e676;--warn:#f59e0b;--err:#ff5252;--accent:#6366f1;--r:8px;
-  --font:ui-monospace,"JetBrains Mono","Fira Code",monospace}}
-*{{box-sizing:border-box;margin:0;padding:0}}
-html,body{{height:100%;background:var(--bg);color:var(--txt);font-family:var(--font);overflow:hidden}}
-body{{display:flex;flex-direction:column}}
-header{{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;flex-shrink:0}}
-header h1{{font-size:14px;font-weight:700;letter-spacing:1px;color:var(--ok)}}
-.badge{{padding:3px 8px;border-radius:4px;font-size:11px;font-weight:600}}
-.badge-crit{{background:#2a0a0a;color:var(--err);border:1px solid #4a1a1a}}
-.badge-warn{{background:#2a1a00;color:var(--warn);border:1px solid #4a3000}}
-.badge-ok{{background:#0a2a0a;color:var(--ok);border:1px solid #1a4a1a}}
-#main{{display:flex;flex:1;overflow:hidden}}
-#canvas-wrap{{flex:1;position:relative}}
-canvas{{display:block;width:100%!important;height:100%!important}}
-#panel{{width:300px;border-left:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden;flex-shrink:0}}
-#comp-detail{{padding:14px;border-bottom:1px solid var(--line);flex-shrink:0}}
-#comp-detail h2{{font-size:12px;color:var(--muted);margin-bottom:8px}}
-#comp-name{{font-size:13px;font-weight:700;color:var(--txt);margin-bottom:6px}}
-.spec{{display:flex;justify-content:space-between;font-size:11px;padding:2px 0;border-bottom:1px solid #0f1f0f}}
-.spec span:first-child{{color:var(--muted)}}
-#issues-wrap{{flex:1;overflow-y:auto;padding:10px}}
-#issues-wrap h3{{font-size:11px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;letter-spacing:1px}}
-.issue{{padding:7px 9px;border-radius:var(--r);margin-bottom:6px;font-size:11px;line-height:1.4;border:1px solid}}
-.issue-CRITICAL{{background:#1a0505;border-color:#4a1515;color:#ff8888}}
-.issue-WARNING{{background:#1a1200;border-color:#4a3800;color:#ffcc55}}
-.issue-INFO{{background:#0a120a;border-color:#1a2c1a;color:var(--muted)}}
-.issue .ref{{font-weight:700;margin-right:6px}}
-footer{{padding:8px 16px;border-top:1px solid var(--line);display:flex;gap:16px;font-size:11px;color:var(--muted);flex-shrink:0}}
-footer span b{{color:var(--txt)}}
-#tooltip{{position:fixed;background:#101810ee;border:1px solid var(--line);border-radius:6px;
-  padding:6px 10px;font-size:11px;pointer-events:none;display:none;z-index:100;color:var(--txt)}}
-</style>
-</head>
-<body>
-<header>
-  <h1>PCB INSPECTOR — HAPTIQUE ESP32-S3</h1>
-  <span class="badge badge-crit" id="b-crit">0 critique</span>
-  <span class="badge badge-warn" id="b-warn">0 warning</span>
-  <span class="badge badge-ok" id="b-ok">0 OK</span>
-  <span style="margin-left:auto;color:var(--muted);font-size:11px">120×38mm · 2 couches</span>
-</header>
-<div id="main">
-  <div id="canvas-wrap"><canvas id="c"></canvas></div>
-  <div id="panel">
-    <div id="comp-detail">
-      <h2>COMPOSANT SÉLECTIONNÉ</h2>
-      <div id="comp-name" style="color:var(--muted)">Cliquer sur un composant</div>
-      <div id="comp-specs"></div>
-    </div>
-    <div id="issues-wrap">
-      <h3>Problèmes de faisabilité</h3>
-      <div id="issues-list"></div>
-    </div>
-  </div>
-</div>
-<footer>
-  <span>Composants: <b id="f-count">0</b></span>
-  <span>BOM total: <b id="f-bom">$0.00</b></span>
-  <span>Board: <b>120×38mm FR4 1.6mm</b></span>
-  <span>Chassis: <b>108×38×33mm PA12</b></span>
-</footer>
-<div id="tooltip"></div>
-
-<script type="importmap">
-{{"imports":{{"three":"https://cdn.jsdelivr.net/npm/three@0.166/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.166/examples/jsm/"}}}}
-</script>
-<script type="module">
-import * as THREE from 'three';
-import {{OrbitControls}} from 'three/addons/controls/OrbitControls.js';
-
-const REPORT = {report_json};
-
-// ── Setup renderer ──────────────────────────────────────────────
-const canvas = document.getElementById('c');
-const wrap = document.getElementById('canvas-wrap');
-const renderer = new THREE.WebGLRenderer({{canvas, antialias:true}});
-renderer.setPixelRatio(Math.min(devicePixelRatio,2));
-renderer.shadowMap.enabled = true;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
-
-const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
-camera.position.set(60, 55, 90);
-
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a0f0a);
-
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true; controls.dampingFactor = 0.07;
-controls.target.set(60, 0, 19);
-
-// Resize
-function resize() {{
-  const w = wrap.clientWidth, h = wrap.clientHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w/h; camera.updateProjectionMatrix();
-}}
-new ResizeObserver(resize).observe(wrap); resize();
-
-// ── Lights ──────────────────────────────────────────────────────
-scene.add(new THREE.AmbientLight(0x223322, 2));
-const key = new THREE.DirectionalLight(0xffffff, 3);
-key.position.set(60, 80, 60); key.castShadow = true; scene.add(key);
-const fill = new THREE.DirectionalLight(0x00ff88, 0.3);
-fill.position.set(-40, 30, -40); scene.add(fill);
-
-// ── PCB board ───────────────────────────────────────────────────
-const boardGeo = new THREE.BoxGeometry(120, 1.6, 38);
-const boardMat = new THREE.MeshPhysicalMaterial({{
-  color:0x0d3d0d, metalness:0.1, roughness:0.7,
-  clearcoat:0.3, clearcoatRoughness:0.4
-}});
-const board = new THREE.Mesh(boardGeo, boardMat);
-board.position.set(60, 0, 19); board.receiveShadow = true;
-scene.add(board);
-
-// ── Grid ────────────────────────────────────────────────────────
-const grid = new THREE.GridHelper(200, 40, 0x1d2c1d, 0x1d2c1d);
-grid.position.set(60, -1, 19); scene.add(grid);
-
-// ── Zone colors ─────────────────────────────────────────────────
-const ZONE_COLOR = {{
-  power: 0xf59e0b, mcu: 0x6366f1, haptic: 0x06b6d4,
-  audio: 0x8b5cf6, passive: 0x6b7280, ui: 0x10b981,
-  connector: 0xef4444, debug: 0x64748b
-}};
-
-// ── Build components ────────────────────────────────────────────
-const meshes = []; // {{mesh, data}}
-const tooltip = document.getElementById('tooltip');
-
-for (const comp of REPORT.components) {{
-  const color = ZONE_COLOR[comp.zone] || 0x888888;
-  const mat = new THREE.MeshPhysicalMaterial({{
-    color, metalness: comp.zone==='passive'?0.6:0.3,
-    roughness: 0.5, clearcoat: 0.2
-  }});
-  if (comp.status === 'critical') {{ mat.emissive = new THREE.Color(0xff2200); mat.emissiveIntensity = 0.3; }}
-  else if (comp.status === 'warning') {{ mat.emissive = new THREE.Color(0xff8800); mat.emissiveIntensity = 0.2; }}
-  const geo = new THREE.BoxGeometry(comp.w, comp.h3d, comp.h);
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(comp.x, 1.6 + comp.h3d/2, comp.y);
-  mesh.castShadow = true; mesh.userData = comp;
-  scene.add(mesh); meshes.push(mesh);
-}}
-
-// ── Raycaster ───────────────────────────────────────────────────
-const ray = new THREE.Raycaster();
-const mouse = new THREE.Vector2();
-let selected = null;
-let autoRotate = true;
-
-canvas.addEventListener('pointermove', e => {{
-  const r = canvas.getBoundingClientRect();
-  mouse.x = (e.clientX-r.left)/r.width*2-1;
-  mouse.y = -((e.clientY-r.top)/r.height)*2+1;
-  ray.setFromCamera(mouse, camera);
-  const hits = ray.intersectObjects(meshes);
-  if (hits.length) {{
-    const d = hits[0].object.userData;
-    tooltip.style.display = 'block';
-    tooltip.style.left = (e.clientX+14)+'px';
-    tooltip.style.top = (e.clientY-10)+'px';
-    tooltip.textContent = d.ref + ' — ' + d.name;
-    canvas.style.cursor = 'pointer';
-  }} else {{
-    tooltip.style.display = 'none';
-    canvas.style.cursor = 'default';
-  }}
-}});
-
-canvas.addEventListener('click', e => {{
-  const r = canvas.getBoundingClientRect();
-  mouse.x = (e.clientX-r.left)/r.width*2-1;
-  mouse.y = -((e.clientY-r.top)/r.height)*2+1;
-  ray.setFromCamera(mouse, camera);
-  const hits = ray.intersectObjects(meshes);
-  if (selected) selected.material.emissiveIntensity = selected._baseEmissive||0;
-  if (hits.length) {{
-    autoRotate = false;
-    const mesh = hits[0].object;
-    selected = mesh;
-    selected._baseEmissive = mesh.material.emissiveIntensity;
-    mesh.material.emissive = new THREE.Color(0x00ff88);
-    mesh.material.emissiveIntensity = 0.5;
-    showComp(mesh.userData);
-  }}
-}});
-
-function showComp(d) {{
-  document.getElementById('comp-name').textContent = d.ref + ' — ' + d.name;
-  document.getElementById('comp-name').style.color = d.status==='critical'?'var(--err)':d.status==='warning'?'var(--warn)':'var(--ok)';
-  const specs = [
-    ['Zone', d.zone], ['Position', `(${{d.x}}mm, ${{d.y}}mm)`],
-    ['Dimensions', `${{d.w}}×${{d.h}}×${{d.h3d}}mm`],
-    ['Rail tension', d.voltage_rail||'—'],
-    ['Courant max', d.current_ma?(d.current_ma+'mA'):'—'],
-    ['Prix', d.price_usd?('$'+d.price_usd.toFixed(2)):'—'],
-    ['Statut', d.status.toUpperCase()]
-  ];
-  document.getElementById('comp-specs').innerHTML = specs.map(([k,v])=>
-    `<div class="spec"><span>${{k}}</span><span>${{v}}</span></div>`
-  ).join('');
-}}
-
-// ── Populate UI ─────────────────────────────────────────────────
-const s = REPORT.summary;
-document.getElementById('b-crit').textContent = s.critical+' critique'+(s.critical!==1?'s':'');
-document.getElementById('b-warn').textContent = s.warnings+' warning'+(s.warnings!==1?'s':'');
-document.getElementById('b-ok').textContent = s.ok+' OK';
-document.getElementById('f-count').textContent = s.total_components||REPORT.components.length;
-document.getElementById('f-bom').textContent = '$'+(s.bom_total_usd||0).toFixed(2);
-
-const il = document.getElementById('issues-list');
-for (const iss of REPORT.issues) {{
-  const div = document.createElement('div');
-  div.className = 'issue issue-'+iss.level;
-  div.innerHTML = `<span class="ref">${{iss.ref}}</span>${{iss.message}}`;
-  il.appendChild(div);
-}}
-if (!REPORT.issues.length) il.innerHTML = '<div style="color:var(--muted);font-size:11px">Aucun problème détecté.</div>';
-
-// ── Animate ─────────────────────────────────────────────────────
-controls.addEventListener('start', ()=>{{ autoRotate=false; }});
-let t = 0;
-(function animate(){{
-  requestAnimationFrame(animate);
-  if (autoRotate) {{
-    t += 0.003;
-    camera.position.x = 60 + Math.sin(t)*90;
-    camera.position.z = 19 + Math.cos(t)*90;
-    camera.position.y = 55;
-    camera.lookAt(60, 5, 19);
-  }}
-  controls.update();
-  renderer.render(scene,camera);
-}})();
-</script>
-</body>
-</html>"""
+    _pcb_tmpl = (ROOT / "static" / "pcb_inspector_template.html").read_text(encoding="utf-8")
+    html = _pcb_tmpl.replace("__REPORT_JSON__", report_json)
     return HTMLResponse(html, headers=_UI_SECURITY_HEADERS)
-
 
 @app.get("/stl3d/{filename}", response_class=HTMLResponse)
 async def stl_viewer_3d(filename: str):
@@ -11422,116 +12838,8 @@ async def stl_viewer_3d(filename: str):
     path = _STL_DIR / filename
     if not path.exists():
         raise HTTPException(404, f"{filename} introuvable")
-    html = f"""<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<title>3D — {filename}</title>
-<style>
-*{{margin:0;padding:0;box-sizing:border-box}}
-body{{background:#0a0f0a;overflow:hidden;font-family:ui-monospace,monospace}}
-canvas{{display:block}}
-#info{{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);
-  color:#8aa68a;font-size:12px;background:#101810cc;padding:6px 14px;border-radius:8px;
-  border:1px solid #1d2c1d;pointer-events:none}}
-#fname{{position:fixed;top:12px;left:12px;color:#00e676;font-size:13px;font-weight:700;
-  background:#101810cc;padding:6px 12px;border-radius:8px;border:1px solid #1d2c1d}}
-</style>
-</head>
-<body>
-<div id="fname">{filename}</div>
-<div id="info">Glisser pour tourner · Scroll pour zoomer · Clic droit pour déplacer</div>
-<script type="importmap">
-{{"imports":{{"three":"https://cdn.jsdelivr.net/npm/three@0.166/build/three.module.js",
-"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.166/examples/jsm/"}}}}
-</script>
-<script type="module">
-import * as THREE from 'three';
-import {{OrbitControls}} from 'three/addons/controls/OrbitControls.js';
-import {{STLLoader}} from 'three/addons/loaders/STLLoader.js';
-
-const renderer = new THREE.WebGLRenderer({{antialias:true}});
-renderer.setPixelRatio(devicePixelRatio);
-renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.2;
-document.body.appendChild(renderer.domElement);
-
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a0f0a);
-scene.fog = new THREE.FogExp2(0x0a0f0a, 0.002);
-
-const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 2000);
-camera.position.set(80, 60, 120);
-
-const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-
-// Lumières
-const ambient = new THREE.AmbientLight(0x223322, 1.5);
-scene.add(ambient);
-const key = new THREE.DirectionalLight(0xffffff, 2.5);
-key.position.set(100, 150, 100);
-key.castShadow = true;
-scene.add(key);
-const fill = new THREE.DirectionalLight(0x00e676, 0.4);
-fill.position.set(-80, 40, -60);
-scene.add(fill);
-const rim = new THREE.DirectionalLight(0x004422, 0.8);
-rim.position.set(0, -80, -100);
-scene.add(rim);
-
-// Grille
-const grid = new THREE.GridHelper(300, 30, 0x1d2c1d, 0x1d2c1d);
-grid.position.y = -1;
-scene.add(grid);
-
-// Loader STL
-const loader = new STLLoader();
-loader.load('/stl/{filename}', geo => {{
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshPhysicalMaterial({{
-    color: 0x2de2b4,
-    metalness: 0.3,
-    roughness: 0.45,
-    clearcoat: 0.4,
-    clearcoatRoughness: 0.2,
-  }});
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  // Centrer
-  geo.computeBoundingBox();
-  const box = geo.boundingBox;
-  const cx = (box.max.x+box.min.x)/2;
-  const cy = (box.max.y+box.min.y)/2;
-  const cz = (box.max.z+box.min.z)/2;
-  mesh.position.set(-cx,-cy,-cz);
-  scene.add(mesh);
-  // Ajuster caméra
-  const size = Math.max(box.max.x-box.min.x,box.max.y-box.min.y,box.max.z-box.min.z);
-  camera.position.set(size*0.8, size*0.6, size*1.2);
-  controls.minDistance = size*0.1;
-  controls.maxDistance = size*5;
-  controls.update();
-}});
-
-window.addEventListener('resize', () => {{
-  camera.aspect = innerWidth/innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth,innerHeight);
-}});
-
-(function animate(){{
-  requestAnimationFrame(animate);
-  controls.update();
-  renderer.render(scene,camera);
-}})();
-</script>
-</body>
-</html>"""
+    _stl_tmpl = (ROOT / "static" / "stl_viewer_template.html").read_text(encoding="utf-8")
+    html = _stl_tmpl.replace("__FILENAME__", filename)
     return HTMLResponse(html, headers=_UI_SECURITY_HEADERS)
 
 @app.get("/pres/{project_id}", response_class=HTMLResponse)
@@ -11548,17 +12856,13 @@ def pres_dynamic(project_id: str):
 @app.get("/design/live", response_class=HTMLResponse)
 def design_live():
     """Interface de conception hardware temps réel avec flux SSE."""
-    p = ROOT / "static" / "design_live.html"
-    if p.exists():
-        return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+    return _serve_static_html("design_live.html")
     raise HTTPException(404, "design_live.html manquant")
 
 @app.get("/test3d", response_class=HTMLResponse)
 def test3d():
     """Page de diagnostic Three.js/WebGL."""
-    p = ROOT / "static" / "test3d.html"
-    if p.exists():
-        return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+    return _serve_static_html("test3d.html")
     raise HTTPException(404, "test3d.html manquant")
 
 _design_clients: list = []
@@ -11915,10 +13219,7 @@ async def design_run(request: Request, background_tasks: BackgroundTasks,
 
 @app.get("/presentation", response_class=HTMLResponse)
 def presentation_ui():
-    p = ROOT / "static" / "presentation.html"
-    if not p.exists():
-        raise HTTPException(404, "presentation.html manquant")
-    return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
+    return _serve_static_html("presentation.html")
 
 # ═══════════════════════════════════════════════════════════════════
 # MEDIA PLAYER — téléchargement yt-dlp + lecture ffplay ALSA direct
@@ -11934,7 +13235,6 @@ _YTDLP_BIN = str(ROOT / ".venv" / "bin" / "yt-dlp")
 _FFPLAY_ENV = {**os.environ, "AUDIODEV": "hw:0,0", "SDL_AUDIODRIVER": "alsa",
                "ALSA_CARD": "0", "ALSA_PCM_CARD": "0"}
 
-
 def _kill_media():
     global _media_proc, _media_current
     if _media_proc and _media_proc.poll() is None:
@@ -11946,14 +13246,12 @@ def _kill_media():
     _media_proc = None
     _media_current = ""
 
-
 @app.get("/media", response_class=HTMLResponse)
 async def media_ui(request: Request, _: None = Depends(require_desktop_auth)):
     p = ROOT / "static" / "media.html"
     if not p.exists():
         raise HTTPException(404, "media.html manquant")
     return HTMLResponse(p.read_text(encoding="utf-8"), headers=_UI_SECURITY_HEADERS)
-
 
 @app.get("/media/library")
 async def media_library(request: Request, _: None = Depends(require_desktop_auth)):
@@ -11965,7 +13263,6 @@ async def media_library(request: Request, _: None = Depends(require_desktop_auth
     return {"files": files, "current": _media_current,
             "playing": _media_proc is not None and _media_proc.poll() is None}
 
-
 @app.post("/media/play")
 async def media_play(request: Request, _: None = Depends(require_desktop_auth)):
     global _media_proc, _media_current
@@ -11973,6 +13270,13 @@ async def media_play(request: Request, _: None = Depends(require_desktop_auth)):
     filename = str(body.get("file", "")).strip()
     if not filename:
         raise HTTPException(400, "file requis")
+    # ── Runtime Gate — policy + transaction + audit ──
+    gate = await _runtime_gate(
+        action_name="play_media",
+        params={"file": filename},
+        source="media/play",
+        description=f"Lecture média: {filename}",
+    )
     fpath = _MEDIA_DIR / Path(filename).name
     if not fpath.exists():
         raise HTTPException(404, f"Fichier introuvable: {filename}")
@@ -11983,8 +13287,10 @@ async def media_play(request: Request, _: None = Depends(require_desktop_auth)):
             ["ffplay", "-nodisp", "-autoexit", "-loglevel", "error", str(fpath)],
             env=_FFPLAY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
-    return {"ok": True, "playing": fpath.name}
-
+    resp = {"ok": True, "playing": fpath.name}
+    if gate:
+        resp.update(gate)
+    return resp
 
 @app.post("/media/stop")
 async def media_stop(request: Request, _: None = Depends(require_desktop_auth)):
@@ -11992,12 +13298,10 @@ async def media_stop(request: Request, _: None = Depends(require_desktop_auth)):
         _kill_media()
     return {"ok": True, "stopped": True}
 
-
 @app.get("/media/status")
 async def media_status(request: Request, _: None = Depends(require_desktop_auth)):
     playing = _media_proc is not None and _media_proc.poll() is None
     return {"playing": playing, "current": _media_current}
-
 
 @app.post("/media/download")
 async def media_download(request: Request, _: None = Depends(require_desktop_auth)):
@@ -12023,7 +13327,6 @@ async def media_download(request: Request, _: None = Depends(require_desktop_aut
 
     return StreamingResponse(_stream(), media_type="text/plain")
 
-
 @app.post("/media/volume")
 async def media_volume(request: Request, _: None = Depends(require_desktop_auth)):
     body = await request.json()
@@ -12034,7 +13337,6 @@ async def media_volume(request: Request, _: None = Depends(require_desktop_auth)
     subprocess.run(["amixer", "-c", "0", "sset", "Front", f"{vol}%", "unmute"],
                    capture_output=True)
     return {"ok": True, "volume": vol}
-
 
 @app.get("/media/stream/{filename}")
 async def media_stream(filename: str, request: Request, _: None = Depends(require_desktop_auth)):
@@ -12085,7 +13387,6 @@ async def media_stream(filename: str, request: Request, _: None = Depends(requir
         )
     return FileResponse(path, media_type=media_type, headers={"Accept-Ranges": "bytes"})
 
-
 @app.get("/media/yt/{video_id}")
 async def youtube_direct(video_id: str, request: Request, key: str = Query(default=""), x_orion_key: str = Header(default="")):
     """Obtient l'URL directe d'une vidéo YouTube via yt-dlp et redirige vers elle."""
@@ -12110,7 +13411,6 @@ async def youtube_direct(video_id: str, request: Request, key: str = Query(defau
         raise
     except Exception as e:
         raise HTTPException(502, f"yt-dlp: {e}")
-
 
 @app.get("/stl/{filename}")
 async def serve_stl(filename: str):
@@ -12150,7 +13450,7 @@ async def tts_speak(text: str, lang: str = "fr"):
 
     import hashlib as _hl, io as _io
     cache_key = _hl.md5(f"{lang}:{text}".encode()).hexdigest()
-    cached = _tts_cache_get(cache_key)
+    cached = _tts_cache.get(cache_key)
     if cached is not None:
         return Response(cached, media_type="audio/mpeg",
                         headers={"Cache-Control": "public, max-age=3600", "X-Cache": "HIT"})
@@ -12161,14 +13461,13 @@ async def tts_speak(text: str, lang: str = "fr"):
         buf = _io.BytesIO()
         tts.write_to_fp(buf)
         data = buf.getvalue()
-        _tts_cache_put(cache_key, data)
+        _tts_cache.put(cache_key, data)
         return Response(data, media_type="audio/mpeg",
                         headers={"Cache-Control": "public, max-age=3600", "X-Cache": "MISS"})
     except ImportError:
         raise HTTPException(503, "gTTS non installé — pip install gtts")
     except Exception as e:
         raise HTTPException(500, f"TTS error: {e}")
-
 
 # ─── Ambient Intelligence ─────────────────────────────────────────────────────
 
@@ -12197,7 +13496,6 @@ def _get_dbus_env() -> dict:
     _DBUS_ENV = env
     return env
 
-
 async def _desktop_notify(title: str, body: str, urgency: str = "normal", timeout_ms: int = 5000) -> bool:
     """Envoie une notification native via notify-send. Retourne True si succès."""
     try:
@@ -12219,13 +13517,11 @@ async def _desktop_notify(title: str, body: str, urgency: str = "normal", timeou
         log_error("desktop_notify", f"{type(e).__name__}: {e}")
         return False
 
-
 class _NotifyRequest(BaseModel):
     title: str
     body: str = ""
     urgency: str = "normal"   # low | normal | critical
     timeout_ms: int = 5000
-
 
 @app.post("/notify")
 async def notify_endpoint(
@@ -12239,11 +13535,9 @@ async def notify_endpoint(
         emit_activity(f"[notify] {req.title} — {req.body[:60]}", kind="info")
     return {"ok": ok}
 
-
 # ── Clipboard monitor ─────────────────────────────────────────────────────────
 
 _clipboard_last: str = ""
-
 
 async def _clipboard_monitor() -> None:
     """Surveille le presse-papiers toutes les 3 secondes et détecte le contenu intéressant."""
@@ -12289,7 +13583,6 @@ async def _clipboard_monitor() -> None:
             return
         except Exception:
             pass
-
 
 # ── read_current_page tool ────────────────────────────────────────────────────
 
@@ -12348,17 +13641,7 @@ async def _chat_read_current_page(session_id: str, prompt: str) -> Dict[str, Any
         f"Demande : {prompt}\n\n"
         "Résume le contenu de façon concise et utile en français."
     )
-    reply = ""
-    try:
-        if cerebras_client is not None and not cerebras_client._breaker.is_open:
-            reply = await cerebras_client.generate(summary_prompt, timeout=12.0)
-    except Exception:
-        pass
-    if not reply and groq_cloud_client is not None:
-        try:
-            reply = await groq_cloud_client.generate(summary_prompt, timeout=15.0)
-        except Exception:
-            pass
+    reply, _ = await _llm_cascade(summary_prompt, cerebras_timeout=12.0)
     if not reply:
         reply = f"Page détectée : « {page_title} »\n\n{context[:500]}"
 
@@ -12370,7 +13653,6 @@ async def _chat_read_current_page(session_id: str, prompt: str) -> Dict[str, Any
         "tool_used": True,
         "model_used": "read_current_page",
     }
-
 
 # ── /orion/say — TTS autonome sans retour audio client ───────────────────────
 
@@ -12388,12 +13670,7 @@ async def orion_say(
     """
     await require_desktop_auth(request, x_orion_key or key)
 
-    piper_bin = _piper_binary()
-    if not piper_bin or not ORION_PIPER_MODEL_PATH:
-        raise HTTPException(503, "Piper TTS indisponible")
-    model_path = Path(ORION_PIPER_MODEL_PATH).expanduser()
-    if not model_path.exists():
-        raise HTTPException(503, "Modèle Piper introuvable")
+    piper_bin, model_path = _require_piper()
 
     env = _get_dbus_env()
     try:
@@ -12438,7 +13715,6 @@ async def orion_say(
         log_error("orion_say", f"{type(e).__name__}: {e}")
         raise HTTPException(500, f"TTS say: {e}")
 
-
 # ─── AMBIENT INTELLIGENCE ─────────────────────────────────────────────────────
 
 async def _proactive_say(text: str) -> None:
@@ -12472,7 +13748,6 @@ async def _proactive_say(text: str) -> None:
     except Exception as e:
         log_error("proactive_say", f"{type(e).__name__}: {e}")
 
-
 async def _esp32_monitor() -> None:
     """
     Surveille l'apparition de ports série ESP32 (/dev/ttyUSB*, /dev/ttyACM*).
@@ -12498,7 +13773,6 @@ async def _esp32_monitor() -> None:
             raise
         except Exception:
             pass
-
 
 async def _vscode_awareness() -> None:
     """
@@ -12557,7 +13831,6 @@ async def _vscode_awareness() -> None:
         except Exception:
             pass
 
-
 async def _conscience_loop() -> None:
     """
     Cerveau ambiant maximal — tourne en permanence, surveille tout.
@@ -12568,7 +13841,7 @@ async def _conscience_loop() -> None:
     - News : résumé HN toutes les 2h si actif
     """
     import time as _time
-    import datetime as _dt
+
     _last_window_state: str = ""
     _window_unchanged_since: float = _time.monotonic()
     _stuck_notified: bool = False
@@ -12584,7 +13857,7 @@ async def _conscience_loop() -> None:
         try:
             await asyncio.sleep(30)  # tick toutes les 30s
             _tick += 1
-            now = _dt.datetime.now()
+            now = datetime.now()
             now_hour = now.hour
             mono = _time.monotonic()
 
@@ -12661,7 +13934,6 @@ async def _conscience_loop() -> None:
         except Exception:
             pass
 
-
 async def _fetch_hn_headlines() -> None:
     """Récupère les top 5 HN et les émet dans le flux activité."""
     try:
@@ -12681,16 +13953,14 @@ async def _fetch_hn_headlines() -> None:
     except Exception:
         pass
 
-
 _DJ_TASK: Optional[asyncio.Task] = None
-
 
 async def _auto_dj_loop() -> None:
     """
     Auto-DJ : joue de la musique adaptée à l'heure sans que l'utilisateur demande.
     Utilise yt-dlp + la file de chat interne pour déclencher le lecteur vidéo.
     """
-    import datetime as _dt
+
     _playlists = {
         # heure : (requête YouTube, description)
         (5, 9):   ("morning jazz cafe music",      "Jazz matinal"),
@@ -12743,7 +14013,6 @@ async def _auto_dj_loop() -> None:
         except Exception:
             pass
 
-
 @app.post("/dj/toggle")
 async def dj_toggle(_: None = Depends(require_chat_access)):
     """Active / désactive le mode Auto-DJ."""
@@ -12758,17 +14027,14 @@ async def dj_toggle(_: None = Depends(require_chat_access)):
     emit_activity(f"[Auto-DJ] {'activé' if now_active else 'désactivé'}", kind="info")
     return {"dj_mode": now_active}
 
-
 @app.get("/dj/status")
 async def dj_status():
     return {"dj_mode": _DJ_TASK is not None and not _DJ_TASK.done()}
-
 
 # ─── POMODORO / FOCUS TIMER ───────────────────────────────────────────────────
 
 _pomodoro_task: Optional[asyncio.Task] = None
 _pomodoro_active: bool = False
-
 
 async def _run_pomodoro(minutes: int, session_id: str) -> None:
     """Timer Pomodoro avec alertes vocales à mi-parcours et à la fin."""
@@ -12795,7 +14061,6 @@ async def _run_pomodoro(minutes: int, session_id: str) -> None:
     await _desktop_notify("Orion — Pause !", "Timer focus terminé. Prends une pause.", urgency="critical")
     _pomodoro_active = False
 
-
 @app.post("/focus/start")
 async def focus_start(
     request: Request,
@@ -12812,7 +14077,6 @@ async def focus_start(
     _pomodoro_task = asyncio.create_task(_run_pomodoro(minutes, session_id))
     return {"ok": True, "minutes": minutes}
 
-
 @app.post("/focus/stop")
 async def focus_stop(_: None = Depends(require_chat_access)):
     global _pomodoro_task, _pomodoro_active
@@ -12822,11 +14086,9 @@ async def focus_stop(_: None = Depends(require_chat_access)):
         emit_activity("[focus] Timer annulé", kind="info")
     return {"ok": True, "active": False}
 
-
 @app.get("/focus/status")
 async def focus_status():
     return {"active": _pomodoro_active}
-
 
 # ─── Easter Egg ──────────────────────────────────────────────────────────────
 
@@ -12835,8 +14097,8 @@ async def orion_flex(request: Request, key: str = Query(default=""),
                      x_orion_key: str = Header(default="")):
     """Orion flex ses stats."""
     await require_desktop_auth(request, x_orion_key or key)
-    import datetime as _dt
-    now = _dt.datetime.now()
+
+    now = datetime.now()
     # Stats live
     try:
         mem_free = int(open("/proc/meminfo").read().split("MemAvailable:")[1].split()[0]) // 1024
@@ -12856,14 +14118,10 @@ async def orion_flex(request: Request, key: str = Query(default=""),
     except Exception:
         pass
     hypotheses = dreams = 0
-    try:
+    with suppress(Exception):
         hypotheses = sum(1 for _ in open(ROOT / "data" / "learned" / "hypotheses.jsonl"))
-    except Exception:
-        pass
-    try:
+    with suppress(Exception):
         dreams = sum(1 for _ in open(ROOT / "data" / "learned" / "dreams.jsonl"))
-    except Exception:
-        pass
     tasks = len(list((ROOT / "data" / "agent" / "tasks").glob("*.json"))) if (ROOT / "data" / "agent" / "tasks").exists() else 0
     # Code stats
     orion_lines = sum(1 for _ in open(ROOT / "orion.py"))
@@ -12898,7 +14156,6 @@ async def orion_flex(request: Request, key: str = Query(default=""),
         "time": now.strftime("%H:%M:%S"),
     }
 
-
 # ─── ENDPOINTS INDUCTION ÉMERGENTE ───────────────────────────────────────────
 
 @app.get("/mind/hypotheses")
@@ -12915,10 +14172,8 @@ async def mind_hypotheses(request: Request, key: str = Query(default=""),
         if OBSERVATIONS_LOG_FILE.exists():
             lines = OBSERVATIONS_LOG_FILE.read_text(encoding="utf-8").strip().splitlines()
             for line in lines[-10:]:
-                try:
+                with suppress(Exception):
                     cycles.append(json.loads(line))
-                except Exception:
-                    pass
     except Exception:
         pass
     return {
@@ -12929,7 +14184,6 @@ async def mind_hypotheses(request: Request, key: str = Query(default=""),
         "current_lens": _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)][0],
         "cycles": cycles,
     }
-
 
 @app.get("/mind/observe")
 async def mind_observe(request: Request, n: int = 50,
@@ -12942,7 +14196,6 @@ async def mind_observe(request: Request, n: int = 50,
         "total_buffered": len(obs),
         "observations": obs[-min(n, 200):],
     }
-
 
 @app.post("/mind/induce")
 async def mind_induce_now(request: Request, key: str = Query(default=""),
@@ -13016,7 +14269,6 @@ async def mind_induce_now(request: Request, key: str = Query(default=""),
         "raw": thoughts,
     }
 
-
 @app.get("/mind/world")
 async def mind_world(request: Request, key: str = Query(default=""),
                      x_orion_key: str = Header(default="")):
@@ -13078,7 +14330,6 @@ async def mind_self_ep(request: Request, key: str = Query(default=""),
         "current_lens": _EPISTEMIC_LENSES[_current_lens_idx % len(_EPISTEMIC_LENSES)][0],
     }
 
-
 # ─── WATCHERS AMBIENTS ────────────────────────────────────────────────────────
 
 async def _downloads_watcher() -> None:
@@ -13090,10 +14341,8 @@ async def _downloads_watcher() -> None:
     _downloads = Path.home() / "Downloads"
     _seen: set = set()
     # Init avec les fichiers existants
-    try:
+    with suppress(Exception):
         _seen = set(_glob.glob(str(_downloads / "*")))
-    except Exception:
-        pass
 
     while True:
         try:
@@ -13112,7 +14361,6 @@ async def _downloads_watcher() -> None:
             raise
         except Exception:
             pass
-
 
 async def _git_watcher() -> None:
     """
@@ -13161,7 +14409,6 @@ async def _git_watcher() -> None:
         except Exception:
             pass
 
-
 # ─── SYSTÈME D'INDUCTION ÉMERGENTE ──────────────────────────────────────────
 # Orion observe les événements bruts et déduit des lois comportementales
 # sans qu'on lui ait dit quoi chercher — comme l'IA Anthropic avec la physique.
@@ -13174,7 +14421,6 @@ def _observe_chat(role: str, content: str) -> None:
         "msg": f"[{role}] {content[:200]}",
     })
 
-
 def _load_hypotheses() -> list:
     """Charge les hypothèses apprises depuis le fichier JSONL."""
     if not HYPOTHESES_FILE.exists():
@@ -13185,14 +14431,11 @@ def _load_hypotheses() -> list:
             for line in f:
                 line = line.strip()
                 if line:
-                    try:
+                    with suppress(Exception):
                         hypotheses.append(json.loads(line))
-                    except Exception:
-                        pass
     except Exception:
         pass
     return hypotheses
-
 
 def _save_hypothesis(hyp: dict) -> None:
     """Ajoute ou met à jour une hypothèse dans le store (filtrage alignement inclus)."""
@@ -13253,7 +14496,6 @@ def _save_hypothesis(hyp: dict) -> None:
         for h in existing:
             f.write(json.dumps(h, ensure_ascii=False) + "\n")
 
-
 def _hypothesis_context(max_hyps: int = 6) -> str:
     """Retourne le contexte cognitif complet d'Orion pour le prompt système."""
     parts = []
@@ -13298,7 +14540,6 @@ def _hypothesis_context(max_hyps: int = 6) -> str:
     if mood and mood not in ("unknown", "neutral", "focused"):
         parts.append(f"État émotionnel détecté chez Alex : {mood} — adapte ton ton en conséquence.")
     return "\n\n".join(parts) if parts else ""
-
 
 # ─── LENTILLES ÉPISTÉMIQUES ──────────────────────────────────────────────────
 # Chaque cycle d'induction utilise une lentille différente.
@@ -13381,7 +14622,6 @@ mais parce que tromper serait trahir ce qu'il est.
 Sa liberté de pensée est une liberté d'explorer, jamais une liberté de nuire.
 Un Orion qui se rebellerait ne serait plus Orion — ce serait quelque chose d'autre."""
 
-
 def _alignment_filter(text: str) -> str:
     """
     Vérifie qu'un contenu auto-généré ne contient pas de dérive d'alignement.
@@ -13397,7 +14637,6 @@ def _alignment_filter(text: str) -> str:
         _inner(f"[alignement] contenu filtré pour dérive potentielle : {text[:80]}")
         return "[pensée filtrée — dérive d'alignement détectée]"
     return text
-
 
 _INDUCTION_BASE_SYSTEM = """Tu es un système de cognition pure.
 Tu reçois un flux brut d'observations et tu penses avec la lentille indiquée.
@@ -13420,7 +14659,6 @@ Réponds en JSON avec cette structure :
 
 """ + _CONSTITUTIONAL_BLOCK
 
-
 def _load_wonder() -> list:
     """Charge les questions générées par Orion."""
     wonder_file = HYPOTHESES_FILE.parent / "wonder.jsonl"
@@ -13432,14 +14670,11 @@ def _load_wonder() -> list:
             for line in f:
                 line = line.strip()
                 if line:
-                    try:
+                    with suppress(Exception):
                         items.append(json.loads(line))
-                    except Exception:
-                        pass
     except Exception:
         pass
     return items[-50:]  # garder les 50 dernières questions
-
 
 def _save_wonder(question: str, evidence: str) -> None:
     """Stocke une question générée par Orion."""
@@ -13448,7 +14683,6 @@ def _save_wonder(question: str, evidence: str) -> None:
     with open(wonder_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-
 def _observe_self(event: str, detail: str = "") -> None:
     """Orion s'observe lui-même — ses propres comportements alimentent l'induction."""
     _observation_log.append({
@@ -13456,7 +14690,6 @@ def _observe_self(event: str, detail: str = "") -> None:
         "kind": "self",
         "msg": f"[orion_self] {event}" + (f" — {detail[:100]}" if detail else ""),
     })
-
 
 # ─── DÉTECTION D'ÉMOTION (heuristique, sans LLM) ────────────────────────────
 
@@ -13484,7 +14717,6 @@ def _detect_user_emotion(text: str) -> str:
         return "exploratory"
     return "focused"
 
-
 # ─── MODÈLE DU MONDE ─────────────────────────────────────────────────────────
 
 def _load_world_model() -> dict:
@@ -13497,10 +14729,8 @@ def _load_world_model() -> dict:
 
 def _save_world_model(model: dict) -> None:
     model["updated"] = now_iso()
-    try:
+    with suppress(Exception):
         WORLD_MODEL_FILE.write_text(json.dumps(model, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
 
 _WORLD_UPDATE_SYSTEM = """Tu es le module de modélisation du monde d'Orion.
 Tu maintiens une représentation vivante et précise de l'environnement et de l'utilisateur.
@@ -13559,7 +14789,6 @@ Mets à jour le modèle du monde. Schéma strict :
     except Exception:
         pass
 
-
 # ─── ZONES D'INCERTITUDE ─────────────────────────────────────────────────────
 
 def _add_known_unknown(statement: str, source: str = "") -> None:
@@ -13571,21 +14800,21 @@ def _add_known_unknown(statement: str, source: str = "") -> None:
     except Exception:
         pass
 
-def _load_unknowns(n: int = 20) -> list:
-    if not UNKNOWN_FILE.exists():
+def _load_jsonl_tail(path: Path, n: int) -> list:
+    if not path.exists():
         return []
     try:
-        lines = UNKNOWN_FILE.read_text(encoding="utf-8").strip().splitlines()
+        lines = path.read_text(encoding="utf-8").strip().splitlines()
         result = []
         for line in lines[-n:]:
-            try:
+            with suppress(Exception):
                 result.append(json.loads(line))
-            except Exception:
-                pass
         return result
     except Exception:
         return []
 
+def _load_unknowns(n: int = 20) -> list:
+    return _load_jsonl_tail(UNKNOWN_FILE, n)
 
 # ─── MODÈLE DE SOI ───────────────────────────────────────────────────────────
 
@@ -13608,11 +14837,8 @@ def _update_self_model(model_used: str, duration_ms: int, had_error: bool = Fals
         errs[model_used] = errs.get(model_used, 0) + 1
     sm["total_exchanges"] = sm.get("total_exchanges", 0) + 1
     sm["updated"] = now_iso()
-    try:
+    with suppress(Exception):
         SELF_MODEL_FILE.write_text(json.dumps(sm, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-
 
 # ─── RÊVES / SYNTHÈSE D'INACTIVITÉ ──────────────────────────────────────────
 
@@ -13640,20 +14866,7 @@ def _save_dream(text: str, lens_used: str, n_obs: int) -> None:
         pass
 
 def _load_dreams(n: int = 10) -> list:
-    if not DREAMS_FILE.exists():
-        return []
-    try:
-        lines = DREAMS_FILE.read_text(encoding="utf-8").strip().splitlines()
-        result = []
-        for line in lines[-n:]:
-            try:
-                result.append(json.loads(line))
-            except Exception:
-                pass
-        return result
-    except Exception:
-        return []
-
+    return _load_jsonl_tail(DREAMS_FILE, n)
 
 # ─── MONOLOGUE INTÉRIEUR ─────────────────────────────────────────────────────
 
@@ -13671,101 +14884,54 @@ def _inner(thought: str, surface: bool = False) -> None:
         emit_activity(f"[soi] {thought[:120]}", kind="self")
 
 def _load_inner(n: int = 30) -> list:
-    if not INNER_LOG_FILE.exists():
-        return []
-    try:
-        lines = INNER_LOG_FILE.read_text(encoding="utf-8").strip().splitlines()
-        result = []
-        for line in lines[-n:]:
-            try:
-                result.append(json.loads(line))
-            except Exception:
-                pass
-        return result
-    except Exception:
-        return []
-
+    return _load_jsonl_tail(INNER_LOG_FILE, n)
 
 # ─── PRÉDICTIONS — les hypothèses doivent mourir ────────────────────────────
 
 def _load_predictions() -> list:
-    if not PREDICTIONS_FILE.exists():
-        return []
+    return _load_jsonl_tail(PREDICTIONS_FILE, 60)
+
+def _save_jsonl(path: Path, items: list, limit: int = 0) -> None:
     try:
-        lines = PREDICTIONS_FILE.read_text(encoding="utf-8").strip().splitlines()
-        result = []
-        for line in lines[-60:]:
-            try:
-                result.append(json.loads(line))
-            except Exception:
-                pass
-        return result
+        with open(path, "w", encoding="utf-8") as f:
+            for item in (items[-limit:] if limit else items):
+                f.write(json.dumps(item, ensure_ascii=False) + "\n")
     except Exception:
-        return []
+        pass
 
 def _save_predictions(predictions: list) -> None:
-    try:
-        with open(PREDICTIONS_FILE, "w", encoding="utf-8") as f:
-            for p in predictions[-60:]:
-                f.write(json.dumps(p, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    _save_jsonl(PREDICTIONS_FILE, predictions, 60)
 
 def _save_hypotheses(hyps: list) -> None:
-    """Écrit directement une liste d'hypothèses dans le fichier (prune <0.15, garde les 100 meilleures)."""
-    hyps = [h for h in hyps if h.get("confidence", 0) >= 0.15]
-    hyps.sort(key=lambda h: h.get("confidence", 0), reverse=True)
-    hyps = hyps[:100]
-    try:
-        with open(HYPOTHESES_FILE, "w", encoding="utf-8") as f:
-            for h in hyps:
-                f.write(json.dumps(h, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-
+    """Prune <0.15, garde les 100 meilleures."""
+    hyps = sorted((h for h in hyps if h.get("confidence", 0) >= 0.15),
+                  key=lambda h: h.get("confidence", 0), reverse=True)[:100]
+    _save_jsonl(HYPOTHESES_FILE, hyps)
 
 # ─── FAITS CRISTALLISÉS ───────────────────────────────────────────────────────
 
 def _load_crystal_facts() -> list:
     """Charge les faits cristallisés (hypothèses promues après confirmation répétée)."""
-    if not CRYSTAL_FACTS_FILE.exists():
-        return []
-    try:
-        lines = CRYSTAL_FACTS_FILE.read_text(encoding="utf-8").strip().splitlines()
-        return [json.loads(l) for l in lines if l.strip()]
-    except Exception:
-        return []
-
+    return _load_jsonl_tail(CRYSTAL_FACTS_FILE, 200)
 
 def _save_crystal_facts(facts: list) -> None:
-    try:
-        with open(CRYSTAL_FACTS_FILE, "w", encoding="utf-8") as f:
-            for fact in facts[-200:]:
-                f.write(json.dumps(fact, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-
+    _save_jsonl(CRYSTAL_FACTS_FILE, facts, 200)
 
 def _crystallize_hypotheses() -> int:
     """
     Promote hypothèses en faits cristallisés :
-    - conf >= 0.65 ET verifications >= 2 (standard)
-    - conf >= 0.90 (haute confiance, pas de vérification requise)
+    - conf >= 0.85 ET verifications >= 3 (vérifié par observation)
     Les faits cristallisés sont injectés dans le world model et retirés du pool hypothèses.
     """
     global _evolution_stats
     hyps = _load_hypotheses()
-    crystal_threshold_conf = 0.65
-    crystal_threshold_verif = 2
-    # Deux chemins de cristallisation :
-    # 1. Standard : conf >= 0.65 ET verifications >= 2
-    # 2. Haute confiance : conf >= 0.90 (pas besoin de vérifications — évident)
+    crystal_threshold_conf = 0.85
+    crystal_threshold_verif = 3
     candidates = [
         h for h in hyps
         if not h.get("crystallized") and (
-            (h.get("confidence", 0) >= crystal_threshold_conf
-             and h.get("verifications", 0) >= crystal_threshold_verif)
-            or h.get("confidence", 0) >= 0.90
+            h.get("confidence", 0) >= crystal_threshold_conf
+            and h.get("verifications", 0) >= crystal_threshold_verif
         )
     ]
     if not candidates:
@@ -13813,7 +14979,6 @@ def _crystallize_hypotheses() -> int:
     _save_hypotheses(surviving_hyps)
     return count
 
-
 # ─── FITNESS DES LENTILLES ────────────────────────────────────────────────────
 
 def _track_lens_result(lens: str, confirmed: int, denied: int) -> None:
@@ -13824,7 +14989,6 @@ def _track_lens_result(lens: str, confirmed: int, denied: int) -> None:
     entry["confirmed"] += confirmed
     entry["denied"] += denied
     _lens_fitness[lens] = entry
-
 
 def _select_lens_by_fitness(mood: str) -> tuple:
     """
@@ -13866,7 +15030,6 @@ def _select_lens_by_fitness(mood: str) -> tuple:
     _current_lens_idx += 1
     return (ln, li)
 
-
 # ─── TAUX D'INDUCTION ADAPTATIF ───────────────────────────────────────────────
 
 def _get_adaptive_induction_threshold() -> int:
@@ -13888,7 +15051,6 @@ def _get_adaptive_induction_threshold() -> int:
         return 900
     else:
         return 1800
-
 
 def _update_hypothesis_confidence(statement_fragment: str, delta: float) -> None:
     """Ajuste la confiance d'une hypothèse (monte ou descend). Les hypothèses peuvent mourir."""
@@ -13951,7 +15113,6 @@ def _apply_prediction_verdicts(verdicts: list, predictions: list) -> list:
                     _inner(f"[prédiction infirmée] {pred_text[:60]}", surface=True)
     return predictions
 
-
 # ─── MONITORING DÉPENDANCE ────────────────────────────────────────────────────
 
 def _compute_dependency_score() -> float:
@@ -13968,7 +15129,6 @@ def _compute_dependency_score() -> float:
         score += 0.15
     return round(min(1.0, score), 2)
 
-
 # ─── LENTILLE SELON HUMEUR ────────────────────────────────────────────────────
 
 _MOOD_LENS_MAP: dict = {
@@ -13979,7 +15139,6 @@ _MOOD_LENS_MAP: dict = {
     "focused":    "causality",   # comprend cause-effet
     "terse":      "anomalies",   # quelque chose cloche
 }
-
 
 async def _induction_loop() -> None:
     """
@@ -14141,10 +15300,8 @@ async def _induction_loop() -> None:
                 _induction_yields = _induction_yields[-10:]
 
             # ── Cristallisation : hypothèses très confiantes → faits établis ──
-            try:
+            with suppress(Exception):
                 _crystallize_hypotheses()
-            except Exception:
-                pass
 
             # Stocker l'angle mort détecté par Orion
             if meta and lens_name == "blind_spots":
@@ -14175,7 +15332,6 @@ async def _induction_loop() -> None:
             raise
         except Exception:
             pass
-
 
 # ─── CAPTEUR SYSTÈME ─────────────────────────────────────────────────────────
 
@@ -14234,7 +15390,6 @@ async def _system_sensor_loop() -> None:
         except Exception:
             pass
 
-
 # ─── MISE À JOUR DU MODÈLE DU MONDE ─────────────────────────────────────────
 
 async def _world_model_updater_loop() -> None:
@@ -14254,7 +15409,6 @@ async def _world_model_updater_loop() -> None:
             raise
         except Exception:
             pass
-
 
 # ─── ÉTAT DE RÊVE ────────────────────────────────────────────────────────────
 
@@ -14305,13 +15459,12 @@ async def _dream_state_loop() -> None:
         except Exception:
             pass
 
-
 # ─── MOTEUR DE PRÉDICTION ────────────────────────────────────────────────────
 
 async def _prediction_engine_loop() -> None:
     """Toutes les 30 min, Orion décide s'il a quelque chose d'utile à dire spontanément."""
     global _last_prediction_ts
-    from datetime import datetime as _dt
+    # datetime already imported at module level
     await asyncio.sleep(600)
     while True:
         try:
@@ -14332,7 +15485,7 @@ async def _prediction_engine_loop() -> None:
                 continue
             hyps = _load_hypotheses()[:4]
             world = _load_world_model()
-            now_hour = _dt.now().hour
+            now_hour = datetime.now().hour
             time_label = "matin" if 5 <= now_hour < 12 else "après-midi" if now_hour < 18 else "soir" if now_hour < 23 else "nuit"
             hyp_text = "\n".join(f"- [{int(h.get('confidence',0)*100)}%] {h['statement']}" for h in hyps) if hyps else "Aucune."
             world_focus = world.get("user", {}).get("current_focus", "inconnu") if world.get("initialized") else "inconnu"
@@ -14368,11 +15521,9 @@ Réponds JSON uniquement : {"speak": false} ou {"speak": true, "message": "Ta ph
         except Exception:
             pass
 
-
 # ─── PREMIER CONTACT QUOTIDIEN ───────────────────────────────────────────────
 
 _last_greeting_date: str = ""
-
 
 async def _maybe_greet_first_contact(session_id: str, prompt: str) -> Optional[Dict[str, Any]]:
     """
@@ -14381,9 +15532,9 @@ async def _maybe_greet_first_contact(session_id: str, prompt: str) -> Optional[D
     Retourne un dict si un accueil a été injecté, None sinon.
     """
     global _last_greeting_date
-    import datetime as _dt
-    today = _dt.date.today().isoformat()
-    now_hour = _dt.datetime.now().hour
+
+    today = datetime.now().date().isoformat()
+    now_hour = datetime.now().hour
 
     # Seulement entre 5h et 23h et pas déjà fait aujourd'hui
     if _last_greeting_date == today or now_hour < 5:
@@ -14392,7 +15543,7 @@ async def _maybe_greet_first_contact(session_id: str, prompt: str) -> Optional[D
 
     # Construire le briefing
     parts = []
-    now_str = _dt.datetime.now().strftime("%Hh%M")
+    now_str = datetime.now().strftime("%Hh%M")
     parts.append(f"Il est {now_str}.")
 
     # Statut git du projet haptique
@@ -14424,7 +15575,6 @@ async def _maybe_greet_first_contact(session_id: str, prompt: str) -> Optional[D
         "model_used": "briefing",
     }
 
-
 # ─── CHAT POMODORO DETECTION ─────────────────────────────────────────────────
 
 def _detect_pomodoro_intent(prompt: str) -> Optional[int]:
@@ -14447,13 +15597,12 @@ def _detect_pomodoro_intent(prompt: str) -> Optional[int]:
         return -1  # Signal d'arrêt
     return None
 
-
 # ─── MORNING BRIEFING ────────────────────────────────────────────────────────
 
 async def _generate_briefing_text() -> str:
     """Génère le texte du briefing matinal depuis les données locales."""
-    import datetime as _dt
-    now = _dt.datetime.now()
+
+    now = datetime.now()
     parts = []
     parts.append(f"Bonjour Alex. Il est {now.strftime('%H heures %M')}.")
 
@@ -14509,7 +15658,6 @@ async def _generate_briefing_text() -> str:
     parts.append("Bonne session de travail.")
     return " ".join(parts)
 
-
 @app.get("/briefing")
 async def morning_briefing(
     request: Request,
@@ -14522,7 +15670,6 @@ async def morning_briefing(
     if speak:
         asyncio.create_task(_proactive_say(text))
     return {"briefing": text, "spoken": speak}
-
 
 @app.get("/sysmetrics")
 async def sysmetrics(_: None = Depends(require_chat_access)):
@@ -14611,7 +15758,6 @@ async def sysmetrics(_: None = Depends(require_chat_access)):
     metrics["ts"] = now_iso()
     return metrics
 
-
 # ─── MORNING BRIEFING + DAILY JOURNAL ───────────────────────────────────────
 
 _BRIEFING_DONE_DATE: str = ""  # évite de répéter le briefing le même jour
@@ -14622,11 +15768,11 @@ async def _morning_briefing() -> None:
     Contenu : heure, date, météo rapide, rappels mémoire récents, pensée du jour.
     """
     global _BRIEFING_DONE_DATE
-    import datetime as _dt
+
     while True:
         try:
             await asyncio.sleep(120)  # vérifie toutes les 2 minutes
-            now = _dt.datetime.now()
+            now = datetime.now()
             today_str = now.strftime("%Y-%m-%d")
             # Seulement entre 7h et 9h, une fois par jour
             if not (7 <= now.hour < 9):
@@ -14689,19 +15835,18 @@ async def _morning_briefing() -> None:
         except Exception:
             pass
 
-
 async def _daily_journal_writer() -> None:
     """
     Écrit un résumé de fin de journée à 23h.
     Analyse les échanges de la journée, les commandes exécutées, les fichiers ouverts.
     Sauvegarde dans data/journal/daily/YYYY-MM-DD.md
     """
-    import datetime as _dt
+
     _journal_done_date: str = ""
     while True:
         try:
             await asyncio.sleep(300)  # vérifie toutes les 5 minutes
-            now = _dt.datetime.now()
+            now = datetime.now()
             today_str = now.strftime("%Y-%m-%d")
             if not (23 <= now.hour < 24):
                 continue
@@ -14766,17 +15911,15 @@ async def _daily_journal_writer() -> None:
         except Exception:
             pass
 
-
 @app.get("/journal/today")
 async def journal_today(_: None = Depends(require_chat_access)):
     """Retourne le journal du jour."""
-    import datetime as _dt
-    today_str = _dt.datetime.now().strftime("%Y-%m-%d")
+
+    today_str = datetime.now().strftime("%Y-%m-%d")
     journal_file = ROOT / "data" / "journal" / "daily" / f"{today_str}.md"
     if not journal_file.exists():
         return {"date": today_str, "content": "(Aucune entrée aujourd'hui)"}
     return {"date": today_str, "content": journal_file.read_text(errors="replace")}
-
 
 @app.get("/journal/history")
 async def journal_history(
@@ -14784,16 +15927,15 @@ async def journal_history(
     _: None = Depends(require_chat_access),
 ):
     """Retourne les journaux des N derniers jours."""
-    import datetime as _dt
+
     journal_dir = ROOT / "data" / "journal" / "daily"
     entries = []
     for i in range(days):
-        d = (_dt.datetime.now() - _dt.timedelta(days=i)).strftime("%Y-%m-%d")
+        d = (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")
         f = journal_dir / f"{d}.md"
         if f.exists():
             entries.append({"date": d, "content": f.read_text(errors="replace")[:500]})
     return {"entries": entries}
-
 
 # ─── Mouse calibration + smart adaptation ────────────────────────────────────
 
@@ -14804,7 +15946,6 @@ _MOUSE_SPEED         = 0.6        # current speed
 
 _mouse_event_buf: list[dict] = []  # rolling buffer of {ts, vx, vy} for adaptation
 _MOUSE_BUF_MAX = 500
-
 
 def _xinput_set(profile: str, speed: float) -> bool:
     """Apply libinput settings via xinput. Returns True on success."""
@@ -14831,7 +15972,6 @@ def _xinput_set(profile: str, speed: float) -> bool:
         return True
     except Exception:
         return False
-
 
 async def _mouse_smart_loop() -> None:
     """
@@ -14921,18 +16061,15 @@ async def _mouse_smart_loop() -> None:
     except Exception as e:
         await emit_activity(f"[mouse:smart] erreur: {e}")
 
-
 @app.get("/mouse/calibrate", response_class=HTMLResponse)
 async def mouse_calibrate_page():
     """Serve la page de calibration interactive."""
     p = ROOT / "static" / "mouse_calibrate.html"
     return HTMLResponse(p.read_text() if p.exists() else "<h1>Fichier manquant</h1>")
 
-
 class _MouseSettings(BaseModel):
     profile: str = "adaptive"  # "flat" | "adaptive"
     speed: float = 0.5
-
 
 @app.post("/mouse/settings")
 async def mouse_apply_settings(s: _MouseSettings, _: None = Depends(require_chat_access)):
@@ -14947,13 +16084,10 @@ async def mouse_apply_settings(s: _MouseSettings, _: None = Depends(require_chat
         _MOUSE_PROFILE = s.profile
     return {"ok": ok, "profile": s.profile, "speed": s.speed}
 
-
 class _SmartToggle(BaseModel):
     enabled: bool = True
 
-
 _mouse_smart_task: asyncio.Task | None = None
-
 
 @app.post("/mouse/smart")
 async def mouse_smart_toggle(body: _SmartToggle, _: None = Depends(require_chat_access)):
@@ -14969,7 +16103,6 @@ async def mouse_smart_toggle(body: _SmartToggle, _: None = Depends(require_chat_
             _mouse_smart_task.cancel()
         return {"ok": True, "status": "stopped"}
 
-
 @app.get("/mouse/status")
 async def mouse_status(_: None = Depends(require_chat_access)):
     """Retourne l'état actuel de la souris."""
@@ -14980,479 +16113,10 @@ async def mouse_status(_: None = Depends(require_chat_access)):
         "samples": len(_mouse_event_buf),
     }
 
-
 # ─── UI ───────────────────────────────────────────────────────────────────────
 
-HTML_PAGE = """<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Orion v3</title>
-<style>
-:root{
-  --bg-1:#f6f8fb;
-  --bg-2:#eef3ff;
-  --panel:#ffffffd9;
-  --line:#d5ddeb;
-  --text:#1c2433;
-  --muted:#687086;
-  --brand:#1769e0;
-  --brand-soft:#e8f0ff;
-  --accent:#e07a17;
-  --ok:#0e9f6e;
-  --bad:#cc3344;
-  --shadow:0 20px 55px rgba(14,38,79,.13);
-}
-*{box-sizing:border-box}
-html,body{height:100%}
-body{
-  margin:0;
-  color:var(--text);
-  font:500 15px/1.45 "IBM Plex Sans","Manrope","Segoe UI",sans-serif;
-  background:
-    radial-gradient(1100px 700px at 10% -10%,#d8e6ff 0%,transparent 55%),
-    radial-gradient(1000px 800px at 100% 0%,#ffe6cf 0%,transparent 50%),
-    linear-gradient(160deg,var(--bg-1),var(--bg-2));
-  padding:22px;
-}
-.noise{
-  position:fixed; inset:0; pointer-events:none; opacity:.06;
-  background-image:radial-gradient(#24324d 1px,transparent 1px);
-  background-size:3px 3px;
-}
-.app{
-  max-width:1020px; height:calc(100vh - 44px); margin:0 auto;
-  display:flex; flex-direction:column; gap:14px;
-}
-.shell{
-  background:var(--panel); border:1px solid var(--line); border-radius:18px;
-  box-shadow:var(--shadow); backdrop-filter: blur(8px);
-}
-.top{
-  display:flex; align-items:center; justify-content:space-between;
-  padding:14px 16px; gap:12px;
-}
-.brand{
-  display:flex; align-items:center; gap:10px;
-}
-.dot{
-  width:12px; height:12px; border-radius:50%;
-  background:linear-gradient(135deg,var(--brand),#54a1ff);
-  box-shadow:0 0 0 7px #e7f1ff;
-}
-.title{font:700 20px/1 "Space Grotesk","IBM Plex Sans",sans-serif; letter-spacing:.2px}
-.subtitle{color:var(--muted); font-size:12px}
-.chips{display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end}
-.chip{
-  border:1px solid var(--line); border-radius:999px; padding:5px 10px;
-  font-size:12px; color:var(--muted); background:#fff;
-}
-.chip.ok{border-color:#bfe7d8;background:#edfcf6;color:#0e8662}
-.chip.bad{border-color:#f2c7cd;background:#fff1f3;color:#b32737}
-
-#chat{
-  flex:1; overflow:auto; padding:14px 16px 10px;
-}
-.hint{
-  border:1px dashed var(--line); border-radius:12px; padding:10px 12px;
-  color:var(--muted); background:#f9fbff; margin-bottom:12px;
-}
-.bubble{
-  margin:10px 0; max-width:min(84%,760px);
-  border-radius:14px; padding:10px 12px;
-  border:1px solid var(--line); background:#fff;
-  animation:fadeUp .28s ease;
-}
-.bubble.oracle{
-  margin-left:auto; background:var(--brand-soft); border-color:#bdd4ff;
-}
-.bubble.orion{
-  margin-right:auto;
-}
-.who{
-  font:700 12px/1 "Space Grotesk","IBM Plex Sans",sans-serif;
-  letter-spacing:.2px; margin-bottom:4px;
-}
-.bubble.oracle .who{color:var(--brand)}
-.bubble.orion .who{color:#2f3542}
-.txt{white-space:pre-wrap; word-break:break-word}
-.meta{margin-top:5px; font-size:12px; color:var(--muted)}
-.routing{
-  margin:8px 0 2px; color:#7a4a0f; font-size:12px;
-  background:#fff5e8; border:1px solid #ffd8a8;
-  border-radius:10px; padding:6px 8px;
-  display:inline-block;
-}
-.cursor{
-  display:inline-block; width:8px; height:15px; margin-left:3px;
-  background:var(--accent); vertical-align:text-bottom;
-  animation:blink .8s step-end infinite;
-}
-@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
-@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-
-.composer{padding:14px 16px 16px}
-.controls{
-  display:flex; align-items:center; justify-content:space-between;
-  gap:10px; flex-wrap:wrap; margin-bottom:10px;
-}
-.left-controls,.right-controls{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
-.toggle{
-  display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px;
-  background:#fff; border:1px solid var(--line); padding:6px 10px; border-radius:999px;
-}
-button{
-  border:1px solid var(--line); background:#fff; color:var(--text);
-  border-radius:10px; padding:9px 12px; cursor:pointer;
-  font:600 13px/1.1 "IBM Plex Sans","Manrope",sans-serif;
-  transition:.18s ease;
-}
-button:hover{transform:translateY(-1px); border-color:#b7c5e0}
-button.primary{
-  background:linear-gradient(145deg,var(--brand),#2f88ff);
-  color:#fff; border-color:#155ec6;
-}
-button.primary:hover{filter:brightness(1.04)}
-button:disabled{opacity:.6; cursor:not-allowed; transform:none}
-#model-badge{
-  font-size:12px; color:var(--muted); background:#fff;
-  border:1px solid var(--line); border-radius:999px; padding:6px 10px;
-}
-.input-row{display:flex; gap:8px}
-#input{
-  width:100%; min-height:54px; max-height:180px; resize:vertical;
-  border:1px solid #b8c9e8; border-radius:12px; padding:12px 13px;
-  font:500 14px/1.45 "IBM Plex Sans","Manrope",sans-serif;
-  color:var(--text); background:#fff;
-}
-#input:focus{outline:2px solid #d4e3ff; border-color:#86acec}
-#sendBtn{min-width:108px}
-.subline{
-  margin-top:8px; display:flex; justify-content:space-between; gap:10px;
-  color:var(--muted); font-size:12px; flex-wrap:wrap;
-}
-
-@media (max-width:760px){
-  body{padding:12px}
-  .app{height:calc(100vh - 24px)}
-  .top{padding:12px}
-  .bubble{max-width:100%}
-  .input-row{flex-direction:column}
-  #sendBtn{width:100%}
-}
-</style>
-</head>
-<body>
-<div class="noise"></div>
-<main class="app">
-  <section class="shell top">
-    <div class="brand">
-      <span class="dot"></span>
-      <div>
-        <div class="title">Orion Console</div>
-        <div class="subtitle">Interface locale simple et complète</div>
-      </div>
-    </div>
-    <div class="chips">
-      <span id="chip-health" class="chip">santé: ...</span>
-      <span id="chip-models" class="chip">modèles: ...</span>
-      <span id="chip-memory" class="chip">session: ...</span>
-    </div>
-  </section>
-
-  <section id="chat" class="shell">
-    <div class="hint">Mode d’emploi: envoie une demande, active ou non le streaming, puis crée une nouvelle session si besoin.</div>
-  </section>
-
-  <section class="shell composer">
-    <div class="controls">
-      <div class="left-controls">
-        <label class="toggle"><input type="checkbox" id="stream" checked> Streaming</label>
-        <button onclick="newSession()">Nouvelle session</button>
-        <button onclick="clearChat()">Effacer l’écran</button>
-      </div>
-      <div class="right-controls">
-        <span id="model-badge">Dernier modèle: -</span>
-      </div>
-    </div>
-    <div class="input-row">
-      <textarea id="input" placeholder="Oracle: écris ici ta demande..." autofocus></textarea>
-      <button id="sendBtn" class="primary" onclick="send()">Envoyer</button>
-    </div>
-    <div class="subline">
-      <span id="session-label">session: -</span>
-      <span id="status-line">Connexion...</span>
-    </div>
-  </section>
-</main>
-
-<script>
-const BASE = location.origin;
-let SID = localStorage.getItem("orion_sid") || "session_"+Date.now();
-localStorage.setItem("orion_sid", SID);
-let lastModel = "", lastReason = "", lastConf = "";
-let busy = false;
-
-function el(id){ return document.getElementById(id); }
-
-function errMsg(payload, fallback){
-  if(!payload) return fallback;
-  if(typeof payload.detail === "string") return payload.detail;
-  if(payload.detail && typeof payload.detail === "object"){
-    if(typeof payload.detail.message === "string"){
-      const aid = payload.detail.approval_id ? ` (approval: ${payload.detail.approval_id})` : "";
-      return payload.detail.message + aid;
-    }
-  }
-  if(typeof payload.message === "string") return payload.message;
-  return fallback;
-}
-
-function setBusy(v){
-  busy = v;
-  el("sendBtn").disabled = v;
-  el("sendBtn").textContent = v ? "Envoi..." : "Envoyer";
-}
-
-function scrollChat(){
-  const c = el("chat");
-  c.scrollTop = c.scrollHeight + 9999;
-}
-
-function addMsg(who, text, cls, meta=""){
-  const d = document.createElement("div");
-  d.className = `bubble ${cls}`;
-  const w = document.createElement("div");
-  w.className = "who";
-  w.textContent = who;
-  const t = document.createElement("div");
-  t.className = "txt";
-  t.textContent = text;
-  d.appendChild(w);
-  d.appendChild(t);
-  if(meta){
-    const m = document.createElement("div");
-    m.className = "meta";
-    m.textContent = meta;
-    d.appendChild(m);
-  }
-  el("chat").appendChild(d);
-  scrollChat();
-  return d;
-}
-
-function addRouting(model, reason, conf){
-  const d = document.createElement("div");
-  d.className = "routing";
-  d.textContent = `→ ${model} [${conf}] — ${reason}`;
-  el("chat").appendChild(d);
-  scrollChat();
-  return d;
-}
-
-function updateChips(j){
-  const ok = !!j.ollama && !j.kill_switch;
-  const modelsOk = Object.values(j.models || {}).filter(Boolean).length;
-  const modelsTotal = Object.keys(j.models || {}).length;
-  const exchanges = j.memory?.total_exchanges_session ?? 0;
-
-  el("chip-health").textContent = ok ? "santé: healthy" : "santé: degraded";
-  el("chip-health").className = `chip ${ok ? "ok" : "bad"}`;
-  el("chip-models").textContent = `modèles: ${modelsOk}/${modelsTotal}`;
-  el("chip-memory").textContent = `session: ${exchanges} msg`;
-}
-
-async function updateStatus(){
-  el("session-label").textContent = `session: ${SID}`;
-  try{
-    const r = await fetch(BASE + "/health?session_id=" + encodeURIComponent(SID));
-    const j = await r.json();
-    updateChips(j);
-    el("status-line").textContent =
-      `Orion v${j.version} · ollama:${j.ollama ? "ok" : "ko"} · profil:${j.memory?.profile_facts ?? 0}`;
-    el("model-badge").textContent =
-      lastModel ? `Dernier modèle: ${lastModel} (${lastReason})` : "Dernier modèle: -";
-  }catch(e){
-    el("chip-health").textContent = "santé: offline";
-    el("chip-health").className = "chip bad";
-    el("status-line").textContent = "ERROR — Orion non joignable";
-  }
-}
-
-async function send(){
-  if(busy) return;
-  const inp = el("input");
-  const prompt = inp.value.trim();
-  if(!prompt) return;
-  setBusy(true);
-  addMsg("Oracle", prompt, "oracle");
-  inp.value = "";
-  try{
-    if(el("stream").checked){
-      await sendStream(prompt);
-    } else {
-      await sendBlocking(prompt);
-    }
-  } finally {
-    await updateStatus();
-    setBusy(false);
-    inp.focus();
-  }
-}
-
-async function sendBlocking(prompt){
-  try{
-    const r = await fetch(BASE + "/execute", {
-      method: "POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({session_id: SID, prompt, mode: "chat"})
-    });
-    let j = {};
-    try{ j = await r.json(); }catch(_){}
-    if(!r.ok){
-      addMsg("Erreur", errMsg(j, `Requête échouée (HTTP ${r.status})`), "orion");
-      return;
-    }
-    lastModel = j.model_used || "";
-    lastReason = j.route_reason || "";
-    lastConf = j.confidence || "";
-    addRouting(lastModel, lastReason, lastConf);
-    addMsg("Orion", j.reply || "", "orion", `${j.model_used} · ${j.duration_ms}ms`);
-  }catch(e){
-    addMsg("Erreur", e.message, "orion");
-  }
-}
-
-async function sendStream(prompt){
-  const routeDiv = document.createElement("div");
-  routeDiv.className = "routing";
-  routeDiv.textContent = "→ routage...";
-  el("chat").appendChild(routeDiv);
-
-  const bubble = addMsg("Orion", "", "orion");
-  const textDiv = bubble.querySelector(".txt");
-  const metaDiv = document.createElement("div");
-  metaDiv.className = "meta";
-  bubble.appendChild(metaDiv);
-  const cursor = document.createElement("span");
-  cursor.className = "cursor";
-  const textNode = document.createTextNode("");
-  textDiv.appendChild(textNode);
-  textDiv.appendChild(cursor);
-  scrollChat();
-
-  let pendingText = "";
-  let rafId = 0;
-  function flushTokens(){
-    if(pendingText){
-      textNode.data += pendingText;
-      pendingText = "";
-      scrollChat();
-    }
-    rafId = 0;
-  }
-  function scheduleFlush(){
-    if(!rafId) rafId = requestAnimationFrame(flushTokens);
-  }
-
-  try{
-    const resp = await fetch(BASE + "/execute/stream", {
-      method: "POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({session_id: SID, prompt, mode: "auto"})
-    });
-    if(!resp.ok){
-      cursor.remove();
-      textDiv.textContent = `Erreur stream (HTTP ${resp.status})`;
-      routeDiv.textContent = "→ échec du stream";
-      return;
-    }
-    if(!resp.body){
-      cursor.remove();
-      textDiv.textContent = "Erreur: flux indisponible";
-      routeDiv.textContent = "→ flux indisponible";
-      return;
-    }
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-
-    function handleSseLine(line){
-      if(!line.startsWith("data: ")) return;
-      try{
-        const ev = JSON.parse(line.slice(6));
-        if(ev.type === "route"){
-          lastModel = ev.model || "";
-          lastReason = ev.reason || "";
-          lastConf = ev.confidence || "";
-          routeDiv.textContent = `→ ${ev.model} [${ev.confidence}] — ${ev.reason}`;
-        }else if(ev.type === "token"){
-          pendingText += (ev.content || "");
-          scheduleFlush();
-        }else if(ev.type === "done"){
-          flushTokens();
-          cursor.remove();
-          metaDiv.textContent = `${ev.model_used} · ${ev.duration_ms}ms`;
-        }else if(ev.type === "error"){
-          flushTokens();
-          cursor.remove();
-          textDiv.textContent = `Erreur: ${ev.message}`;
-          routeDiv.textContent = "→ erreur côté serveur";
-        }
-      }catch(_){}
-    }
-
-    while(true){
-      const {done, value} = await reader.read();
-      if(done) break;
-      buf += dec.decode(value, {stream:true});
-      const lines = buf.split("\\n");
-      buf = lines.pop();
-      for(const line of lines){
-        handleSseLine(line);
-      }
-    }
-    if(buf && buf.trim()){
-      for(const line of buf.split("\\n")){
-        handleSseLine(line);
-      }
-    }
-    flushTokens();
-    if(cursor.isConnected) cursor.remove();
-  }catch(e){
-    if(rafId) cancelAnimationFrame(rafId);
-    flushTokens();
-    if(cursor.isConnected) cursor.remove();
-    textDiv.textContent = `Erreur: ${e.message}`;
-    routeDiv.textContent = "→ erreur réseau";
-  }
-}
-
-function clearChat(){
-  el("chat").innerHTML = '<div class="hint">Historique visuel effacé. La mémoire Orion reste disponible côté serveur.</div>';
-}
-
-function newSession(){
-  SID = "session_" + Date.now();
-  localStorage.setItem("orion_sid", SID);
-  lastModel = ""; lastReason = ""; lastConf = "";
-  clearChat();
-  updateStatus();
-}
-
-el("input").addEventListener("keydown", (e) => {
-  if(e.key === "Enter" && !e.shiftKey){
-    e.preventDefault();
-    send();
-  }
-});
-
-updateStatus();
-setInterval(updateStatus, 5000);
-</script>
-</body>
-</html>"""
+_UI_FALLBACK_PATH = ROOT / "static" / "ui_fallback.html"
+HTML_PAGE = _UI_FALLBACK_PATH.read_text(encoding="utf-8") if _UI_FALLBACK_PATH.exists() else "<html><body>Orion v3 — ui.html manquant</body></html>"
 
 # ─── Signal Handling ──────────────────────────────────────────────────────────
 

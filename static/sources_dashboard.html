@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orion — Sources Dashboard</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0a0a0f;color:#e0e0e0;padding:20px}
+h1{color:#7cff8a;margin-bottom:20px;font-size:1.5em}
+h2{color:#9affaa;margin:16px 0 8px;font-size:1.1em}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px;margin-bottom:24px}
+.card{background:#14141f;border:1px solid #2a2a3a;border-radius:8px;padding:16px}
+.card h3{color:#7cff8a;font-size:0.95em;margin-bottom:8px}
+.stat{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #1a1a2a}
+.stat .label{color:#888}
+.stat .value{color:#fff;font-weight:600}
+.ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}
+table{width:100%;border-collapse:collapse;margin:8px 0}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #1a1a2a;font-size:0.8em}
+th{color:#7cff8a;font-weight:600}
+.score-bar{display:inline-block;height:8px;border-radius:4px;min-width:4px}
+.btn{padding:6px 14px;border:1px solid #3a5a3a;background:#1a2f1a;color:#9affaa;border-radius:4px;cursor:pointer;font-size:0.8em;margin:2px}
+.btn:hover{background:#2a4f2a}
+input[type="text"]{padding:6px 10px;border:1px solid #3a3a5a;background:#14141f;color:#e0e0e0;border-radius:4px;font-size:0.85em;width:250px}
+#status{padding:8px 12px;border-radius:4px;margin-bottom:16px;font-size:0.85em}
+</style>
+</head>
+<body>
+<h1>Source Intelligence</h1>
+<div id="status"></div>
+<h2>Stats</h2>
+<div class="grid" id="stats"></div>
+<h2>Sources Actives</h2>
+<div id="sources-table"></div>
+<h2>Actions</h2>
+<div style="display:flex;gap:8px;align-items:center;margin:12px 0;flex-wrap:wrap">
+<input type="text" id="add-url" placeholder="URL a ajouter...">
+<button class="btn" onclick="addSource()">Ajouter</button>
+<input type="text" id="find-topic" placeholder="Topic a chercher...">
+<button class="btn" onclick="findSources()">Find</button>
+<button class="btn" onclick="checkAll()">Check Now</button>
+<button class="btn" onclick="refresh()">Refresh</button>
+</div>
+<div id="find-results"></div>
+
+<script>
+const BASE = '';
+async function api(path, opts) {
+  const r = await fetch(BASE + path, opts);
+  return r.json();
+}
+
+async function refresh() {
+  // Stats
+  let statsData = {};
+  try { statsData = await api('/sources/stats'); } catch(e) {}
+  const reg = statsData.registry || {};
+  const mon = statsData.monitor || {};
+  document.getElementById('stats').innerHTML = `
+    <div class="card">
+      <h3>Registry</h3>
+      <div class="stat"><span class="label">Total</span><span class="value">${reg.total||0}</span></div>
+      <div class="stat"><span class="label">Actives</span><span class="value">${reg.active||0}</span></div>
+      <div class="stat"><span class="label">Score moyen</span><span class="value">${(reg.avg_global_score||0).toFixed(3)}</span></div>
+    </div>
+    <div class="card">
+      <h3>Par Reseau</h3>
+      ${Object.entries(reg.by_network||{}).map(([k,v])=>`<div class="stat"><span class="label">${k}</span><span class="value">${v}</span></div>`).join('')}
+    </div>
+    <div class="card">
+      <h3>Monitor</h3>
+      <div class="stat"><span class="label">Running</span><span class="value">${mon.running?'<span class="ok">oui</span>':'<span class="warn">non</span>'}</span></div>
+      <div class="stat"><span class="label">Changes</span><span class="value">${mon.changes_logged||0}</span></div>
+    </div>`;
+
+  // Sources list
+  const sl = await api('/sources?active=false&limit=50');
+  const sources = sl.sources || [];
+  let html = '<table><tr><th>URL</th><th>Topic</th><th>Cat.</th><th>Net</th><th>Trust</th><th>Utility</th><th>Global</th><th>Active</th></tr>';
+  sources.forEach(s => {
+    const url = s.url.length > 40 ? s.url.substring(0, 40) + '...' : s.url;
+    html += `<tr>
+      <td title="${s.url}">${url}</td>
+      <td>${s.topic||''}</td><td>${s.category||''}</td><td>${s.network||''}</td>
+      <td><span class="score-bar" style="width:${(s.trust_score||0)*60}px;background:#4ade80"></span> ${(s.trust_score||0).toFixed(2)}</td>
+      <td><span class="score-bar" style="width:${(s.utility_score||0)*60}px;background:#60a5fa"></span> ${(s.utility_score||0).toFixed(2)}</td>
+      <td><b>${(s.global_score||0).toFixed(2)}</b></td>
+      <td>${s.active ? '<span class="ok">oui</span>' : '<span class="err">non</span>'}</td></tr>`;
+  });
+  html += '</table>';
+  document.getElementById('sources-table').innerHTML = html;
+  document.getElementById('status').innerHTML = '<span class="ok">Charge</span> — ' + new Date().toLocaleTimeString();
+}
+
+async function addSource() {
+  const url = document.getElementById('add-url').value.trim();
+  if (!url) return;
+  const r = await api('/sources/add', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
+  document.getElementById('status').innerHTML = r.ok ? `<span class="ok">Ajoute: ${r.source_id}</span>` : '<span class="err">Erreur</span>';
+  document.getElementById('add-url').value = '';
+  refresh();
+}
+
+async function findSources() {
+  const topic = document.getElementById('find-topic').value.trim();
+  if (!topic) return;
+  const r = await api('/sources/find', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic})});
+  const sources = r.sources || [];
+  let html = '<h3 style="color:#9affaa;margin:8px 0">Resultats pour "' + topic + '"</h3><table><tr><th>URL</th><th>Score</th><th>Raison</th></tr>';
+  sources.forEach(s => {
+    html += `<tr><td>${s.url}</td><td><b>${(s.global_score||0).toFixed(2)}</b></td><td>${s.reason||''}</td></tr>`;
+  });
+  html += '</table>';
+  document.getElementById('find-results').innerHTML = html;
+}
+
+async function checkAll() {
+  document.getElementById('status').innerHTML = '<span class="warn">Checking...</span>';
+  const r = await api('/sources/monitor', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'check_now'})});
+  document.getElementById('status').innerHTML = `<span class="ok">Check: ${r.checked||0} sources, ${r.alive||0} alive, ${r.dead||0} dead</span>`;
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 60000);
+</script>
+</body>
+</html>

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orion v4 — Runtime Dashboard</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  --bg: #0a0a0f; --surface: #12121a; --border: #1e1e2e;
+  --text: #e0e0e0; --dim: #888; --accent: #6c5ce7; --green: #00d68f;
+  --red: #ff6b6b; --yellow: #ffd93d; --blue: #4ecdc4;
+}
+body { background: var(--bg); color: var(--text); font-family: 'SF Mono', 'Fira Code', monospace; font-size: 13px; padding: 16px; }
+h1 { font-size: 18px; color: var(--accent); margin-bottom: 12px; }
+h2 { font-size: 14px; color: var(--dim); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 1px; }
+
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+.grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+.grid-4 { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 12px; margin-bottom: 16px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+.card.full { grid-column: 1 / -1; }
+
+.status { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; }
+.status.idle { background: var(--border); color: var(--dim); }
+.status.running { background: rgba(78,205,196,0.15); color: var(--blue); }
+.status.blocked { background: rgba(255,107,107,0.15); color: var(--red); }
+.status.completed { background: rgba(0,214,143,0.15); color: var(--green); }
+.status.waiting { background: rgba(255,217,61,0.15); color: var(--yellow); }
+.status.chat { background: rgba(108,92,231,0.15); color: var(--accent); }
+.status.copilot { background: rgba(255,217,61,0.15); color: var(--yellow); }
+.status.agent { background: rgba(0,214,143,0.15); color: var(--green); }
+
+.metric { text-align: center; padding: 8px; }
+.metric .value { font-size: 28px; font-weight: bold; color: var(--accent); }
+.metric .label { font-size: 11px; color: var(--dim); margin-top: 4px; }
+
+.bar { height: 6px; background: var(--border); border-radius: 3px; margin-top: 6px; overflow: hidden; }
+.bar .fill { height: 100%; border-radius: 3px; transition: width 0.5s; }
+.bar .fill.green { background: var(--green); }
+.bar .fill.yellow { background: var(--yellow); }
+.bar .fill.red { background: var(--red); }
+
+.task-list { list-style: none; }
+.task-list li { padding: 6px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+.task-list li:last-child { border: none; }
+
+.log { font-size: 11px; color: var(--dim); max-height: 180px; overflow-y: auto; }
+.log .entry { padding: 3px 0; border-bottom: 1px solid rgba(30,30,46,0.5); }
+.log .entry.error { color: var(--red); }
+.log .entry.success { color: var(--green); }
+
+.cap-row { display: flex; align-items: center; margin-bottom: 6px; }
+.cap-name { width: 120px; font-size: 12px; }
+.cap-bar { flex: 1; height: 8px; background: var(--border); border-radius: 4px; overflow: hidden; }
+.cap-bar .fill { height: 100%; border-radius: 4px; }
+.cap-score { width: 45px; text-align: right; font-size: 12px; }
+
+.btn { padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; font-size: 12px; }
+.btn:hover { border-color: var(--accent); }
+.btn.danger { border-color: var(--red); color: var(--red); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.active { background: var(--green); border-color: var(--green); color: #000; }
+
+.reason { font-size: 11px; color: var(--dim); margin-top: 4px; font-style: italic; }
+.refresh-info { float: right; font-size: 11px; color: var(--dim); }
+.mode-btns { display: flex; gap: 6px; margin-top: 6px; }
+</style>
+</head>
+<body>
+
+<h1>ORION <span style="color:var(--dim)">Runtime Kernel v4</span>
+<span class="refresh-info" id="refresh-info">auto-refresh 5s</span></h1>
+
+<!-- Runtime State -->
+<div class="card full" id="runtime-card">
+  <h2>Runtime</h2>
+  <div id="runtime-content">Chargement...</div>
+</div>
+
+<!-- Mission State -->
+<div class="card full" id="mission-card">
+  <h2>Objectif Actuel</h2>
+  <div id="mission-content">-</div>
+</div>
+
+<!-- Metrics -->
+<div class="grid-4" id="metrics">
+  <div class="card metric"><div class="value" id="m-handled">-</div><div class="label">Requetes</div></div>
+  <div class="card metric"><div class="value" id="m-actions">-</div><div class="label">Actions</div></div>
+  <div class="card metric"><div class="value" id="m-verified">-</div><div class="label">Verifiees</div></div>
+  <div class="card metric"><div class="value" id="m-rate">-</div><div class="label">Taux Verif</div></div>
+</div>
+
+<div class="grid">
+  <!-- Action Registry -->
+  <div class="card">
+    <h2>Actions Declarees</h2>
+    <div id="actions-list" class="log">Aucune</div>
+  </div>
+
+  <!-- Error Patterns -->
+  <div class="card">
+    <h2>Erreurs Recurrentes</h2>
+    <div id="errors-list" class="log">Aucune</div>
+  </div>
+</div>
+
+<div class="grid">
+  <!-- Active Tasks -->
+  <div class="card">
+    <h2>Taches en Cours</h2>
+    <ul class="task-list" id="tasks-list">
+      <li><span style="color:var(--dim)">Aucune</span></li>
+    </ul>
+  </div>
+
+  <!-- Procedures -->
+  <div class="card">
+    <h2>Procedures Connues</h2>
+    <div id="procedures-list" class="log">Aucune</div>
+  </div>
+</div>
+
+<div class="grid">
+  <!-- Projects -->
+  <div class="card">
+    <h2>Projets Actifs</h2>
+    <div id="projects-list">Aucun</div>
+  </div>
+
+  <!-- Controls -->
+  <div class="card">
+    <h2>Controles</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+      <button class="btn primary" onclick="refresh()">Rafraichir</button>
+      <button class="btn" onclick="askWhere()">Statut?</button>
+      <button class="btn danger" onclick="toggleSafe()">Mode SAFE</button>
+    </div>
+    <div class="mode-btns" style="margin-top:8px">
+      <span style="font-size:11px;color:var(--dim);margin-right:6px">Mode:</span>
+      <button class="btn" id="btn-chat" onclick="setMode('chat')">CHAT</button>
+      <button class="btn" id="btn-copilot" onclick="setMode('copilot')">COPILOT</button>
+      <button class="btn" id="btn-agent" onclick="setMode('agent')">AGENT</button>
+    </div>
+    <div class="reason" id="last-action">-</div>
+  </div>
+</div>
+
+<!-- Transaction Stats + Security -->
+<div class="grid">
+  <div class="card">
+    <h2>Transactions</h2>
+    <div id="tx-stats">-</div>
+  </div>
+  <div class="card">
+    <h2>Journal Securite</h2>
+    <div id="security-log" class="log">-</div>
+  </div>
+</div>
+
+<!-- Daily Summary -->
+<div class="card full">
+  <h2>Resume Quotidien</h2>
+  <div id="daily-summary">Pas encore disponible</div>
+</div>
+
+<script>
+const BASE = '';
+const KEY = localStorage.getItem('orion_key') || '';
+const headers = {'Content-Type':'application/json'};
+if (KEY) headers['X-Orion-Key'] = KEY;
+
+function safe(fn) { try { fn() } catch(e) { console.warn(e) } }
+
+async function fetchJ(url) {
+  try {
+    const r = await fetch(BASE + url, {headers});
+    if (!r.ok) return null;
+    return await r.json();
+  } catch(e) { return null; }
+}
+
+function statusClass(s) {
+  if (!s) return 'idle';
+  if (['running','in_progress'].includes(s)) return 'running';
+  if (['blocked','failed'].includes(s)) return 'blocked';
+  if (['done','completed','learned'].includes(s)) return 'completed';
+  if (['waiting_approval','waiting'].includes(s)) return 'waiting';
+  if (['chat','copilot','agent'].includes(s)) return s;
+  return 'idle';
+}
+
+function barColor(score) {
+  if (score >= 0.8) return 'green';
+  if (score >= 0.5) return 'yellow';
+  return 'red';
+}
+
+async function refresh() {
+  // Runtime state
+  const rt = await fetchJ('/core/runtime');
+  if (rt && rt.available) {
+    let html = `<span class="status ${statusClass(rt.mode)}">${(rt.mode||'chat').toUpperCase()}</span>`;
+    html += ` | Handled: ${rt.total_handled||0} | Actions: ${rt.total_actions||0} | Verified: ${rt.total_verified||0}`;
+    const vr = rt.verify_rate;
+    if (vr !== undefined) {
+      const pct = Math.round(vr * 100);
+      html += ` | Taux: ${pct}%`;
+    }
+    if (rt.registry) {
+      html += `<div style="margin-top:4px;font-size:11px;color:var(--dim)">`;
+      html += `Registre: ${rt.registry.total||0} actions (${rt.registry.with_verify||0} avec verify, ${rt.registry.with_rollback||0} avec rollback)`;
+      html += `</div>`;
+    }
+    document.getElementById('runtime-content').innerHTML = html;
+    // Update mode buttons
+    ['chat','copilot','agent'].forEach(m => {
+      const btn = document.getElementById('btn-'+m);
+      if (btn) btn.className = rt.mode === m ? 'btn active' : 'btn';
+    });
+  } else {
+    document.getElementById('runtime-content').innerHTML = '<span style="color:var(--red)">Runtime non disponible</span>';
+  }
+
+  // Mission
+  const mission = await fetchJ('/core/mission');
+  if (mission) {
+    let html = `<span class="status ${statusClass(mission.current_state)}">${mission.current_state || 'idle'}</span>`;
+    if (mission.active_objective) html += ` <strong>${mission.active_objective}</strong>`;
+    if (mission.confidence !== undefined) {
+      const pct = Math.round(mission.confidence * 100);
+      html += `<div class="bar"><div class="fill ${barColor(mission.confidence)}" style="width:${pct}%"></div></div>`;
+      html += `<span style="font-size:11px;color:var(--dim)">Confiance: ${pct}%</span>`;
+    }
+    if (mission.last_blocker) html += `<div style="color:var(--red);margin-top:4px">BLOQUE: ${mission.last_blocker}</div>`;
+    if (mission.next_useful_action) html += `<div style="color:var(--blue);margin-top:4px">NEXT: ${mission.next_useful_action}</div>`;
+    document.getElementById('mission-content').innerHTML = html;
+  }
+
+  // Runtime metrics
+  if (rt && rt.available) {
+    safe(() => document.getElementById('m-handled').textContent = rt.total_handled ?? '-');
+    safe(() => document.getElementById('m-actions').textContent = rt.total_actions ?? '-');
+    safe(() => document.getElementById('m-verified').textContent = rt.total_verified ?? '-');
+    safe(() => {
+      const rate = rt.verify_rate;
+      document.getElementById('m-rate').textContent = rate !== undefined ? Math.round(rate*100)+'%' : '-';
+    });
+    // Transaction stats
+    if (rt.transaction) {
+      const tx = rt.transaction;
+      document.getElementById('tx-stats').innerHTML =
+        `Total: ${tx.total_transactions||0} | OK: ${tx.succeeded||0} | Rollback: ${tx.rolled_back||0} | ` +
+        `Taux: ${tx.total_transactions ? Math.round(tx.success_rate*100) : 0}%`;
+    }
+  }
+
+  // Actions registry
+  const actions = await fetchJ('/core/runtime/actions');
+  if (actions && actions.length) {
+    document.getElementById('actions-list').innerHTML = actions.map(a => {
+      const rel = Math.round((a.reliability||0) * 100);
+      return `<div class="entry${a.enabled?'':' error'}">` +
+        `<strong>${a.name}</strong> [${a.risk_level}] ${a.call_count||0} calls, ${rel}% fiable` +
+        `${a.has_verify?' ✓':''} ${a.has_rollback?' ↩':''}` +
+        `</div>`;
+    }).join('');
+  }
+
+  // Tasks
+  const tasks = await fetchJ('/core/tasks');
+  if (tasks && tasks.length) {
+    document.getElementById('tasks-list').innerHTML = tasks.slice(0,8).map(t =>
+      `<li><span style="flex:1">${t.goal?.slice(0,60) || '-'}</span>
+       <span class="status ${statusClass(t.status)}">${t.status}</span></li>`
+    ).join('');
+  }
+
+  // Errors
+  const errors = await fetchJ('/core/errors');
+  if (errors && errors.length) {
+    document.getElementById('errors-list').innerHTML = errors.slice(0,8).map(e =>
+      `<div class="entry error">[${e.error_type}] x${e.occurrences}: ${(e.sample_message||'').slice(0,60)}</div>`
+    ).join('');
+  }
+
+  // Procedures
+  const procs = await fetchJ('/core/procedures');
+  if (procs && procs.length) {
+    document.getElementById('procedures-list').innerHTML = procs.map(p =>
+      `<div class="entry">"${p.trigger}" (${p.steps?.length||0} etapes, ${Math.round((p.reliability||0)*100)}% fiable)</div>`
+    ).join('');
+  }
+
+  // Projects
+  const projects = await fetchJ('/core/projects');
+  if (projects && projects.length) {
+    document.getElementById('projects-list').innerHTML = projects.slice(0,5).map(p =>
+      `<div style="margin-bottom:6px"><strong>${p.name}</strong> <span class="status ${statusClass(p.status)}">${p.status}</span>` +
+      (p.objective ? `<div class="reason">${p.objective.slice(0,80)}</div>` : '') +
+      `</div>`
+    ).join('');
+  }
+
+  // Security journal (last 5)
+  const sec = await fetchJ('/core/security_journal');
+  if (sec && sec.length) {
+    document.getElementById('security-log').innerHTML = sec.slice(-5).reverse().map(e =>
+      `<div class="entry">[${e.risk_level}] ${e.action?.slice(0,50)} → ${e.outcome?.slice(0,40)||'ok'}</div>`
+    ).join('');
+  }
+
+  // Daily summary
+  const daily = await fetchJ('/core/daily');
+  if (daily) {
+    let html = `<div>Taches: ${daily.tasks_completed||0} done / ${daily.tasks_failed||0} fail | Erreurs: ${daily.errors_encountered||0}</div>`;
+    if (daily.lessons_learned?.length) html += `<div class="reason">Lecons: ${daily.lessons_learned.join(', ')}</div>`;
+    document.getElementById('daily-summary').innerHTML = html;
+  }
+
+  document.getElementById('refresh-info').textContent = `maj: ${new Date().toLocaleTimeString()}`;
+}
+
+async function setMode(mode) {
+  const r = await fetch(BASE + '/core/runtime/mode', {method:'POST', headers, body: JSON.stringify({mode})});
+  if (r.ok) {
+    const d = await r.json();
+    document.getElementById('last-action').textContent = `Mode: ${d.mode?.toUpperCase()}`;
+  }
+  refresh();
+}
+
+async function askWhere() {
+  document.getElementById('last-action').textContent = 'Demande en cours...';
+  const r = await fetch(BASE + '/chat', {method:'POST', headers, body: JSON.stringify({session_id:'dashboard', prompt:'statut rapide'})});
+  if (r.ok) {
+    const d = await r.json();
+    document.getElementById('last-action').textContent = (d.response || d.reply || '').slice(0, 200);
+  }
+}
+
+async function toggleSafe() {
+  const r = await fetch(BASE + '/core/safe_mode', {method:'POST', headers});
+  if (r.ok) {
+    const d = await r.json();
+    document.getElementById('last-action').textContent = `Mode SAFE: ${d.enabled ? 'ACTIF' : 'INACTIF'}`;
+  }
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

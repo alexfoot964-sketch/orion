@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>3D — __FILENAME__</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0f0a;overflow:hidden;font-family:ui-monospace,monospace}
+canvas{display:block}
+#info{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);
+  color:#8aa68a;font-size:12px;background:#101810cc;padding:6px 14px;border-radius:8px;
+  border:1px solid #1d2c1d;pointer-events:none}
+#fname{position:fixed;top:12px;left:12px;color:#00e676;font-size:13px;font-weight:700;
+  background:#101810cc;padding:6px 12px;border-radius:8px;border:1px solid #1d2c1d}
+</style>
+</head>
+<body>
+<div id="fname">__FILENAME__</div>
+<div id="info">Glisser pour tourner · Scroll pour zoomer · Clic droit pour déplacer</div>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.166/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.166/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {STLLoader} from 'three/addons/loaders/STLLoader.js';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.2;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0f0a);
+scene.fog = new THREE.FogExp2(0x0a0f0a, 0.002);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth/innerHeight, 0.1, 2000);
+camera.position.set(80, 60, 120);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+// Lumières
+const ambient = new THREE.AmbientLight(0x223322, 1.5);
+scene.add(ambient);
+const key = new THREE.DirectionalLight(0xffffff, 2.5);
+key.position.set(100, 150, 100);
+key.castShadow = true;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0x00e676, 0.4);
+fill.position.set(-80, 40, -60);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0x004422, 0.8);
+rim.position.set(0, -80, -100);
+scene.add(rim);
+
+// Grille
+const grid = new THREE.GridHelper(300, 30, 0x1d2c1d, 0x1d2c1d);
+grid.position.y = -1;
+scene.add(grid);
+
+// Loader STL
+const loader = new STLLoader();
+loader.load('/stl/__FILENAME__', geo => {
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: 0x2de2b4,
+    metalness: 0.3,
+    roughness: 0.45,
+    clearcoat: 0.4,
+    clearcoatRoughness: 0.2,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  // Centrer
+  geo.computeBoundingBox();
+  const box = geo.boundingBox;
+  const cx = (box.max.x+box.min.x)/2;
+  const cy = (box.max.y+box.min.y)/2;
+  const cz = (box.max.z+box.min.z)/2;
+  mesh.position.set(-cx,-cy,-cz);
+  scene.add(mesh);
+  // Ajuster caméra
+  const size = Math.max(box.max.x-box.min.x,box.max.y-box.min.y,box.max.z-box.min.z);
+  camera.position.set(size*0.8, size*0.6, size*1.2);
+  controls.minDistance = size*0.1;
+  controls.maxDistance = size*5;
+  controls.update();
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+
+(function animate(){
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene,camera);
+})();
+</script>
+</body>
+</html>

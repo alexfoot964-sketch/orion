@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orion — Models Dashboard</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:#0a0a0f;color:#e0e0e0;padding:20px}
+h1{color:#7c8aff;margin-bottom:20px;font-size:1.5em}
+h2{color:#9aa0ff;margin:16px 0 8px;font-size:1.1em}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px;margin-bottom:24px}
+.card{background:#14141f;border:1px solid #2a2a3a;border-radius:8px;padding:16px}
+.card h3{color:#8890ff;font-size:0.95em;margin-bottom:8px}
+.stat{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #1a1a2a}
+.stat .label{color:#888}
+.stat .value{color:#fff;font-weight:600}
+.ok{color:#4ade80}.warn{color:#fbbf24}.err{color:#f87171}
+table{width:100%;border-collapse:collapse;margin:8px 0}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid #1a1a2a;font-size:0.85em}
+th{color:#7c8aff;font-weight:600}
+.score{display:inline-block;padding:2px 8px;border-radius:4px;font-weight:600;font-size:0.8em}
+.score.high{background:#166534;color:#4ade80}
+.score.mid{background:#713f12;color:#fbbf24}
+.score.low{background:#7f1d1d;color:#f87171}
+.bar{height:6px;background:#1a1a2a;border-radius:3px;overflow:hidden;margin-top:4px}
+.bar-fill{height:100%;border-radius:3px;transition:width 0.5s}
+.btn{padding:6px 14px;border:1px solid #3a3a5a;background:#1a1a2f;color:#9aa0ff;border-radius:4px;cursor:pointer;font-size:0.8em}
+.btn:hover{background:#2a2a4f}
+#status{padding:8px 12px;border-radius:4px;margin-bottom:16px;font-size:0.85em}
+</style>
+</head>
+<body>
+<h1>Model Intelligence</h1>
+<div id="status"></div>
+<h2>Ressources Systeme</h2>
+<div class="grid" id="resources"></div>
+<h2>Modeles Enregistres</h2>
+<div id="models-table"></div>
+<h2>Router Stats</h2>
+<div class="grid" id="router-stats"></div>
+<h2>Actions</h2>
+<div style="display:flex;gap:8px;margin:12px 0">
+<button class="btn" onclick="discover()">Discover Ollama</button>
+<button class="btn" onclick="refresh()">Refresh</button>
+</div>
+
+<script>
+const BASE = '';
+async function api(path, opts) {
+  const r = await fetch(BASE + path, opts);
+  return r.json();
+}
+
+async function refresh() {
+  const d = await api('/models/stats');
+  // Resources
+  const res = d.resources || {};
+  document.getElementById('resources').innerHTML = `
+    <div class="card">
+      <h3>RAM</h3>
+      <div class="stat"><span class="label">Total</span><span class="value">${res.ram_total_gb || 0} GB</span></div>
+      <div class="stat"><span class="label">Disponible</span><span class="value">${res.ram_available_gb || 0} GB</span></div>
+      <div class="bar"><div class="bar-fill" style="width:${res.ram_used_pct||0}%;background:${res.ram_used_pct>80?'#f87171':res.ram_used_pct>60?'#fbbf24':'#4ade80'}"></div></div>
+    </div>
+    <div class="card">
+      <h3>GPU</h3>
+      <div class="stat"><span class="label">GPU</span><span class="value">${res.gpu_name||'N/A'}</span></div>
+      <div class="stat"><span class="label">VRAM</span><span class="value">${res.vram_total_gb||0} GB</span></div>
+      <div class="stat"><span class="label">Disponible</span><span class="value">${res.vram_available_gb||0} GB</span></div>
+    </div>
+    <div class="card">
+      <h3>Systeme</h3>
+      <div class="stat"><span class="label">CPU</span><span class="value">${res.cpu_count||0} cores</span></div>
+      <div class="stat"><span class="label">Load 1m</span><span class="value">${res.cpu_load_1m||0}</span></div>
+      <div class="stat"><span class="label">Disk libre</span><span class="value">${res.disk_free_gb||0} GB</span></div>
+    </div>`;
+
+  // Router stats
+  const rs = d.router || {};
+  document.getElementById('router-stats').innerHTML = `
+    <div class="card">
+      <h3>Router</h3>
+      <div class="stat"><span class="label">Mode</span><span class="value">${rs.mode||'?'}</span></div>
+      <div class="stat"><span class="label">Routes</span><span class="value">${rs.total_routes||0}</span></div>
+      <div class="stat"><span class="label">Adapters</span><span class="value">${(rs.adapters_registered||[]).join(', ')}</span></div>
+    </div>
+    <div class="card">
+      <h3>Registry</h3>
+      <div class="stat"><span class="label">Total</span><span class="value">${(rs.registry_models||{}).total||0}</span></div>
+      <div class="stat"><span class="label">Installes</span><span class="value">${(rs.registry_models||{}).installed||0}</span></div>
+      <div class="stat"><span class="label">Actifs</span><span class="value">${(rs.registry_models||{}).enabled||0}</span></div>
+    </div>
+    <div class="card">
+      <h3>Dataset</h3>
+      ${Object.entries(d.dataset||{}).filter(([k])=>k!=='dir').map(([k,v])=>`<div class="stat"><span class="label">${k}</span><span class="value">${v}</span></div>`).join('')}
+    </div>`;
+
+  // Models table
+  const ml = await api('/models');
+  const models = ml.models || [];
+  let html = '<table><tr><th>Modele</th><th>Provider</th><th>Type</th><th>Installe</th><th>Score</th><th>Strengths</th></tr>';
+  models.forEach(m => {
+    const sc = m.score || 0;
+    const cls = sc >= 0.7 ? 'high' : sc >= 0.4 ? 'mid' : 'low';
+    html += `<tr>
+      <td>${m.id}</td><td>${m.provider}</td><td>${m.type}</td>
+      <td>${m.installed ? '<span class="ok">oui</span>' : '<span class="err">non</span>'}</td>
+      <td><span class="score ${cls}">${sc.toFixed(2)}</span></td>
+      <td>${(m.strengths||[]).join(', ')}</td></tr>`;
+  });
+  html += '</table>';
+  document.getElementById('models-table').innerHTML = html;
+
+  document.getElementById('status').innerHTML = '<span class="ok">Charge</span> — ' + new Date().toLocaleTimeString();
+}
+
+async function discover() {
+  document.getElementById('status').innerHTML = '<span class="warn">Discovering...</span>';
+  const r = await api('/models/discover', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  document.getElementById('status').innerHTML = `<span class="ok">Decouvert: ${r.count} modeles</span>`;
+  refresh();
+}
+
+refresh();
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

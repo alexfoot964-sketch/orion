@@ -24,7 +24,7 @@ def test_vision_llava_absent_returns_503(monkeypatch):
         json={"session_id": "s1", "prompt": "test", "image_base64": "aGVsbG8="},
     )
     assert r.status_code == 503
-    assert "absent" in r.text.lower() or "llava" in r.text.lower()
+    assert "vision" in r.text.lower() or "disponible" in r.text.lower()
 
 
 def test_vision_image_trop_grande_returns_413(monkeypatch):

@@ -30,6 +30,8 @@ Environment=ORION_PORT=8000
 Environment=HF_HUB_DISABLE_TELEMETRY=1
 Environment=TOKENIZERS_PARALLELISM=false
 Environment=TRANSFORMERS_VERBOSITY=error
+Environment=ORION_BROWSER_DISPLAY=:99
+Environment=DISPLAY=:0
 # Décommente en production:
 # Environment=ORION_MODE=production
 # Environment=ORION_KEY=ton_secret_ici

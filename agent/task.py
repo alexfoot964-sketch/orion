@@ -46,6 +46,8 @@ class AgentTask:
     spawned_by: Optional[str] = None
     shared_context: Dict[str, Any] = field(default_factory=dict)
     depends_on: List[str] = field(default_factory=list)
+    # Mémoire de travail inter-steps (workspace)
+    workspace: Dict[str, Any] = field(default_factory=dict)
     # Journal financier et épisodique
     financial_log: List[Dict[str, Any]] = field(default_factory=list)
     episode_saved: bool = False
@@ -99,6 +101,7 @@ class AgentTask:
             "depends_on":         self.depends_on,
             "financial_log":      self.financial_log,
             "episode_saved":      self.episode_saved,
+            "workspace":          self.workspace,
         }
 
     @classmethod
@@ -113,6 +116,7 @@ _TASK_FIELDS = frozenset({
     "max_duration_sec", "max_steps_total", "max_replans",
     "messages_snapshot", "wake_at", "wake_condition", "repeat_every_min",
     "spawned_by", "shared_context", "depends_on", "financial_log", "episode_saved",
+    "workspace",
 })
 
 

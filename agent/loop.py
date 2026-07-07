@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote_plus
 
 from agent.task import AgentTask, TaskStore
+from agent.critic import Critic, CriticDecision
 
 # ── Changelog d'agent — mémoire des échecs ────────────────────────────────────
 _AGENT_CHANGELOG = Path(__file__).parent.parent / "data" / "agent" / "changelog.md"
@@ -319,6 +320,65 @@ def _emit(task_id: str, event: dict):
             pass
 
 
+# ── Workspace inter-étapes ────────────────────────────────────────────────────
+
+def _resolve_workspace(step_text: str, workspace: Dict[str, Any]) -> str:
+    """Remplace les références [ws:step_N] par les valeurs réelles du workspace."""
+    if "[ws:" not in step_text:
+        return step_text
+    def _replace(m):
+        key = m.group(1)
+        val = workspace.get(key)
+        if val is None:
+            return f"[{key}: non disponible]"
+        s = str(val)
+        if len(s) > 2000:
+            s = s[:2000] + "...[tronqué]"
+        return s
+    return re.sub(r'\[ws:(\w+)\]', _replace, step_text)
+
+
+def _diagnose_step_failure(result: str) -> str:
+    """Diagnostic rapide de la cause d'échec d'une étape."""
+    err = (result or "").lower()
+    if "timeout" in err or "timed out" in err:
+        return "timeout — opération trop longue"
+    if "permission" in err or "denied" in err or "forbidden" in err:
+        return "permission refusée"
+    if "not found" in err or "no such" in err or "introuvable" in err:
+        return "ressource introuvable"
+    if "connection" in err or "network" in err or "unreachable" in err:
+        return "erreur réseau"
+    if "rate limit" in err or "429" in err:
+        return "rate limit — trop de requêtes"
+    if "syntax" in err or "parse" in err or "invalid" in err:
+        return "erreur de syntaxe"
+    if "memory" in err or "oom" in err:
+        return "mémoire insuffisante"
+    return "échec non catégorisé"
+
+
+def _format_completed_steps(task: AgentTask) -> str:
+    """Résumé des étapes accomplies pour contexte de replanning."""
+    if not task.results:
+        return ""
+    completed = [r for r in task.results if isinstance(r, str) and " OK]" in r]
+    if not completed:
+        return ""
+    lines = ["Étapes déjà accomplies (NE PAS refaire) :"]
+    for r in completed[-8:]:
+        lines.append(f"  {r[:150]}")
+    # Inclure les données workspace disponibles
+    if task.workspace:
+        ws_keys = [k for k in task.workspace if k.startswith("step_")]
+        if ws_keys:
+            lines.append("Données disponibles dans le workspace :")
+            for k in ws_keys[-6:]:
+                val = str(task.workspace[k])[:100]
+                lines.append(f"  [{k}] = {val}")
+    return "\n".join(lines)
+
+
 # ── Boucle agent ──────────────────────────────────────────────────────────────
 
 class AgentLoop:
@@ -373,8 +433,8 @@ Outils TOOL disponibles (UNIQUEMENT ces noms exacts) :
 RÈGLES ABSOLUES — toute violation rend l'étape inutilisable :
 1. PAS de backticks ` autour des commandes : écris  RUN: ls /tmp  et non  RUN: `ls /tmp`
 2. PAS de variables shell ($VAR, $RESULT, $HOME) — utilise les chemins absolus complets
-3. PAS de référence aux étapes précédentes ("[résultat étape 1]", "la valeur obtenue ci-dessus") — chaque étape est indépendante
-4. PAS de placeholders (<valeur>, <résultat>, <chemin>) — toujours une valeur concrète
+3. Pour RÉUTILISER le résultat d'une étape précédente, utilise [ws:step_N] (ex: [ws:step_1] = résultat étape 1). C'est la SEULE façon — PAS de variables shell, PAS de "le résultat ci-dessus"
+4. PAS de placeholders (<valeur>, <résultat>, <chemin>) — toujours une valeur concrète. Exception: [ws:step_N] est autorisé pour les résultats d'étapes précédentes
 5. JAMAIS cd — remplace par RUN: ls /chemin/absolu ou READ: /chemin/absolu/fichier
 6. RUN: et TOOL: run_shell pour les commandes shell, CHAT: uniquement pour analyses textuelles
 7. ASK: uniquement si l'information est introuvable dans l'objectif ET indispensable pour continuer
@@ -392,6 +452,14 @@ Exemples corrects :
   7. TOOL: desktop_action action=click x=200 y=400      ← cliquer
   8. TOOL: desktop_action action=type text=Bonjour      ← taper du texte
   9. TOOL: desktop_action action=hotkey keys=ctrl,c     ← raccourci clavier
+
+Exemples avec workspace (passer des données entre étapes) :
+  1. RUN: curl -s https://api.example.com/data
+  2. RUN: python3 -c "data = '''[ws:step_1]'''; import json; print(json.loads(data)['name'])"
+  3. CHAT: Résume les résultats : [ws:step_2]
+Pour des données longues, préfère écrire dans un fichier temporaire :
+  1. RUN: python3 -c "import os; files = os.listdir('/home/alex'); open('/tmp/files.txt','w').write(chr(10).join(files))"
+  2. READ: /tmp/files.txt
 
 Exemples INCORRECTS (ne jamais faire) :
   RUN: `ls /tmp`                         ← backticks interdits
@@ -433,8 +501,8 @@ Pour tout PCB custom (nouvelles dimensions, nouveau design) — lire AUSSI les r
   READ: /home/alex/Orion/data/knowledge/pcb_design_rules.md
 Ensuite utiliser les outils selon la tâche :
   PCB routing  → TOOL: pcb_route_haptique [dry_run=false]
-  PCB custom   → TOOL: pcb_design spec={...placement et nets depuis le fichier lu...}
-  Boîtier 3D   → TOOL: enclosure_design spec={pieces:[{name,type,dims},...]} OU code=<build123d direct>
+  PCB custom   → TOOL: pcb_design spec={{...placement et nets depuis le fichier lu...}}
+  Boîtier 3D   → TOOL: enclosure_design spec={{pieces:[{{name,type,dims}},...]}} OU code=<build123d direct>
   CAD avancé   → TOOL: cad_generate code=<build123d ou cadquery>
   Rendu        → TOOL: render_3d stl_path=<chemin>
   Validation   → TOOL: mesh_validate stl_path=<chemin>
@@ -465,6 +533,7 @@ Contexte propriétaire (Alex) :
 - Projet principal : stimulateur haptique ESP32-S3 (PCB 104×38mm, 47 composants, LRA+ERM+voice coil, LiPo 2000mAh USB-C IPX7, boîtier PA12 MJF 130×45×20mm). Fichiers PCB : /home/alex/PCB_Haptique/. Référence complète : /home/alex/Orion/data/knowledge/haptique_project.md — LIS CE FICHIER EN PREMIER pour toute tâche haptique (PCB, 3D, BOM, firmware).
 - Style attendu : direct, sans blabla, en français, pas d'émojis.
 - Priorité : efficacité et résultats concrets. Pas de validation intermédiaire.
+- Référence architecturale : /home/alex/Orion/data/knowledge/architecture_reference.md — projets comparables (Letta, Hermes, Khoj, OpenHands, Screenpipe, Mem0, Zep/Graphiti) + architectures cognitives + patterns self-improvement. Consulte si tâche liée à l'amélioration d'Orion.
 
 Répertoire de travail : /home/alex/Orion. Les chemins absolus (commençant par /) sont utilisés tels quels — ne pas les préfixer. Les chemins relatifs sont résolus depuis /home/alex/Orion.
 
@@ -528,6 +597,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
         self._groq_client  = groq_client
         self._active: Dict[str, asyncio.Task] = {}
         self._stop_events: Dict[str, asyncio.Event] = {}
+        self._critic = Critic()
 
     # ── API publique ──────────────────────────────────────────────────────────
 
@@ -636,7 +706,8 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                     self._store.save(task)
                     return
 
-                step = task.steps[task.current_step]
+                step_raw = task.steps[task.current_step]
+                step = _resolve_workspace(step_raw, task.workspace)
                 step_n = task.current_step + 1
                 executed_steps += 1
                 _emit(task.id, {"type": "step", "step": step_n, "action": step[:200]})
@@ -684,7 +755,29 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 ok = await self._verify(step, result)
                 output_snippet = result[:500]
 
+                # ── Critic evaluation pour feedback enrichi ──
+                critic_hint = ""
+                if not ok:
+                    try:
+                        verdict = await self._critic.evaluate(
+                            step, result,
+                            action_type=_action_upper.lower(),
+                            action_success=False,
+                        )
+                        verdict.decide(action_type=_action_upper.lower(), verified=False)
+                        critic_hint = verdict.retry_hint or verdict.decision_reason
+                        if verdict.decision == CriticDecision.BLOCK:
+                            task.status = "failed"
+                            task.error = f"Critic BLOCK: {verdict.decision_reason}"
+                            _emit(task.id, {"type": "error", "message": task.error})
+                            self._store.save(task)
+                            return
+                    except Exception:
+                        pass
+
                 if ok:
+                    # Stocker le résultat dans le workspace pour les étapes suivantes
+                    task.workspace[f"step_{step_n}"] = output_snippet
                     task.results.append(f"[STEP {step_n} OK] {output_snippet}")
                     _emit(task.id, {"type": "step_ok", "step": step_n, "output": output_snippet})
                     task.current_step += 1
@@ -693,8 +786,11 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 else:
                     task.retries += 1
                     stderr = _extract_stderr(result)
+                    diagnosis = _diagnose_step_failure(result)
                     _add_error(task, step_n, step, stderr, result)
-                    task.results.append(f"[STEP {step_n} RETRY {task.retries}] {output_snippet}")
+                    hint_msg = f" | Critic: {critic_hint}" if critic_hint else ""
+                    diag_msg = f" | Diag: {diagnosis}" if diagnosis else ""
+                    task.results.append(f"[STEP {step_n} RETRY {task.retries}] {output_snippet}{hint_msg}{diag_msg}")
                     _emit(task.id, {"type": "step_retry", "step": step_n,
                                     "retry": task.retries, "output": output_snippet})
                     if task.retries >= task.max_retries:
@@ -710,12 +806,16 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                                 self._store.save(task)
                                 return
                             error_history = _format_error_history(task)
-                            new_steps = await self._plan(task.goal, error_history)
+                            completed_ctx = _format_completed_steps(task)
+                            new_steps = await self._plan(task.goal, error_history, completed_ctx)
                             if new_steps:
                                 replans += 1
-                                task.steps = new_steps
-                                task.current_step = 0
-                                _emit(task.id, {"type": "replanned", "steps": new_steps})
+                                # Garder les étapes complétées, ajouter les nouvelles
+                                completed = task.steps[:task.current_step]
+                                task.steps = completed + new_steps
+                                # current_step reste en place — reprend aux nouvelles étapes
+                                _emit(task.id, {"type": "replanned", "steps": new_steps,
+                                                "kept_completed": len(completed)})
 
                 self._store.save(task)
 
@@ -842,6 +942,7 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             _cog_record_tool = None
 
         registry = get_registry()
+        critic = Critic()
         tools_def = _filter_tools_for_goal(task.goal, registry.to_ollama_tools())
         tool_names_in_scope = [t.get("function", {}).get("name", "") for t in tools_def]
 
@@ -1296,6 +1397,9 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                         ok = False
                     else:
                         params = _normalize_tool_args(tool_name, params)
+                        # Inject workspace reference for workspace_read/workspace_write
+                        if tool_name in ("workspace_read", "workspace_write"):
+                            params["_workspace"] = task.workspace
                         remaining_budget = max_duration_sec - (asyncio.get_running_loop().time() - run_started)
                         if remaining_budget <= 0:
                             task.status = "failed"
@@ -1337,6 +1441,16 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 if tool_name:
                     _tools_called.append(tool_name)
 
+                # ── Critic evaluation ────────────────────────────────────────
+                try:
+                    verdict = await critic.evaluate(
+                        task.goal, tool_output,
+                        action_type=tool_name, action_success=ok,
+                    )
+                    verdict.decide(action_type=tool_name)
+                except Exception:
+                    verdict = None
+
                 if ok:
                     _emit(task.id, {"type": "tool_ok", "tool": tool_name, "output": tool_output[:200]})
                     _consecutive_failures = 0
@@ -1344,6 +1458,20 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                     _emit(task.id, {"type": "tool_retry", "tool": tool_name, "output": tool_output[:200]})
                     _consecutive_failures += 1
                 task.results.append(f"[TOOL {tool_name}] {tool_output[:500]}")
+
+                # Critic-driven decisions
+                if verdict and verdict.decision == CriticDecision.BLOCK:
+                    task.status = "failed"
+                    task.error = f"Critic BLOCK: {verdict.decision_reason}"
+                    _emit(task.id, {"type": "error", "message": task.error})
+                    self._store.save(task)
+                    return
+                if verdict and verdict.decision == CriticDecision.RETRY and verdict.retry_hint:
+                    messages.append({"role": "user", "content": f"[Critic] {verdict.retry_hint}"})
+
+                # Persist workspace changes
+                if tool_name in ("workspace_write",) and ok:
+                    self._store.save(task)
 
                 # ── Détection de boucle ──────────────────────────────────────
                 # Fingerprint = tool_name + 40 premiers chars des params (canonique)
@@ -1446,6 +1574,13 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
                 if _anchor is not None and _anchor not in trimmed:
                     trimmed.insert(2, _anchor)
                 messages = trimmed
+                # Inject workspace summary if non-empty
+                if task.workspace:
+                    ws_summary = ", ".join(f"{k}={str(v)[:80]}" for k, v in task.workspace.items())
+                    ws_msg = f"[Workspace disponible] {ws_summary[:500]}"
+                    # Add as system-level hint just after system message
+                    if len(messages) >= 2:
+                        messages.insert(2, {"role": "user", "content": ws_msg})
             else:
                 pass  # trop peu de messages, on garde tout
             task.messages_snapshot = messages[-20:]
@@ -1453,7 +1588,8 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
 
     # ── Planification ─────────────────────────────────────────────────────────
 
-    async def _plan(self, goal: str, error_history: str = "") -> List[str]:
+    async def _plan(self, goal: str, error_history: str = "",
+                     completed_context: str = "") -> List[str]:
         # ── Court-circuit desktop_action ──────────────────────────────────────
         # Évite que le LLM choisisse xdotool/shell pour les actions bureau
         if not error_history:
@@ -1485,6 +1621,12 @@ Cette étape a-t-elle réussi ? Réponds par OUI ou NON suivi d'une explication 
             goal=goal,
             error_history=error_history or "Aucune",
         )
+        if completed_context:
+            prompt += (
+                f"\n\n{completed_context}\n\n"
+                "Planifie UNIQUEMENT les étapes restantes. "
+                "Tu peux utiliser [ws:step_N] pour accéder aux résultats des étapes déjà accomplies."
+            )
         # DeepSeek R1 en primaire : raisonnement chaîne-de-pensée pour planifier
         if self._groq_client is not None and not getattr(self._groq_client._breaker, "is_open", False):
             try:
@@ -2148,7 +2290,7 @@ _TOOL_KEYWORDS: Dict[str, List[str]] = {
 }
 _ALWAYS_AVAILABLE = {"web_search", "write_file", "read_file", "notify", "run_shell", "system_info",
                      "browser_action", "analyze_image", "screenshot", "model_manager",
-                     "desktop_action"}
+                     "desktop_action", "workspace_read", "workspace_write"}
 
 _VALID_TOOLS = {
     "web_search", "browse_web", "read_file", "write_file",
@@ -2162,6 +2304,7 @@ _VALID_TOOLS = {
     "datetime_tools", "ssh", "git", "compress", "deep_search",
     "desktop_action", "analyze_image",
     "document_search", "modify_self",
+    "workspace_read", "workspace_write",
     # Hardware / PCB / 3D
     "pcb_design", "enclosure_design", "bom_estimate",
     "cad_generate", "sdf_model", "render_3d", "mesh_validate",

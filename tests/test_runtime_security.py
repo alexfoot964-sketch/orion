@@ -238,8 +238,12 @@ def test_chat_metrics_from_paths_includes_stream_and_legacy():
 
 
 def test_ready_deep_ignores_optional_models_missing(monkeypatch):
+    # Include the required model ("orion") so deep check passes,
+    # but omit optional models (vision) to test they don't cause failure
+    required_model = orion_mod.config.get_model("fast").name
     async def _models(*_args, **_kwargs):
         return [
+            required_model,
             "llama3.2:3b",
             "llama3:latest",
             "mistral:latest",
